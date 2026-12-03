@@ -11,6 +11,8 @@ import type {DurableCognitiveBudget} from './cognitive-budget.js';
 type Reader={loadEnvelope(id:string):Promise<CanonicalEnvelope|null>};
 type Model={llm:{stream(input:unknown):AsyncIterable<any>};agentDefaultModel:{currentSelection():{provider:string;model:string}}};
 type Kind='diary'|'reflection';
+const MAX_AUTO_DIARY_ATTEMPTS=10;
+const AUTO_DIARY_RETRY_MS=10*60_000;
 /** Daily claims are committed before a model call; a crash cannot repeat that
  * call, and invalidated sources cannot be written back after the call. */
 export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budget:DurableCognitiveBudget,model:Model,clock=Date.now) {
@@ -22,8 +24,8 @@ export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budge
       const pet=state.legacy as Record<string,any>;
       if(kind==='diary' && (!manual && pet.config?.diaryEnabled===false || pet.diaries?.[date] || pet.deletedDays?.includes(date)))return null;
       const key=kind+':'+date,previous=pet.developmentClaims?.[key];
-      const retryDue=kind==='diary' && previous?.retryable===true && previous.attempt<3 &&
-        clock()-previous.finishedAt>=30*60_000;
+      const retryDue=kind==='diary' && previous?.retryable===true && previous.attempt<MAX_AUTO_DIARY_ATTEMPTS &&
+        clock()-previous.finishedAt>=AUTO_DIARY_RETRY_MS;
       if(previous && !(previous.status==='failed' && (manual || retryDue)))return null;
       if(!manual){
         if(pet.config?.autonomousPaused||pet.growth?.stopAt||state.humanity?.sleeping)return null;
@@ -50,7 +52,8 @@ export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budge
           let text='';
           for await(const chunk of model.llm.stream({...sel,system:attributedSystem,messages,signal:AbortSignal.any([signal,gate.signal]),maxTokens:4096,temperature:.3,reasoningEffort:'low'}))if(chunk.type==='text'&&typeof chunk.text==='string'){text+=chunk.text;if(text.length>10000)throw Error('整理结果过长');}
           try{return citations.parse(text);}catch(error){
-            if(!(error instanceof DevelopmentResultError)||attempt===1)throw error;
+            // Automatic diary corrections use the next scheduled attempt too.
+            if((kind==='diary'&&!manual)||!(error instanceof DevelopmentResultError)||attempt===1)throw error;
             // One bounded correction, within this claim and the normal model
             // budget. Never guess sources, drop unknown IDs or settle twice.
             messages.push({role:'assistant',content:text},{role:'user',content:`上次结果未保存：${error.message}。请纠正 JSON 格式和来源编号，sources 只选原材料中实际采用的 id 或 speakers.id。不要补造经历；只返回完整的 {"text":"...","sources":["E1"]} JSON。`});

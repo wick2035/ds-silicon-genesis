@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createDevelopment} from '../dist/host/development.js';
 import {createModelFacade} from '../dist/host/model-facade.js';
 
-test('错过晚间窗口次日补写，自动失败间隔半小时后再试，已删除的日期不补写',async()=>{
+test('错过晚间窗口次日补写，自动失败满十分钟后再试，已删除的日期不补写',async()=>{
   let now=Date.parse('2026-12-03T09:00:00+08:00');
   const date='2026-12-02',at='2026-12-02T13:00:00Z',signal=new AbortController().signal;
   let state={petId:'main',version:0,legacy:{config:{costs:{diary:10}},wallet:{balance:100,frozen:false},deletedDays:[date]},
@@ -21,9 +21,30 @@ test('错过晚间窗口次日补写，自动失败间隔半小时后再试，�
   await dev.run('main',signal);assert.equal(calls,0);
   state.legacy.deletedDays=[];await dev.run('main',signal);
   assert.equal(calls,1);assert.equal(state.legacy.wallet.balance,100);
-  now+=29*60000;await dev.run('main',signal);assert.equal(calls,1);
-  now+=60000;await dev.run('main',signal);await dev.run('main',signal);
+  now+=10*60000-1;await dev.run('main',signal);assert.equal(calls,1);
+  now+=1;await dev.run('main',signal);await dev.run('main',signal);
   assert.equal(calls,2);assert.deepEqual(state.legacy.diaries[date].sources,['water']);assert.equal(state.legacy.wallet.balance,90);
+});
+
+test('自动日记格式错误也要等十分钟，重启后继续计数，第十次失败即停止',async()=>{
+  const date='2026-12-02',signal=new AbortController().signal;
+  let now=Date.parse('2026-12-03T09:00:00+08:00'),calls=0;
+  let state={petId:'main',version:0,legacy:{config:{costs:{diary:10}},wallet:{balance:100,frozen:false}},
+    life:{events:[{eventId:'water',type:'social.care',occurredAt:date+'T08:00:00Z',evidenceLevel:'observed',payload:{action:'water'}}],memories:[],invalidSources:{},constraints:{paused:false}}};
+  const gate={signal,run:async(_id,fn)=>fn()},store={loadEnvelope:async()=>structuredClone(state)};
+  const uow={apply:async(_id,version,edit)=>{assert.equal(state.version,version);const draft=structuredClone(state);edit(draft);draft.version++;state=draft;}};
+  const budget={runAs:async(_id,_kind,fn)=>fn()};
+  const model={agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(){calls++;yield {type:'text',text:'{}'};}}};
+  const start=()=>createDevelopment(store,gate,uow,budget,model,()=>now);
+  let dev=start();
+  for(let attempt=1;attempt<=10;attempt++){
+    await dev.run('main',signal);
+    assert.equal(calls,attempt);assert.equal(state.legacy.developmentClaims['diary:'+date].attempt,attempt);
+    dev=start();
+    now+=599_999;await dev.run('main',signal);assert.equal(calls,attempt);now++;
+  }
+  await dev.run('main',signal);
+  assert.equal(calls,10);assert.equal(state.legacy.wallet.balance,100);
 });
 
 test('失败的日记可手动重试，成功后只结算一次',async()=>{
