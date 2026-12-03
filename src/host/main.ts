@@ -131,7 +131,7 @@ export async function main():Promise<void> {
     await lease.run(petId,async()=>{
       const state=await store.loadEnvelope(petId);
       if(!state)return;
-      const missing=[{name:'farm.tend',enabled:true,physical:true},{name:'service.cook-rice',enabled:true},...autonomousWorkTypes.map(name=>({name,enabled:true}))]
+      const missing=[{name:'farm.buy-seeds',enabled:true},{name:'farm.tend',enabled:true,physical:true},{name:'service.cook-rice',enabled:true},...autonomousWorkTypes.map(name=>({name,enabled:true}))]
         .filter(cap=>!state.life.constraints.capabilities.some(item=>item.name===cap.name));
       if(missing.length)await unitOfWork.apply(petId,state.version,draft=>{draft.life.constraints.capabilities.push(...missing);return {};});
     });
@@ -171,7 +171,7 @@ export async function main():Promise<void> {
     executors.set('farm.tend',farm.execute);
     executors.set('learning.observe',createExplorationExecutor(createPublicWeb(),bili));
     const reconcileRice=localRiceReconciler(store);
-    const localRiceActions=['service.buy-rice','service.cook-rice'];
+    const localRiceActions=['service.buy-rice','service.cook-rice','farm.buy-seeds'];
     const reconcileMeal=mealReconciler(store,receiptJournal);
     const dispatcher=new OutboxDispatcher(lease,executors,lease,new CanonicalActionLifecycle(projectBody),new Map([...localRiceActions.map(kind=>[kind,reconcileRice] as const),['service.eat-rice',reconcileMeal]]));
     recoverMeal=async value=>{

@@ -1,6 +1,6 @@
 import {explorationAbility} from './exploration-budget.js';
 import {isAutonomousWork,validateAutonomousWork} from './autonomous-work.js';
-import {farmActionTarget,farmFacts,farmVisit,type FarmAction} from './farm.js';
+import {validateSeedOrder,farmActionTarget,farmFacts,farmVisit,type FarmAction} from './farm.js';
 import {checkFarmBody,checkFarmReceipt} from './farm-scene.js';
 import {validateStartCooking} from './rice-cooker.js';
 import {hasForcedWork} from './forced-labor.js';
@@ -125,6 +125,7 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
       const proposal={...action, expectedStateVersion:draft.version};
       if((draft.legacy as Record<string,any>).worksite?.inside && (action.actionType.startsWith('care.') || ['service.eat-rice','body.sleep','body.wake','token.pickup','body.activity'].includes(action.actionType)))throw Error('她在网页工地里，请先接她回桌面');
       if(farmVisit(draft) && (action.actionType.startsWith('care.') || ['service.eat-rice','body.sleep','body.wake','token.pickup','body.activity'].includes(action.actionType)))throw Error('她在稻田里，请先接她回桌面');
+      if(action.actionType==='farm.buy-seeds')validateSeedOrder(draft,action.parameters,action.id);
       if(action.actionType==='farm.tend'){
         const now=this.clock().valueOf();checkFarmBody(draft,now,true);
         farmActionTarget(draft,action.parameters as FarmAction,now);
@@ -167,6 +168,10 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
       const coin=(draft.legacy as Record<string,any>).tokens?.coins?.find((c:any)=>c.id===coinId);
       if(coin?.status==='collected'||coin?.status==='recovered')
         return {status:'cancelled',evidence:{...receipt.evidence,reason:'这片饭钱已被收走'}};
+    }
+    if(intent.type==='farm.buy-seeds'&&receipt.status==='completed'){
+      try{validateSeedOrder(draft,intent.payload.parameters as Record<string,unknown>,intent.id);}
+      catch(error){return {status:'cancelled',evidence:{reason:(error as Error).message}};}
     }
     if(intent.type==='farm.tend')return checkFarmReceipt(draft,intent,receipt,this.clock().valueOf());
     if(intent.type==='labor.step'&&receipt.status==='completed'&&receipt.evidence.actionFraction!==undefined){

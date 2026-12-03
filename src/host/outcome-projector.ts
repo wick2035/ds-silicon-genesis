@@ -1,6 +1,6 @@
 import {hasLaborResources} from './forced-labor.js';
 import {isAutonomousWork} from './autonomous-work.js';
-import {completeFarmOperation,farmVisit,setFarmVisit,type FarmAction} from './farm.js';
+import {validateSeedOrder,purchaseFarmSeeds,completeFarmOperation,farmVisit,setFarmVisit,type FarmAction} from './farm.js';
 import {startCooking} from './rice-cooker.js';
 import {cookerBowlStorage,findRiceBowl} from './rice-inventory.js';
 import {sweetPrice} from './spirit-activity.js';
@@ -47,6 +47,15 @@ function forcedEffort(draft:CanonicalEnvelope,contract:Obj,next:Obj,human:Obj,ef
  * Called inside the same locked DB transaction as the receipt and outbox update.
  * Unknown, failed and cancelled operations never create positive outcomes. */
 export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, receipt: ExecutionReceipt, occurredAt: string, sourceEventId: string): void {
+  if(intent.type==='farm.buy-seeds') {
+    if(receipt.status==='completed'){
+      const e=receipt.evidence;
+      assert(e.actionId===intent.id&&e.kind===intent.type&&e.confirmed===true,'缺少种子购买回执');
+      const order=validateSeedOrder(draft,intent.payload.parameters as Record<string,unknown>,intent.id);
+      purchaseFarmSeeds(draft,order.count,order.unitCharge,intent.id,Date.parse(occurredAt));
+    }
+    return;
+  }
   if(intent.type==='farm.tend') {
     if(receipt.status==='completed')completeFarmOperation(draft,intent.payload.parameters as FarmAction,intent.id,Number(receipt.evidence.settledAt),sourceEventId);
     if(farmVisit(draft)?.actionId===intent.id)setFarmVisit(draft);

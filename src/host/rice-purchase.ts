@@ -13,7 +13,7 @@ export function validateRicePurchase(state:CanonicalEnvelope):void {
  * markers are committed together with the corresponding stock change. */
 export function localRiceReconciler(reader:{loadEnvelope(id:string):Promise<CanonicalEnvelope|null>}) {
  return async(petId:string,intent:OutboxIntent,signal:AbortSignal):Promise<ActionReceipt|null>=>{
-  if(signal.aborted||!['service.buy-rice','service.cook-rice'].includes(intent.type))return null;
+  if(signal.aborted||!['service.buy-rice','service.cook-rice','farm.buy-seeds'].includes(intent.type))return null;
   const state=await reader.loadEnvelope(petId);if(!state)return null;
   const action=state.life.actions.find(a=>a.id===intent.id);
   if(action?.status!=='UNKNOWN'||action.actionType!==intent.type)return null;
@@ -22,6 +22,6 @@ export function localRiceReconciler(reader:{loadEnvelope(id:string):Promise<Cano
     return {receiptId:'local-cooking-reconciled:'+intent.id,petId,actionId:intent.id,status:'FAILED',occurredAt:new Date().toISOString(),source:'canonical-local-cooking',evidenceLevel:'observed',details:{kind:intent.type,actionId:intent.id,confirmed:true,reason:'这次开锅未开始，米缸生米未扣除'}};
   }
   if((state.legacy as any).services?.inventory?.some((i:any)=>i.id==='rice:'+intent.id)||state.life.events.some(e=>e.eventId==='finance:'+intent.id))return null;
-  return {receiptId:'local-purchase-reconciled:'+intent.id,petId,actionId:intent.id,status:'FAILED',occurredAt:new Date().toISOString(),source:'canonical-local-purchase',evidenceLevel:'observed',details:{kind:intent.type,actionId:intent.id,confirmed:true,reason:'本地购买未入账，未扣饭钱、未新增饭；可以按当前条件重新决定'}};
+  return {receiptId:'local-purchase-reconciled:'+intent.id,petId,actionId:intent.id,status:'FAILED',occurredAt:new Date().toISOString(),source:'canonical-local-purchase',evidenceLevel:'observed',details:{kind:intent.type,actionId:intent.id,confirmed:true,reason:intent.type==='farm.buy-seeds'?'种子购买未入账，可以按当前库存重新决定':'本地购买未入账，未扣饭钱、未新增饭；可以按当前条件重新决定'}};
  };
 }

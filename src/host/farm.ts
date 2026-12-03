@@ -53,6 +53,17 @@ export function farmSeedShop(legacy:CanonicalEnvelope['legacy']) {
   return {stock,limit:SEED_LIMIT,perSeason:SEEDS_PER_SEASON,missing:Math.max(0,SEEDS_PER_SEASON-stock),price,charge,maxPurchase:Math.min(SEED_LIMIT - stock,affordable)};
 }
 
+/** Buy at most the outstanding seed for one season, at the quoted stock and price. */
+export function validateSeedOrder(state:CanonicalEnvelope,params:Record<string,unknown>,actionId:string) {
+  const {stock,charge,missing,maxPurchase}=farmSeedShop(state.legacy);
+  if(params.stock!==stock || params.unitCharge!==charge)throw Error('种子库存或单价已变化，请重新选购');
+  if(typeof params.count!=='number'||!Number.isSafeInteger(params.count)||params.count<1||params.count>Math.min(missing,maxPurchase))
+    throw Error('购买束数超过当前饭钱或一季所缺的种子');
+  if(state.life.actions.some(a=>a.id!==actionId && a.actionType==='farm.buy-seeds' && ['DISPATCHED','UNKNOWN'].includes(a.status)))
+    throw Error('上次种子购买结果待确认');
+  return {count:params.count,unitCharge:charge};
+}
+
 export function purchaseFarmSeeds(draft:Pick<CanonicalEnvelope,'legacy'|'life'|'petId'>, count:number, expectedCharge:number, key:string, at:number) {
   const shop = farmSeedShop(draft.legacy);
   if (shop.charge !== expectedCharge) throw Error('种子价格或消费状态已变化，请刷新后重试');

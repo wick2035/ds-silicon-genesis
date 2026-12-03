@@ -10,6 +10,7 @@ import {legacyContext} from '../dist/host/legacy-context.js';
 import {Cognition} from '../dist/cognition/index.js';
 import {createCognitiveModel} from '../dist/host/cognitive-model.js';
 import {CognitiveResultCoordinator} from '../dist/host/cognitive-result.js';
+import {createDomainExecutors} from '../dist/host/domain-executors.js';
 import {ActionCoordinator} from '../dist/host/action-coordinator.js';
 import {CanonicalActionLifecycle} from '../dist/host/action-lifecycle.js';
 import {createDeterministicLife} from '../dist/host/deterministic-life.js';
@@ -22,7 +23,7 @@ import {advanceFarm,changeFarmWeather,farmDay,farmFacts,setFarmVisit} from '../d
 import {createLegacyServiceActions} from '../dist/host/legacy-service-actions.js';
 
 const empty={thought:null,action:null,goals:[],goalUpdates:[],plan:[],interests:[],selfModel:[]};
-function fixture(){
+function fixture(archive){
  const at=new Date().toISOString(),life=createInitialState('main',at),humanity=createHumanity();
  humanity.stats.satiety=20;humanity.helperReady=true;humanity.restrained=false;
  life.constraints={paused:false,remainingBudget:18,permissions:['network'],capabilities:[
@@ -32,6 +33,7 @@ function fixture(){
  ensureSpirit(life);
  let state={petId:'main',version:0,life,humanity,legacy:{config:{learning:{dailyModelCalls:20},costs:{feed:20},networkLearning:true,exploration:{dailyRuns:10,dailySearches:20}},
   abilities:{search:{status:'granted'},fetch:{status:'granted'}},usage:{},wallet:{balance:100},services:{inventory:[]},worksite:{inside:false,forced:false},labor:{contracts:[]}}};
+ if(archive)state=JSON.parse(archive);
  const gate={signal:new AbortController().signal,run:async(_id,fn)=>fn()},intents=new Map();
  const reader={loadEnvelope:async()=>structuredClone(state),load:async()=>({...structuredClone(state.life),petId:'main',version:state.version,...projectBody(state),legacyContext:legacyContext('大肥鱼')(state)})};
  const uow={apply:async(_id,v,fn)=>{assert.equal(v,state.version);const draft=structuredClone(state),result=fn(draft);draft.version++;state=draft;for(const intent of result?.intents??[])intents.set(intent.id,intent);return structuredClone(state);}};
@@ -92,6 +94,55 @@ test('自主决定买齐缺种并播种，同时把已经发生的照料写成�
  assert.ok(f.state.legacy.farm.crop);assert.equal(f.state.legacy.wallet.balance,79);assert.equal(f.state.legacy.farmSeedBundles,0);
  assert.equal(f.state.life.events.find(e=>e.type==='self.moment').payload.sourceIds[0],'drink');
  assert.equal(await run('main',f.gate.signal),null);
+});
+
+test('先按余额分次买种，读回存档后续买，攒够再下田，播种只扣库存',async()=>{
+ const now=Date.now();let f=fixture();
+ f.state.life.constraints.capabilities.push({name:'farm.buy-seeds',enabled:true},{name:'farm.tend',enabled:true,physical:true});
+ f.state.legacy.config.costs.riceSeed=9.9;f.state.legacy.wallet.balance=22.7;f.state.legacy.farmSeedBundles=3;
+ f.state.legacy.worksite={inside:true,forced:true};
+ advanceFarm(f.state,now);changeFarmWeather(f.state,'heavy-hail',now);
+ const shopExecutor=createDomainExecutors({}).get('farm.buy-seeds');
+ async function decide(choice,check){
+   const model={agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(input){
+     check(JSON.parse(input.messages[0].content));yield {type:'text',text:JSON.stringify(choice)};
+   }}};
+   const result=await createDailyInitiative(f.reader,{runAs:(_id,_category,fn)=>fn()},model,()=>now)('main',f.gate.signal);
+   assert.equal(result.status,'proposed',result.reason);
+   return result;
+ }
+ f.executors.set('farm.buy-seeds',shopExecutor);
+ const first=await decide({buySeeds:2},({seedShop,farm})=>{assert.equal(farm,null);assert.equal(seedShop.maxCount,2);assert.equal(seedShop.missing,21);});
+ await f.coordinator.accept('main',first,f.gate.signal);
+ assert.equal(f.state.legacy.farmSeedBundles,5);assert.equal(f.state.legacy.wallet.balance,2.9);assert.equal(f.state.legacy.farm.crop,null);
+ f=fixture(JSON.stringify(f.state));f.executors.set('farm.buy-seeds',shopExecutor);
+ f.state.legacy.wallet.balance=200;
+ for(const [count,missing] of [[3,19],[16,16]]){
+   const next=await decide({buySeeds:count},({seedShop})=>assert.equal(seedShop.maxCount,missing));
+   await f.coordinator.accept('main',next,f.gate.signal);
+ }
+ assert.equal(f.state.legacy.farmSeedBundles,24);assert.equal(f.state.legacy.wallet.balance,11.9);
+ f.state.legacy.worksite.inside=false;changeFarmWeather(f.state,'sunny',now);
+ const sow=await decide({farm:'plant'},({farm,seedShop})=>{assert.equal(seedShop,null);assert.equal(farm.seedPurchase,null);});
+ f.executors.set('farm.tend',async(_id,intent)=>{
+   setFarmVisit(f.state,{id:'visit',epoch:'test',actionId:intent.id});
+   return {status:'completed',evidence:{actionId:intent.id,kind:intent.type,confirmed:true,weatherEventId:farmFacts(f.state,now).weatherEventId,date:farmDay(now),cropId:null,visitId:'visit'}};
+ });
+ await f.coordinator.accept('main',sow,f.gate.signal);
+ assert.ok(f.state.legacy.farm.crop);assert.equal(f.state.legacy.farmSeedBundles,0);assert.equal(f.state.legacy.wallet.balance,11.9);
+ assert.deepEqual(f.state.life.events.filter(e=>e.payload?.kind==='farm-seeds').map(e=>e.payload.count),[2,3,16]);
+});
+
+test('种子报价、库存或余额在回执前变化时取消整笔买种',async()=>{
+ for(const change of [s=>s.legacy.config.costs.riceSeed=2,s=>s.legacy.farmSeedBundles++,s=>s.legacy.wallet.balance=0]){
+   const f=fixture();f.state.legacy.farmSeedBundles=3;f.state.life.constraints.capabilities.push({name:'farm.buy-seeds',enabled:true});
+   f.executors.set('farm.buy-seeds',async(id,intent,signal)=>{
+     change(f.state);return createDomainExecutors({}).get('farm.buy-seeds')(id,intent,signal);
+   });
+   const result=await f.accept('farm.buy-seeds',{count:2,unitCharge:1,stock:3});
+   assert.equal(result.status,'CANCELLED');
+   assert.equal(f.state.life.events.some(e=>e.payload?.kind==='farm-seeds'),false);
+ }
 });
 
 test('工地中仍能考虑本机说说，跨午夜保留上轮间隔，不能提议未提供的农活',async()=>{
