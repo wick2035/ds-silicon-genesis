@@ -11,13 +11,13 @@ export function uncertainLabor(draft:{legacy:CanonicalEnvelope['legacy'];life:Pi
     [command,...(pet.world?.commandHistory??[])].some((c:any)=>c?.id===a.parameters?.commandId&&c?.labor?.trip===active.done)).map(a=>a.id);
 }
 
-export function blocksNewLabor(draft:CanonicalEnvelope):boolean {
+export function blocksNewLabor(draft:CanonicalEnvelope,retryUnknown=false):boolean {
   const pet=draft.legacy as Record<string,any>,command=pet.world?.command;
-  if(uncertainLabor(draft).length)return true;
+  if(!retryUnknown&&uncertainLabor(draft).length)return true;
   const active=pet.labor?.contracts?.find((c:any)=>['working','paused','queued'].includes(c.status)&&c.done<c.trips);
   if(active&&draft.life.actions.some(a=>a.actionType==='labor.step'&&a.status==='DISPATCHED'&&a.parameters?.contractId===active.id&&[command,...(pet.world?.commandHistory??[])].some((c:any)=>c?.id===a.parameters?.commandId&&c?.labor?.trip===active.done)))return true;
   return draft.life.actions.some(a=>a.actionType==='labor.step' && (
     a.status==='PENDING' ||
-    ['DISPATCHED','UNKNOWN'].includes(a.status) && command?.id===(a.parameters as Record<string,unknown>)?.commandId && ['queued','running'].includes(command?.status)
+    (a.status==='DISPATCHED'||!retryUnknown&&a.status==='UNKNOWN') && command?.id===(a.parameters as Record<string,unknown>)?.commandId && ['queued','running'].includes(command?.status)
   ));
 }

@@ -97,7 +97,10 @@ app.whenReady().then(async()=>{
     if(x<68)break;
     await new Promise(resolve=>setTimeout(resolve,10));
   }
-  await siteWindow.webContents.executeJavaScript('window.worksite.action("release")');assert.equal(state.legacy.worksite.inside,false);
+  assert.equal(await siteWindow.webContents.executeJavaScript('document.getElementById("release").hidden'),true);
+  await assert.rejects(siteWindow.webContents.executeJavaScript('window.worksite.action("release")'),/全部搬完/);
+  assert.equal(state.legacy.worksite.inside,true);
+  commands.cancelPet('main'); // Simulate a transport interruption after the rejected release.
   const partial=await walking;
   assert.equal(partial.status,'cancelled');
   assert.ok(partial.evidence.travelDistance>0&&partial.evidence.travelDistance<.56);
@@ -108,6 +111,7 @@ app.whenReady().then(async()=>{
 
   // Let the host build and dispatch an ordinary contract one receipt at a
   // time through the same renderer and transport, with polling still off.
+  state.legacy.worksite={inside:false,forced:false};
   state.legacy.labor.contracts=[{id:'ordinary',status:'queued',trips:1,done:0,wage:50,paid:0,carrying:false}];
   state.humanity.helperReady=true;state.humanity.restrained=false;
   state.life.actions=[];state.life.receipts=[];

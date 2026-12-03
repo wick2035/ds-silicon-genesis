@@ -65,7 +65,7 @@ export function createLegacyRequestAdapter({store,gate,domain,humanity,resolvePe
       }
       if(path==='humanity/companion/soft'){await domain.soft(petId,requestId,input);const state=await read();return json({ok:true,soft:projectLegacySnapshot(state,providers).world.soft});}
       if(path==='humanity/companion/world'&&input.action==='stop'){
-        interrupt?.(petId);await domain.stopWorld(petId,requestId);const state=await read();return json({ok:true,world:projectLegacySnapshot(state,providers).world});
+        await domain.stopWorld(petId,requestId);interrupt?.(petId);const state=await read();return json({ok:true,world:projectLegacySnapshot(state,providers).world});
       }
       if(path==='humanity/companion/reaction' && input.action==='sleep-refused'){if(!responses)throw Error('回应服务尚未接入');const text=await responses(petId,'sleep-refused',signal??gate.signal);return json({ok:true,reaction:{ok:true,text}});}
       if(path==='humanity/companion/job'){

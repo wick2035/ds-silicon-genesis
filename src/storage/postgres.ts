@@ -42,18 +42,18 @@ export class PostgresKernelStore implements KernelStore {
     return rows[0]?.command??null;
   }
 
-  async loadWorksite(petId:string):Promise<{legacy:CanonicalEnvelope['legacy'];life:Pick<CognitiveState,'actions'>}|null> {
+  async loadWorksite(petId:string):Promise<{legacy:CanonicalEnvelope['legacy'];life:Pick<CognitiveState,'actions'|'invalidSources'>}|null> {
     const {rows}=await this.reads.query(`
       WITH subject AS MATERIALIZED (
-        SELECT payload->'legacy' AS legacy,payload#>'{life,actions}' AS actions
+        SELECT payload->'legacy' AS legacy,payload#>'{life,actions}' AS actions,payload#>'{life,invalidSources}' AS invalid_sources
         FROM silicon_genesis.life_state WHERE pet_id=$1
       )
       SELECT jsonb_build_object('worksite',legacy->'worksite','farmVisit',legacy->'farmVisit',
         'labor',legacy->'labor','wallet',jsonb_build_object('balance',legacy#>'{wallet,balance}'),
         'world',jsonb_build_object('command',legacy#>'{world,command}','commandHistory',legacy#>'{world,commandHistory}')) AS legacy,
-        jsonb_path_query_array(actions,'$[*] ? (@.actionType == "labor.step" && @.status == "UNKNOWN")') AS actions
+        jsonb_path_query_array(actions,'$[*] ? (@.actionType == "labor.step" && @.status == "UNKNOWN")') AS actions,invalid_sources
       FROM subject`,[petId]);
-    return rows.length?{legacy:rows[0].legacy,life:{actions:rows[0].actions??[]}}:null;
+    return rows.length?{legacy:rows[0].legacy,life:{actions:rows[0].actions??[],invalidSources:rows[0].invalid_sources??{}}}:null;
   }
 
   loadEnvelope(petId: string): Promise<CanonicalEnvelope | null> {

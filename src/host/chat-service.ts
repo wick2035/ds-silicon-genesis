@@ -1,5 +1,5 @@
 import {laborPaymentHistory} from './work-experience.js';
-import {canChooseLabor} from './forced-labor.js';
+import {canChooseLabor,hasForcedWork} from './forced-labor.js';
 import {recentGroupActivity,recentGroupMessages,GROUP_CONTINUITY} from './group-conversation-context.js';
 import {SPEAKER_MEMORY_RULE} from '../kernel/speech-provenance.js';
 import {privateConversationHistory,recentPrivateActivity,groupPrivateContinuity,historicalMemory,CONVERSATION_CONTINUITY,SHARED_EXPERIENCE_RULE} from './conversation-history.js';
@@ -321,7 +321,7 @@ export class CanonicalChat {
         const now=new Date().toISOString(), userId='chat-user:'+id, assistantId='chat-assistant:'+id;
         if(!draft.life.events.some(e=>e.eventId===userId) || draft.life.events.some(e=>e.eventId===assistantId))throw Error('对话事件冲突');
         let workDecision:Record<string,unknown>|undefined,workBlocked=false;
-        if(worksiteIntent){
+        if(worksiteIntent&&!hasForcedWork(draft)){
           const contract=legacy.labor?.contracts?.find((c:any)=>['working','paused','queued'].includes(c.status) && Number.isFinite(c.done) && c.done<c.trips);
           const pending=blocksNewLabor(draft);
           const blocked=!canChooseLabor(draft)||contract?.status==='paused';

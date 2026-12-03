@@ -57,7 +57,7 @@ function register({ipcMain,petWindows,hostRequest,BrowserWindow,screen,app}) {
       webPreferences:{preload:path.join(__dirname,'..','worksite-preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:false,backgroundThrottling:false}});
     sites.set(petId,win);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
     win.webContents.on('will-navigate',e=>e.preventDefault());
-    win.on('close',e=>{if(!shuttingDown&&last.get(petId)?.location?.inside){e.preventDefault();win.show();win.webContents.send('worksite:notice','请先把大肥鱼接出去，再关闭工地。');}});
+    win.on('close',e=>{if(!shuttingDown&&last.get(petId)?.location?.inside){e.preventDefault();win.show();win.webContents.send('worksite:notice',last.get(petId)?.forcedWork?'强制搬砖中，全部搬完后可以接她出去。':'请先把大肥鱼接出去，再关闭工地。');}});
     win.webContents.on('render-process-gone',()=>{if(!win.isDestroyed())win.destroy();});
     win.on('closed',()=>{if(sites.get(petId)===win)sites.delete(petId);});
     win.once('ready-to-show',()=>{if(!win.isDestroyed())win.show();});

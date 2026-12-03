@@ -4,7 +4,7 @@ import {recordWorkOutcome} from './work-experience.js';
 import {hasForcedWork,canChooseLabor,hasLaborResources} from './forced-labor.js';
 import {advanceSpirit} from '../kernel/spirit.js';
 import {expireCommitments} from '../kernel/goal-lifecycle.js';
-import {blocksNewLabor} from './labor-pending.js';
+import {blocksNewLabor,uncertainLabor} from './labor-pending.js';
 import type {CanonicalHumanityAdapter} from './humanity-adapter.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate,UnitOfWork,OutboxDispatcher} from '../storage/uow.js';
@@ -106,33 +106,39 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
       }
       const human=current.humanity as Record<string,any>;
       if(human.helperReady!==true || !forced&&(!allowAutonomous||human.restrained||human.sleeping||current.life.constraints.paused||pet.worksite.workState==='stopped'))return true;
-      if(hasRunningChat(current))return true;
+      if(!forced&&hasRunningChat(current))return true;
       let id=current.life.actions.find(a=>a.actionType==='labor.step'&&a.status==='PENDING')?.id;
       if(!id){
-        if(blocksNewLabor(current)||current.life.actions.some(a=>a.actionType==='service.eat-rice'&&['PENDING','DISPATCHED'].includes(a.status)))return true;
+        if(blocksNewLabor(current,forced)||current.life.actions.some(a=>a.actionType==='service.eat-rice'&&['PENDING','DISPATCHED'].includes(a.status)))return true;
         const contract=activeContract(pet);
         if(!contract||contract.status==='paused'||contract.workDecisionEvent&&Object.hasOwn(current.life.invalidSources,contract.workDecisionEvent))return true;
-        if(forced ? contract.status!=='working'||!contract.workPermit&&!contract.forced : !canChooseLabor(current))return true;
+        if(forced ? !contract.forced : !canChooseLabor(current))return true;
         if(!forced&&human.restingUntil>Date.now()&&!contract.workPermit)return true;
         const command=pet.world?.command,now=Date.now();
         const live=command&&['queued','running'].includes(command.status);
-        const expired=live&&Number.isFinite(command.expires)&&command.expires<=now;
-        if(live&&!expired&&(command.source!=='labor'||command.labor?.id!==contract.id||command.status!=='queued'))return true;
-        const commandId=live&&!expired?command.id:randomUUID(),index=live&&!expired?command.index:0;
+        const retry=forced?uncertainLabor(current):[];
+        const retryCurrent=retry.length>0&&command?.source==='labor'&&command.labor?.id===contract.id;
+        const replaceLive=live&&(retryCurrent||Number.isFinite(command.expires)&&command.expires<=now);
+        if(live&&!replaceLive&&(command.source!=='labor'||command.labor?.id!==contract.id||command.status!=='queued'))return true;
+        const commandId=live&&!replaceLive?command.id:randomUUID(),index=live&&!replaceLive?command.index:0;
         const actionId=`labor-step:${commandId}:${index}`;
         const previous=current.life.actions.find(a=>a.id===actionId);
         if(previous&&previous.status!=='PROPOSED')return true;
 
         await uow.apply(petId,current.version,draft=>{
           const p=draft.legacy as Record<string,any>,c=activeContract(p),world=p.world||={};
+          if(retry.length){
+            (p.worksite.acknowledgedUncertainActions||=[]).push(...retry);
+            c.carrying=false;
+          }
           if(!c.workPermit||c.status==='queued'){
             c.status='working';c.workPermit=true;c.batchRemaining=c.trips-c.done;
           }
-          if(expired){
-            (world.commandHistory||=[]).push({...world.command,status:'interrupted',interruptedReason:'expired'});
+          if(replaceLive){
+            (world.commandHistory||=[]).push({...world.command,status:'interrupted',interruptedReason:retryCurrent?'retry-unconfirmed':'expired'});
             world.commandHistory=world.commandHistory.slice(-50);
           }
-          if(!live||expired){
+          if(!live||replaceLive){
             const target=c.carrying?'right':'left';
             world.command={id:commandId,epoch:commandId,source:'labor',forcedLabor:!!c.forced,surface:'web',issued:now,expires:now+90000,status:'queued',index,
               steps:[{action:'walk',target},{action:c.carrying?'putdown':'lift',target}],labor:{id:c.id,trip:c.done,leg:c.carrying?'deliver':'load',x:c.carrying?.78:.22}};
@@ -146,9 +152,11 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
         });
         id=actionId;
       }
-      if(!signal.aborted&&(await dispatcher.dispatch(id)).status==='completed'&&!signal.aborted){
-        const timer=setImmediate(()=>{if(!signal.aborted)void runWorksite(petId,signal,allowAutonomous).catch(()=>{});});
-        timer.unref();
+      if(!signal.aborted){
+        const result=await dispatcher.dispatch(id);
+        const next=()=>{if(!signal.aborted)void runWorksite(petId,signal,allowAutonomous).catch(()=>{});};
+        if(!signal.aborted && result.status==='completed')setImmediate(next).unref();
+        else if(!signal.aborted && forced)setTimeout(next,1000).unref();
       }
       return true;
     });

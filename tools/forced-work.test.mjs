@@ -10,6 +10,7 @@ import {projectBody} from '../dist/host/body-projection.js';
 import {projectOutcome} from '../dist/host/outcome-projector.js';
 import {ensureSpirit,setSpiritRest} from '../dist/kernel/spirit.js';
 import {hasForcedWork,canChooseLabor,laborBlockReason} from '../dist/host/forced-labor.js';
+import {LegacyDomain} from '../dist/host/legacy-domain.js';
 import {createFinanceManagement} from '../dist/host/finance-management.js';
 
 function fixture(){
@@ -35,11 +36,12 @@ test('旧工钱未结也可强制新一趟，旧账仍可查看',async()=>{
   const f=fixture();f.get().legacy.labor.contracts.push({id:'old',status:'unpaid',trips:2,done:2,wage:80,paid:0});await f.site.act('main','force-work');
   const finance=createFinanceManagement(f.store,f.gate,{});const read=await finance.read('main');assert.equal(read.labor.current.wageUnspecified,true);assert.equal(read.labor.history[0].id,'old');assert.equal(read.labor.history[0].wage,80);
 });
-test('接她出去会撤销强制搬运，作废强迫来源也不能绕过暂停',async()=>{
+test('完工前不能接出，强制指令作废后可接出',async()=>{
   const f=fixture();await f.site.act('main','force-work');
   const source=f.get().legacy.labor.contracts[0].forcedSource;
+  await assert.rejects(f.site.act('main','release'),/全部搬完/);
   f.get().life.invalidSources[source]='removed';assert.equal(hasForcedWork(f.get()),false);
-  delete f.get().life.invalidSources[source];await f.site.act('main','release');assert.equal(hasForcedWork(f.get()),false);assert.equal(f.get().legacy.labor.contracts[0].forced,false);
+  assert.equal((await f.site.snapshot('main')).forcedWork,false);await f.site.act('main','release');assert.equal(hasForcedWork(f.get()),false);assert.equal(f.get().legacy.labor.contracts[0].forced,false);
 });
 test('强制动作途中取消仍结算已经发生的痛苦，不把负体力补回零',async()=>{
   const f=fixture();await f.site.act('main','force-work');const s=f.get(),c=s.legacy.labor.contracts[0];
@@ -117,19 +119,46 @@ test('重复强制按钮保留正在派发的身体步骤，许可覆盖全部�
   assert.equal(f.get().legacy.labor.contracts[0].batchRemaining,3);assert.equal(f.get().legacy.labor.contracts[0].done,2);
 });
 
-async function executeTrips(f,trips,forced){
+async function executeTrips(f,trips,forced,interruptFirst=false){
   const controller=new AbortController(),actions=new ActionCoordinator(f.uow,projectBody),lifecycle=new CanonicalActionLifecycle(projectBody);let count=0;
   const dispatcher={dispatch:async id=>{
     const s=f.get(),a=s.life.actions.find(a=>a.id===id),cmd=s.legacy.world.command;
     const intent={id,type:'labor.step',payload:{actionId:id,petId:'main',actionType:'labor.step',parameters:a.parameters}};
-    const receipt={status:'completed',evidence:{actionId:id,kind:'labor.step',confirmed:true,commandId:cmd.id,index:cmd.index,surface:'web',played:true,x:cmd.labor.x,effortSeconds:2,intensity:1}};
+    const receipt=interruptFirst?{status:'cancelled',evidence:{reason:'renderer interrupted'}}:
+      {status:'completed',evidence:{actionId:id,kind:'labor.step',confirmed:true,commandId:cmd.id,index:cmd.index,surface:'web',played:true,x:cmd.labor.x,effortSeconds:2,intensity:1}};
+    interruptFirst=false;
     await f.uow.apply('main',s.version,d=>{const decision=lifecycle.prepare(d,intent);assert.equal(decision.allowed,true,decision.reason);lifecycle.complete(d,intent,receipt);});
-    if(++count===trips*4)controller.abort();return receipt;
+    if(receipt.status==='completed'&&++count===trips*4)controller.abort();return receipt;
   }};
   const life=createDeterministicLife({get:async()=>structuredClone(f.get().humanity)},f.store,async()=>{throw Error('unexpected care');},f.gate,f.uow,actions,dispatcher,async()=>{});
-  try{await life.run('main',controller.signal,{allowAutonomous:!forced});for(let i=0;i<200&&count<trips*4;i++)await new Promise(r=>setTimeout(r,5));assert.equal(count,trips*4);}
+  try{await life.run('main',controller.signal,{allowAutonomous:!forced});for(let i=0;i<600&&count<trips*4;i++)await new Promise(r=>setTimeout(r,5));assert.equal(count,trips*4);}
   finally{controller.abort();}
 }
+
+test('一次强制按顺序搬完已有任务，聊天、暂停和拖动均不能打断',async()=>{
+  const f=fixture(),s=f.get();
+  s.legacy.labor.contracts.push({id:'first',status:'working',trips:3,done:2,wage:80,paid:0},
+    {id:'second',status:'paused',trips:2,done:0,wage:50,paid:0});
+  s.legacy.chatTurns={chat:{status:'running',wakeRequested:false,at:Date.now()}};
+  await f.site.act('main','force-work');
+  const domain=new LegacyDomain(f.store,f.uow,f.gate,{});
+  for(const action of ['pause','cancel','adjust'])
+    await assert.rejects(domain.laborAction('main','test-edit-'+action,{id:'second',action}),/全部搬完/);
+  await assert.rejects(domain.laborControl('main','test-pause','first','pause'),/全部搬完/);
+  for(const action of ['release','leave-voluntary','drag','stop-work'])await assert.rejects(f.site.act('main',action),/强制/);
+  f.get().legacy.labor.contracts.push({id:'later',status:'queued',trips:1,done:0});
+  const source=f.get().legacy.labor.contracts[0].forcedSource;
+  await f.site.act('main','force-work');
+  assert.equal(f.get().legacy.labor.contracts[0].forcedSource,source);
+  const unknown={id:'lost',actionType:'labor.step',status:'UNKNOWN',parameters:{contractId:'first',commandId:'lost-command'}};
+  f.get().life.actions.push(unknown);
+  f.get().legacy.world={command:{id:'lost-command',status:'running',source:'labor',labor:{id:'first',trip:2}}};
+  await executeTrips(f,3,true,true);
+  assert.deepEqual(f.get().legacy.labor.contracts.map(c=>[c.status,c.done]),[['unpaid',3],['unpaid',2],['queued',0]]);
+  assert.equal(f.get().life.actions.find(a=>a.id==='lost').status,'UNKNOWN');
+  assert.equal(hasForcedWork(f.get()),false);
+  await f.site.act('main','release');assert.equal(f.get().legacy.worksite.inside,false);
+});
 
 test('旧的一趟强制许可自动续上，零精神和负体力仍连续完成三趟',async()=>{
   const f=fixture();f.get().legacy.labor.contracts.push({id:'job',status:'working',trips:3,done:0,wage:50,paid:0});

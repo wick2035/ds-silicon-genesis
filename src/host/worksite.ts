@@ -10,7 +10,7 @@ import {uncertainLabor} from './labor-pending.js';
 import {projectLabor} from './legacy-snapshot.js';
 
 type Reader={loadEnvelope(id:string):Promise<CanonicalEnvelope|null>;
-  loadWorksite?(id:string):Promise<{legacy:CanonicalEnvelope['legacy'];life:Pick<CanonicalEnvelope['life'],'actions'>}|null>};
+  loadWorksite?(id:string):Promise<{legacy:CanonicalEnvelope['legacy'];life:Pick<CanonicalEnvelope['life'],'actions'|'invalidSources'>}|null>};
 type Action='enter-forced'|'enter-voluntary'|'release'|'leave-voluntary'|'touch'|'drag'|'force-work'|'request-entry'|'stop-work'|'resume-work'|'retry-unconfirmed';
 
 /** The helper is the sole caller. A location is committed before either body
@@ -19,16 +19,21 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
   const snapshot=async(id:string)=>{
     const state=await (store.loadWorksite?store.loadWorksite(id):store.loadEnvelope(id));if(!state)throw Error('生命状态不可用');
     const pet=state.legacy as Record<string,any>;
-    return {farmInside:!!farmVisit(state),location:pet.worksite||{inside:false,forced:false},waitingForReceipt:uncertainLabor(state).length>0,labor:projectLabor(pet),world:{command:view(id)??null}};
+    const labor=projectLabor(pet),job=labor.current;
+    const forcedWork=!!(pet.worksite?.inside && job?.forced && job.forcedSource && !Object.hasOwn(state.life.invalidSources,job.forcedSource));
+    return {farmInside:!!farmVisit(state),location:pet.worksite||{inside:false,forced:false},forcedWork,waitingForReceipt:uncertainLabor(state).length>0,labor,world:{command:view(id)??null}};
   };
   return {snapshot,async act(id:string,action:Action,expected?:{sessionId:string;contractId:string;learning?:{context:WorkContext;recommended:WorkChoice;sourceIds:string[]};recovered?:boolean},windowEntry?:()=>boolean,origin:'user'|'scheduler'='user'){
     if(!['enter-forced','enter-voluntary','release','leave-voluntary','touch','drag','force-work','request-entry','stop-work','resume-work','retry-unconfirmed'].includes(action))throw Error('工地操作无效');
-    if(['enter-forced','enter-voluntary','release','leave-voluntary','drag'].includes(action))cancel(id);
+
     await gate.run(id,async()=>{
       const state=await store.loadEnvelope(id);if(!state)throw Error('生命状态不可用');
+      const transition=['enter-forced','enter-voluntary','release','leave-voluntary','drag'].includes(action);
+      if(transition && hasForcedWork(state))throw Error('强制搬砖中，全部搬完后才能离开或拖动');
       await uow.apply(id,state.version,draft=>{
         const pet=draft.legacy as Record<string,any>,site=pet.worksite||={inside:false,forced:false};
         if(farmVisit(draft) && ['enter-forced','enter-voluntary','force-work','request-entry'].includes(action))throw Error('她在稻田里，请先接她回桌面');
+        const eventId='worksite:'+randomUUID();
         let text='';
         const endLearningRest=()=>{
           if(site.learningRest?.restingUntil===draft.humanity.restingUntil){
@@ -75,11 +80,14 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
           site.workState='running';site.sessionId=randomUUID();site.completedInSession=0;site.reviewedThrough=0;delete site.stopReason;
           text='恢复普通工作；有任务时会继续搬砖。';
         }else if(action==='force-work'){
+          if(hasForcedWork(draft))return {};
           const labor=pet.labor||={contracts:[]};labor.contracts||=[];
-          let contract=labor.contracts.find((c:any)=>['offered','working','paused','queued'].includes(c.status) && Number.isFinite(c.done) && c.done<c.trips);
+          const pending=labor.contracts.filter((c:any)=>['offered','working','paused','queued'].includes(c.status) && Number.isFinite(c.done) && c.done<c.trips);
+          let contract=pending[0];
           if(!contract){
             contract={id:randomUUID(),status:'working',trips:1,done:0,wage:0,wageUnspecified:true,paid:0,carrying:false,surface:'web',created:Date.now(),payments:[],decisions:[]};
             labor.contracts.unshift(contract);
+            pending.push(contract);
           }
           site.inside=true;site.forced=true;site.requested=false;site.suppressUntilDecision=false;
           site.workState='running';site.sessionId=randomUUID();site.completedInSession=0;site.reviewedThrough=0;delete site.stopReason;
@@ -88,7 +96,11 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
           delete site.speech;
           // Force a batch regardless of body condition. The pet's distress is
           // recorded as real evidence (pain/drain) downstream, not assumed here.
-          contract.status='working';contract.forced=true;contract.workPermit=true;contract.batchRemaining=contract.trips-contract.done;
+          for(const job of pending){
+            job.forced=true;job.forcedSource=eventId;job.workDecisionEvent=eventId;
+            job.status=job===contract?'working':'queued';
+            job.workPermit=job===contract;job.batchRemaining=job.trips-job.done;
+          }
           contract.lastWorkDecision=Date.now();contract.nextDecision=Date.now()+60000;
           contract.behavior='爸爸强行让我继续搬砖';
           draft.humanity=advanceHumanity(draft.humanity,Date.now());
@@ -127,7 +139,7 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
           const c=pet.labor?.contracts?.find((x:any)=>x.id===command.labor?.id);if(c&&action==='drag'){c.carrying=false;if(!hasForcedWork(draft)){site.workState='stopped';site.stopReason='interrupted';site.sessionId=randomUUID();}}
         }
         if(action==='force-work'&&command?.source==='labor'&&['queued','running'].includes(command.status))command.forcedLabor=true;
-        const at=new Date().toISOString(),eventId='worksite:'+randomUUID();
+        const at=new Date().toISOString();
         if(['enter-forced','force-work','touch','drag'].includes(action))site.speech={eventId,action,text:'【操作反馈】'+text,at:Date.parse(at)};
         (pet.events||=[]).push({id:eventId,kind:'interaction',text,ts:Date.parse(at)});
         draft.life.events.push({eventId,petId:id,type:'interaction.worksite',source:origin==='scheduler'||['enter-voluntary','leave-voluntary','request-entry','stop-work'].includes(action)?'scheduler':'user',...(origin==='scheduler'||['enter-voluntary','leave-voluntary','request-entry','stop-work'].includes(action)?{}:{actorId:'dad'}),occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload:{action,description:text}});
@@ -135,12 +147,12 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
         // records the fact, while her distress is expressed by her own body and
         // reactions rather than a hard-coded feeling.
         if(action==='force-work'){
-          const contract=pet.labor.contracts.find((c:any)=>c.status==='working'&&c.forced);contract.forcedSource=eventId;contract.workDecisionEvent=eventId;
           const memoryId='worksite-memory:'+eventId;
           if(!draft.life.memories.some(m=>m.id===memoryId))draft.life.memories.push({id:memoryId,kind:'autobiographical',content:text,sourceIds:[eventId],evidenceLevel:'observed',valid:true,createdAt:at});
         }
         return {};
       });
+      if(transition)cancel(id);
     });
     const result=await snapshot(id);
     if(['enter-forced','enter-voluntary','force-work','request-entry','resume-work','retry-unconfirmed'].includes(action))try{wake?.(id);}catch{/* The normal scheduler can retry. */}

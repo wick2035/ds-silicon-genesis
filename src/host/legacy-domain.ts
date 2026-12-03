@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import {assertLaborEditable,hasForcedWork} from './forced-labor.js';
 import {manageLabor} from './labor-management.js';
 import {purchaseFarmSeeds} from './farm.js';
 import {invalidateDependents} from '../kernel/index.js';
@@ -232,7 +233,8 @@ export class LegacyDomain {
     }));
   }
   stopWorld(petId:string,requestId:string):Promise<unknown> {
-    return this.mutate(petId,requestId,'world-stop',{},store=>store.update(petId,(pet:Obj)=>{
+    return this.mutate(petId,requestId,'world-stop',{},(store,draft)=>store.update(petId,(pet:Obj)=>{
+      if(hasForcedWork(draft))throw Error('强制搬砖中，全部搬完后才能停工');
       const command=pet.world?.command;if(command&&['queued','running'].includes(command.status))command.status='interrupted';
       return {stopped:true};
     }));
@@ -265,6 +267,7 @@ export class LegacyDomain {
     if (!input || !['offer','pause','resume','disturb','adjust','cancel','settle-cancelled'].includes(String(input.action))) throw new Error('不支持的工作操作');
     if (input.action === 'disturb' && authority !== this.#observerAuthority) throw new Error('搬砖打扰缺少可信观察');
     return this.mutate(petId,requestId,'labor-action',input,(store,draft) => {
+      if(['pause','resume','cancel','adjust','disturb'].includes(String(input.action)))assertLaborEditable(draft,input.id);
       const runtime = new LaborDraftRuntime(store);
       const result = ['adjust','cancel','settle-cancelled'].includes(String(input.action))?manageLabor(store,petId,input):runtime.laborAction(petId,input);
       if(['offer','adjust','cancel','settle-cancelled'].includes(String(input.action))){
@@ -313,7 +316,8 @@ export class LegacyDomain {
   /** Only user-authorized contract state changes; no travel, trips or payment are fabricated. */
   laborControl(petId: string, requestId: string, contractId: string, action: 'pause' | 'resume'): Promise<unknown> {
     if (!['pause','resume'].includes(action)) throw new Error('不支持的工作操作');
-    return this.mutate(petId,requestId,'labor-control',{contractId,action}, (store) => store.update(petId,(pet: Obj) => {
+    return this.mutate(petId,requestId,'labor-control',{contractId,action}, (store,draft) => store.update(petId,(pet: Obj) => {
+      assertLaborEditable(draft,contractId);
       const contract = pet.labor?.contracts?.find((c: Obj) => c.id === contractId);
       if (!contract || !['working','paused'].includes(contract.status)) throw new Error('现在没有可暂停或继续的工作');
       contract.status = action === 'pause' ? 'paused' : 'working'; contract.nextDecision = store.clock();

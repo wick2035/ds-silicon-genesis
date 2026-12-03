@@ -1,3 +1,4 @@
+import {hasForcedWork} from './forced-labor.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 
 type Listener=(state:CanonicalEnvelope)=>void;
@@ -17,7 +18,7 @@ export function createWorksiteChatWait(reader:{loadEnvelope(id:string):Promise<C
         const observed=revision,state=await reader.loadEnvelope(petId);
         if(signal.aborted)throw Error('对话已取消');
         if(!state)throw Error('生命状态不可用');
-        if(!state.life.actions.some(action=>action.actionType==='labor.step'&&action.status==='DISPATCHED'))return;
+        if(hasForcedWork(state)||!state.life.actions.some(action=>action.actionType==='labor.step'&&action.status==='DISPATCHED'))return;
         if(revision!==observed)continue;
         await new Promise<void>(resolve=>{wake=resolve;if(signal.aborted)resolve();});wake=undefined;
       }

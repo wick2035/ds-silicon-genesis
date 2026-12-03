@@ -2,6 +2,7 @@ import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate} from '../storage/uow.js';
 import type {LegacyDomain} from './legacy-domain.js';
 import {mealSnapshot} from './meal-recovery.js';
+import {isForcedContract} from './forced-labor.js';
 import {farmSeedShop} from './farm.js';
 
 type Reader={loadEnvelope(id:string):Promise<CanonicalEnvelope|null>};
@@ -15,7 +16,8 @@ export function createFinanceManagement(store:Reader,gate:PetGate,domain:LegacyD
       gate.signal.throwIfAborted();
       const envelope=await store.loadEnvelope(id);if(!envelope)throw Error('饭钱状态不可用');
       const p=envelope.legacy as Record<string,any>, labor=p.labor||{},contracts=Array.isArray(labor.contracts)?labor.contracts:[];
-      const pending=contracts.filter((c:any)=>['offered','working','paused','queued'].includes(c.status) && c.done<c.trips);
+      const pending=contracts.filter((c:any)=>['offered','working','paused','queued'].includes(c.status) && c.done<c.trips)
+        .map((c:any)=>({...c,forced:isForcedContract(envelope,c.id)}));
       const seedShop=farmSeedShop(envelope.legacy);
       return {food:mealSnapshot(envelope),wallet:p.wallet,costs:{...p.config?.costs,riceSeed:seedShop.price},seedShop,labor:{current:pending[0]||null,queue:pending.slice(1),history:contracts.filter((c:any)=>['paid','declined','cancelled','unpaid'].includes(c.status)).slice().reverse(),execution:labor.execution||null},
         events:(Array.isArray(p.events)?p.events:[]).filter((e:any)=>['wallet','wallet-spend','labor'].includes(e.kind)).slice(-30).reverse().map((e:any)=>({id:e.id,text:e.text,ts:e.ts}))};
