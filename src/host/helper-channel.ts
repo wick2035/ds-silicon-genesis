@@ -3,6 +3,7 @@ import type {createRiceCooker} from './rice-cooker.js';
 import {randomUUID} from 'node:crypto';
 import {HelperObserver, type HelperRestraintEvent} from './helper-observer.js';
 import type {CanonicalHumanityAdapter} from './humanity-adapter.js';
+import {describeHumanitySnapshot} from './humanity-adapter.js';
 import type {TrustedDesktopBridge} from './domain-executors.js';
 import type {createDesktopCommandChannel} from './desktop-command-channel.js';
 
@@ -97,8 +98,10 @@ export function createHelperChannel(humanity:CanonicalHumanityAdapter, desktop:T
       if(event.kind==='impact' && (typeof event.detail!=='number'||!Number.isFinite(event.detail)||event.detail<0||event.detail>2))throw Error('晃动观察无效');
       if(event.kind==='knock') {const d=event.detail as any;if(!d||!Number.isInteger(d.count)||d.count<3||d.count>8)throw Error('敲击观察无效');}
       if(event.kind==='utensil') {const d=event.detail as any;if(!d||!['basin','bowl'].includes(d.kind)||!Number.isFinite(d.speed)||d.speed<1||d.speed>2500||!['user-drag','user-throw','unknown'].includes(d.origin))throw Error('物体碰撞观察无效');}
-      await humanity.react(event.petId,event.kind,event.detail,id,observerAuthority);
-      return {ok:true,state:await humanity.snapshot(event.petId)};
+      const committed=await humanity.react(event.petId,event.kind,event.detail,id,observerAuthority);
+      // The renderer needs the body at this contact, not the archive of past IPC receipts.
+      const {canonicalActions,serviceActions,...body}=committed;
+      return {ok:true,state:describeHumanitySnapshot(body)};
     },
     async observe(sourceEpoch:string,event:HelperRestraintEvent | {epoch:string;petId:string;kind:'closed';eventId:string;observedAt:number}) {
       if(sourceEpoch!==epoch || !event || !allowed.has(event.petId))throw Error('桌宠通道不匹配');

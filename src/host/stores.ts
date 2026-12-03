@@ -1,3 +1,5 @@
+import {readFile} from 'node:fs/promises';
+import {recoverBodyObservations} from '../storage/impact-journal.js';
 import { PostgresKernelStore, type BodyProjection, type LegacyProjection, type Queryable } from '../storage/postgres.js';
 import { UnitOfWork, type Pool } from '../storage/uow.js';
 import { PostgresWakeCoordinator } from './wake-coordinator.js';
@@ -12,6 +14,15 @@ export async function openLifeStores(pool: Pool & Queryable, body: BodyProjectio
     const source = await lease.query(`SELECT source_revision::text,source_checksum FROM silicon_genesis.legacy_import WHERE source_key='desktop-pet'`);
     if (source.rows.length !== 1 || !source.rows[0].source_revision || !source.rows[0].source_checksum)
       throw new Error('新版尚未完成独立导入');
+    const journal=await lease.query("SELECT to_regclass('silicon_genesis.pending_body_observation') AS present");
+    if(!journal.rows[0]?.present)await lease.query(await readFile(new URL('../../src/storage/impact-journal.sql',import.meta.url),'utf8'));
+    const client=await lease.connect();
+    try{
+      await client.query('BEGIN');
+      await recoverBodyObservations(client);
+      await client.query('COMMIT');
+    }catch(error){await client.query('ROLLBACK');throw error;}
+    finally{client.release();}
     const store = new PostgresKernelStore(lease,body,lease,legacy,pool);
     const unitOfWork = new UnitOfWork(lease,lease);
     const wakes = new PostgresWakeCoordinator(lease,lease);

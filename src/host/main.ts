@@ -4,6 +4,7 @@ import {createWorksiteChatWait} from './worksite-chat-coordination.js';
 import {createLaborCompletionNotices} from './labor-completion-notices.js';
 import {companionContext,COMPANION_PERSONALITY} from './companion-personality.js';
 import {createInteractionReactions} from './interaction-reactions.js';
+import {createImpactReplies,type PrepareImpactReply} from './impact-reply.js';
 import {createFeedbackLeafPublisher,createImmediateFeedback} from './operation-feedback.js';
 import {createCommitObservers} from './commit-observers.js';
 import {groupSleeping} from './qq-sleep.js';
@@ -140,7 +141,9 @@ export async function main():Promise<void> {
     const cooker=createRiceCooker(store,lease,unitOfWork);
     await cooker.settle(petId);
     const authority={},observerAuthority={},helperAuthority={};
-    const humanity=new CanonicalHumanityAdapter(store,unitOfWork,lease,authority,observerAuthority);
+    let prepareImpact:PrepareImpactReply|undefined;
+    const humanity=new CanonicalHumanityAdapter(store,unitOfWork,lease,authority,observerAuthority,Date.now,
+      (draft,event)=>prepareImpact?.(draft,event));
     const domain=new LegacyDomain(store,unitOfWork,lease,observerAuthority);
     const tokens=createHelperTokens(store,domain,observerAuthority);
     const receiptJournal=mealJournal(root);
@@ -312,6 +315,13 @@ export async function main():Promise<void> {
         publishWhisper=(text:string,image?:string,surface?:string)=>{const cfg=helpers.readAllConfig(deps.configPaths);const voiceTo=cfg.main?.voiceEnabled===true&&(surface==='web'||surface==='desktop')?surface:undefined;deps.state.writePet(petId,'say',{text,companionWhisper:true,...((image??replyMemes.get(text))?{image:image??replyMemes.get(text)}:{}),...(voiceTo?{voiceTo}:{})});};
         const immediateFeedback=createImmediateFeedback(reactionBaseline,createFeedbackLeafPublisher(leaf=>deps.state.writePet(petId,'say',leaf)));
         observeCommits(immediateFeedback);
+        const impactReplies=createImpactReplies(budget,model!,unitOfWork,lease.signal,persona,
+          (text,preview)=>deps.state.writePet(petId,'say',careReactionLeaf(text,!preview && helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true)));
+        prepareImpact=(draft,event)=>{
+          const start=impactReplies.prepare(draft,event);
+          return start && (()=>lease.detach(start));
+        };
+        observeCommits(impactReplies.observe);
         const reactToInteraction=createInteractionReactions(reactionBaseline,(id,event,signal)=>responses(id,'interaction',signal,event),text=>deps.state.writePet(petId,'say',{...careReactionLeaf(text,helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true),...(replyMemes.has(text)?{image:replyMemes.get(text)}:{})}),lease.signal);
         observeCommits(reactToInteraction);
         const notifyCompletion=createLaborCompletionNotices(store,petId,(id,event,signal)=>responses(id,'completion',signal,event,{autonomous:true}),

@@ -37,6 +37,7 @@ export class WriterLease implements PetGate, Pool, Queryable {
   }
 
   assertHeld(): void { if (!this.client || !this.alive) throw new Error('写入租约不可用'); }
+  stopWriting(reason:Error):void { this.alive=false;this.controller.abort(reason); }
   get signal(): AbortSignal { return this.controller.signal; }
 
   /** Background work triggered by a commit must acquire its own gate turn. */

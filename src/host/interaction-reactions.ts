@@ -52,6 +52,7 @@ export function createInteractionReactions(initial:CanonicalEnvelope,
     for(const event of state.life.events){
       if(seen.has(event.eventId))continue;seen.add(event.eventId);
       if(Object.hasOwn(state.life.invalidSources,event.eventId))continue;
+      if(event.type==='body.observed' && (event.payload as any)?.impactReply===true)continue;
       if(event.type==='labor.completed')continue;
       const description=interactionDescription(event,state);if(description)queued.push({eventId:event.eventId,description});
     }

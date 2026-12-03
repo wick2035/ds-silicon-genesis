@@ -1,14 +1,18 @@
+import {observationPatch,writeObservation} from './impact-journal.js';
 import {advanceSpirit} from '../kernel/spirit.js';
 import type { CanonicalEnvelope, Queryable } from './postgres.js';
 import type { ActionReceipt } from '../kernel/types.js';
 
 export interface Client extends Queryable { release(): void }
+export type BodyObservationDraft=Omit<CanonicalEnvelope,'life'> & {life:Pick<CanonicalEnvelope['life'],'events'|'spirit'|'constraints'>};
+type BodyChange={change:(draft:BodyObservationDraft)=>void;committed?:()=>void;resolve:()=>void;reject:(reason:unknown)=>void};
 export interface Pool { connect(): Promise<Client> }
 export interface OutboxIntent { id: string; type: string; payload: Record<string, unknown> }
 export interface ExecutionReceipt { status: 'completed'|'failed'|'cancelled'|'unknown'; evidence: Record<string, unknown> }
 
 /** Domain functions supplied here must be pure: real effects belong to dispatch. */
 export class UnitOfWork {
+  private readonly bodyBatches=new Map<string,BodyChange[]>();
   private readonly listeners=new Set<(draft:CanonicalEnvelope)=>void>();
   constructor(private readonly pool: Pool, private readonly gate: PetGate) {}
   onCommit(listener:(draft:CanonicalEnvelope)=>void):()=>void {this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
@@ -21,6 +25,77 @@ export class UnitOfWork {
   /** Mutate the latest locked state when no caller supplied a snapshot. */
   async applyCurrent(petId:string,change:(draft:CanonicalEnvelope)=>{intents?:OutboxIntent[]}):Promise<CanonicalEnvelope>{
     return this.gate.run(petId,()=>this.applyOwned(petId,undefined,change));
+  }
+
+  /** Commit the small body projection first. Full archive hydration for observers
+   * can then overlap the reply's network request while the gate preserves order. */
+  applyBodyObservation(petId:string,change:BodyChange['change'],committed?:()=>void):Promise<void>{
+    return new Promise((resolve,reject)=>{
+      const item={change,committed,resolve,reject},waiting=this.bodyBatches.get(petId);
+      if(waiting){waiting.push(item);return;}
+      const batch=[item];
+      this.bodyBatches.set(petId,batch);
+      void this.commitBodyBatch(petId,batch).then(()=>batch.forEach(t=>t.resolve()),error=>batch.forEach(t=>t.reject(error))).finally(()=>{
+        if(this.bodyBatches.get(petId)===batch)this.bodyBatches.delete(petId);
+      });
+    });
+  }
+
+  private async commitBodyBatch(petId:string,batch:BodyChange[]):Promise<void>{
+    await this.gate.run(petId,async()=>{
+      const client=await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        try {
+          const {rows}=await client.query(`SELECT s.version::text, p."petId", p.humanity,
+            jsonb_build_object('usage',p.legacy->'usage','config',p.legacy->'config') AS legacy,
+            jsonb_build_object('spirit',p.life->'spirit','constraints',p.life->'constraints','events','[]'::jsonb) AS life,
+            p.version AS embedded_version
+            FROM silicon_genesis.life_state s, LATERAL jsonb_to_record(s.payload)
+              AS p("petId" text,version bigint,humanity jsonb,legacy jsonb,life jsonb)
+            WHERE s.pet_id=$1 FOR UPDATE OF s`,[petId]);
+          const row=rows[0],version=Number(row?.version);
+          if(row?.petId!==petId||!Number.isSafeInteger(version)||Number(row.embedded_version)!==version)throw Error('生命状态信封不一致');
+          // Clicks and grip/release messages can arrive while the row is being
+          // read. Apply them in their observed order using one archive update.
+          this.bodyBatches.delete(petId);
+          let draft:BodyObservationDraft={petId,version,legacy:row.legacy,humanity:row.humanity,life:row.life};
+          const accepted:BodyChange[]=[];
+          for(const item of batch){
+            const next=batch.length===1?draft:structuredClone(draft);
+            try{item.change(next);draft=next;accepted.push(item);}
+            catch(error){item.reject(error);}
+          }
+          if(!accepted.length){await client.query('ROLLBACK');return;}
+          const patch=observationPatch(draft);
+          const journaled=draft.life.events.some(e=>e.type==='body.observed' && (e.payload as any)?.impactReply===true);
+          if(journaled){
+            await client.query('INSERT INTO silicon_genesis.pending_body_observation(pet_id,base_version,patch) VALUES($1,$2,$3::jsonb)',
+              [petId,version,JSON.stringify(patch)]);
+            await client.query('COMMIT');
+            // Both input and charge are durable. Start the cloud request while
+            // the same exclusive writer folds them into the large archive.
+            try{
+              for(const item of accepted)item.committed?.();
+              await client.query('BEGIN');
+              await writeObservation(client,petId,version,patch);
+              await client.query('DELETE FROM silicon_genesis.pending_body_observation WHERE pet_id=$1',[petId]);
+              await client.query('COMMIT');
+            }catch(error){
+              this.gate.stopWriting?.(new Error('身体观察等待恢复，已停止写入'));
+              throw error;
+            }
+          }else{
+            await writeObservation(client,petId,version,patch);
+            await client.query('COMMIT');
+          }
+        }catch(error){await client.query('ROLLBACK');throw error;}
+        if(this.listeners.size){
+          const {rows}=await client.query('SELECT payload FROM silicon_genesis.life_state WHERE pet_id=$1',[petId]);
+          for(const listener of this.listeners)try{listener(structuredClone(rows[0].payload));}catch{/* committed */}
+        }
+      }finally{client.release();}
+    });
   }
 
   private async applyOwned(petId: string, expectedVersion: number|undefined,
@@ -55,7 +130,7 @@ export class UnitOfWork {
 
 /** The host must use the same per-pet gate for every mutation and hold an
  * exclusive process/database ownership lease before starting any dispatcher. */
-export interface PetGate { readonly signal: AbortSignal; run<T>(petId: string, operation: () => Promise<T>): Promise<T>; waitOutside?<T>(operation:()=>Promise<T>):Promise<T> }
+export interface PetGate { readonly signal: AbortSignal; stopWriting?(reason:Error):void; run<T>(petId: string, operation: () => Promise<T>): Promise<T>; waitOutside?<T>(operation:()=>Promise<T>):Promise<T> }
 export interface ActionLifecycle {
   /** Pure validation against the latest canonical state; may mark dispatched. */
   prepare(draft: CanonicalEnvelope, intent: OutboxIntent): {allowed: boolean; reason?: string};

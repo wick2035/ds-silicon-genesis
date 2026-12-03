@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import {randomUUID} from 'node:crypto';
 import type { CognitiveBudget } from '../cognition/index.js';
 import type { KernelStore } from '../kernel/types.js';
-import type { PetGate, UnitOfWork } from '../storage/uow.js';
+import type { BodyObservationDraft, PetGate, UnitOfWork } from '../storage/uow.js';
 import type { ModelBudget } from './model-facade.js';
 
 type Category='autonomous'|'diary'|'reflection'|'interactive'|'food-request';
@@ -32,7 +32,7 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
       });return record!;}catch(error){if(error===exhausted)return null;throw error;}
     });
   }
-  private chargeDraft(draft:CanonicalEnvelope,category:Category,purpose='',provider='',model=''):Charge {
+  private chargeDraft(draft:BodyObservationDraft,category:Category,purpose='',provider='',model=''):Charge {
     let spiritCost:number;
     try{const before=advanceSpirit(draft.life).value;if(category==='interactive'||category==='food-request')spendConversationSpirit(draft.life);else spendSpirit(draft.life,'thought');spiritCost=Math.max(0,before-draft.life.spirit!.value);}catch{throw exhausted;}
     const pet=draft.legacy as Record<string,any>, constraints=draft.life.constraints;
@@ -84,8 +84,13 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
     });
   }
   /** Charge the first chat generation atomically with its durable user turn. */
-  reserveInteractive(draft:CanonicalEnvelope):object {
-    try{this.chargeDraft(draft,'interactive');}catch(error){if(error===exhausted)throw Error('模型调用额度不足');throw error;}
+  reserveInteractive(draft:BodyObservationDraft):object {
+    // A physical observation must still commit when its speech reservation fails.
+    const pet=draft.legacy as Record<string,any>,day=today();
+    const usage=pet.usage && {...pet.usage,[day]:pet.usage[day] && {...pet.usage[day]}};
+    const candidate={...draft,legacy:{...pet,usage},life:{...draft.life,spirit:structuredClone(draft.life.spirit),constraints:{...draft.life.constraints}}};
+    try{this.chargeDraft(candidate,'interactive');}catch(error){if(error===exhausted)throw new CognitiveError('budget_exhausted','模型调用额度不足');throw error;}
+    pet.usage=usage;draft.life.spirit=candidate.life.spirit;Object.assign(draft.life.constraints,candidate.life.constraints);
     const ticket={};this.tickets.set(ticket,draft.petId);return ticket;
   }
   runInteractiveReserved<T>(petId:string,ticket:object,fn:()=>Promise<T>):Promise<T>{

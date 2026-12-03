@@ -67,6 +67,7 @@ export function createImmediateFeedback(initial:CanonicalEnvelope,publish:(items
     for(const event of state.life.events){
       if(seen.has(event.eventId))continue;seen.add(event.eventId);
       if(event.type.startsWith('rice.'))continue;
+      if(event.type==='body.observed' && (event.payload as any)?.impactReply===true)continue;
       if(Object.hasOwn(state.life.invalidSources,event.eventId))continue;
       const text=eventFeedback(event,state);if(text)items.push({eventId:event.eventId,text,animate:['interaction.operation','body.adjusted','todo.created','todo.updated','todo.deleted','attachment.shared'].includes(event.type)||event.type.startsWith('management.')||
         ['service.buy-rice','service.sweet','learning.observe','image.observe'].includes((event.payload as any)?.actionType)});

@@ -2,11 +2,56 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createInteractionReactions,interactionDescription} from '../dist/host/interaction-reactions.js';
 import {createLegacyRequestAdapter} from '../dist/host/legacy-request-adapter.js';
+import {createImpactReplies} from '../dist/host/impact-reply.js';
+import {createImmediateFeedback} from '../dist/host/operation-feedback.js';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 const state=events=>({petId:'main',life:{events,invalidSources:{}}});
 const event=(id,type='management.pause',payload={paused:true})=>({eventId:id,type,source:'user',payload});
 const flush=()=>new Promise(setImmediate);
+
+test('碰撞首句来自本次模型流，流未结束也能显示，完整模型回复只记一次',async()=>{
+  const controller=new AbortController(),shown=[],calls=[];
+  let finish;
+  const tail=new Promise(resolve=>{finish=resolve;});
+  const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream(input){
+    calls.push(input);yield {type:'text',text:'尾巴'};yield {type:'text',text:'撞麻了！'};await tail;yield {type:'text',text:'第二句。'};
+  }}};
+  const current=state([]);
+  const impact={...event('wall','body.observed',{event:'collision',detail:{edge:'right',speed:900},impactReply:true}),petId:'main',source:'helper'};
+  const ordinary=createInteractionReactions(current,()=>assert.fail('重复生成'),()=>assert.fail(),controller.signal);
+  const notices=createImmediateFeedback(current,()=>assert.fail('操作回执抢占气泡'));
+  const service=createImpactReplies({reserveInteractive:()=>({}),runInteractiveReserved:(_id,_ticket,fn)=>fn()},model,
+    {applyCurrent:async(_id,change)=>change(current)},controller.signal,'大肥鱼',text=>shown.push(text));
+  const start=service.prepare(current,impact);
+  assert.equal(calls.length,0);
+  current.life.events.push(impact);ordinary(current);notices(current);start();
+  await flush();
+  assert.deepEqual(shown,['尾巴','尾巴撞麻了！']);
+  assert.match(calls[0].messages[0].content,/右侧墙壁.*起因未知/);
+  assert.equal(calls[0].tools,undefined);
+  finish();await flush();
+  assert.equal(shown.at(-1),'尾巴撞麻了！第二句。');
+  assert.deepEqual(current.life.events.at(-1).payload,{text:shown.at(-1),sourceIds:['wall']});
+});
+
+test('新敲打取代尚未开口的撞墙回复，即使旧模型忽略取消也不会覆盖气泡',async()=>{
+  let release;const slow=new Promise(r=>{release=r;}),shown=[];
+  const current=state([]),signal=new AbortController().signal;
+  const model={agentDefaultModel:{currentSelection:()=>({})},llm:{async *stream({messages}){
+    if(messages[0].content.includes('撞到')){await slow;yield {type:'text',text:'撞到墙了。'};}
+    else yield {type:'text',text:'轻一点呀！'};
+  }}};
+  const replies=createImpactReplies({reserveInteractive:()=>({}),runInteractiveReserved:(_id,_ticket,fn)=>fn()},model,
+    {applyCurrent:async(_id,change)=>change(current)},signal,'大肥鱼',(text,preview)=>{if(!preview)shown.push(text);});
+  for(const [kind,detail] of [['collision',{edge:'left',speed:750}],['knock',{count:4}]]){
+    const e={...event(kind,'body.observed',{event:kind,detail}),petId:'main'};
+    current.life.events.push(e);replies.prepare(current,e)();await flush();
+  }
+  release();await flush();
+  assert.deepEqual(shown,['轻一点呀！']);
+  assert.deepEqual(current.life.events.filter(e=>e.type==='conversation.assistant').map(e=>e.causationId),['knock']);
+});
 
 test('committed input is batched once, with every source, without replay or reply loops',async()=>{
   const controller=new AbortController(),calls=[],shown=[],old=event('old');

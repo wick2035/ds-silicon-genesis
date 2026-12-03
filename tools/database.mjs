@@ -30,9 +30,21 @@ try {
     if (index !== 0 || args.length !== 2 || !path.isAbsolute(args[1])) throw Error('请用 --output 指定新的绝对文件路径');
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     try {
+      const journal=await client.query("SELECT to_regclass('silicon_genesis.pending_body_observation') AS present");
       const legacy = await client.query('SELECT * FROM silicon_genesis.legacy_import ORDER BY source_key');
       const documents = await client.query('SELECT * FROM silicon_genesis.legacy_document ORDER BY source_key,name');
       const states = await client.query('SELECT * FROM silicon_genesis.life_state ORDER BY pet_id');
+      if(journal.rows[0].present){
+        for(const {pet_id,base_version,patch} of (await client.query('SELECT * FROM silicon_genesis.pending_body_observation')).rows){
+          const row=states.rows.find(state=>state.pet_id===pet_id);
+          if(!row || Number(row.version)!==Number(base_version))throw Error('待合并的身体观察与存档版本不一致');
+          Object.assign(row.payload.legacy,patch.legacy);
+          Object.assign(row.payload.life,patch.life);
+          row.payload.life.events.push(...patch.events);
+          row.payload.humanity=patch.humanity;
+          row.version=String(++row.payload.version);
+        }
+      }
       const outbox = await client.query('SELECT * FROM silicon_genesis.outbox ORDER BY action_id');
       const wakes = await client.query('SELECT * FROM silicon_genesis.wake_state ORDER BY pet_id');
       const data = JSON.stringify({format:'silicon-genesis-export-v1', legacy:legacy.rows, documents:documents.rows, states:states.rows, outbox:outbox.rows, wakes:wakes.rows});

@@ -2,10 +2,12 @@ import {advanceSpirit,setSpiritRest} from '../kernel/spirit.js';
 import { rebuildRelationships } from '../kernel/index.js';
 import { advanceHumanity, describeHumanity, actHumanity, reactHumanity, adjustHumanity, humanityPrompt } from '../../vendor/dsh-pet/src/host/humanity.mjs';
 import type { CanonicalEnvelope } from '../storage/postgres.js';
-import type { PetGate, UnitOfWork } from '../storage/uow.js';
+import type { BodyObservationDraft, PetGate, UnitOfWork } from '../storage/uow.js';
+import type {PrepareImpactReply} from './impact-reply.js';
 
 interface Reader { loadEnvelope(petId: string): Promise<CanonicalEnvelope | null> }
 type HumanState = Record<string, any>;
+type BodyEdit<D,T>=(human:HumanState,now:number,draft:D)=>{state:HumanState;result:T};
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
 const identifier = (value: string) => typeof value === 'string' && /^[a-zA-Z0-9:-]{8,140}$/.test(value);
 const humanRestChanged=(before:HumanState,after:HumanState)=>before.restingUntil!==after.restingUntil;
@@ -24,29 +26,45 @@ export class CanonicalHumanityAdapter {
   readonly #executorAuthority: object;
   readonly #observerAuthority: object;
   constructor(private readonly reader: Reader, private readonly uow: UnitOfWork, private readonly gate: PetGate,
-    executorAuthority: object, observerAuthority: object, private readonly clock: () => number = Date.now) {
+    executorAuthority: object, observerAuthority: object, private readonly clock: () => number = Date.now,
+    private readonly prepareImpact?:PrepareImpactReply) {
     if (!executorAuthority || !observerAuthority || executorAuthority === observerAuthority) throw new Error('缺少可信执行器或观察者凭据');
     this.#executorAuthority = executorAuthority; this.#observerAuthority = observerAuthority;
   }
   private now(): number { const t = this.clock(); if (!Number.isFinite(t)) throw new Error('时间无效'); return t; }
-  private async apply<T>(petId: string, edit: (human: HumanState, now: number, draft: CanonicalEnvelope) => { state: HumanState; result: T }): Promise<T> {
-    return this.gate.run(petId, async () => {
-      const current = await this.reader.loadEnvelope(petId);
-      if (!current || current.petId !== petId || !current.humanity?.stats || !current.humanity?.emotions) throw new Error('生命身体状态不存在或无效');
-      if (this.gate.signal.aborted) throw new Error('写入租约已失去');
-      const now = this.now(); let result!: T;
-      await this.uow.apply(petId, current.version, draft => {
-        const edited = edit(structuredClone(draft.humanity), now, draft);
-        if (!edited.state || !edited.state.stats || !edited.state.emotions) throw new Error('身体状态无效');
-        const spirit=advanceSpirit(draft.life,now);
-        if(edited.state.sleeping===true && spirit.mode==='awake')setSpiritRest(draft.life,'sleep',now);
-        else if(edited.state.sleeping!==true && edited.state.restingUntil>now && (humanRestChanged(draft.humanity,edited.state)||spirit.mode==='awake'))setSpiritRest(draft.life,'nap',now);
-        else if(edited.state.sleeping!==true && !(edited.state.restingUntil>now) && spirit.mode!=='awake')setSpiritRest(draft.life,'awake',now);
-        draft.humanity = edited.state; result = structuredClone(edited.result);
-        return {};
-      });
+  private editBody<D extends BodyObservationDraft,T>(draft:D,edit:BodyEdit<D,T>):T {
+    const now=this.now();
+    if(this.gate.signal.aborted || !draft.humanity?.stats || !draft.humanity?.emotions)throw Error('生命身体状态不存在或无效');
+    const edited=edit(structuredClone(draft.humanity),now,draft);
+    if(!edited.state?.stats || !edited.state.emotions)throw Error('身体状态无效');
+    const spirit=advanceSpirit(draft.life,now);
+    if(edited.state.sleeping===true && spirit.mode==='awake')setSpiritRest(draft.life,'sleep',now);
+    else if(edited.state.sleeping!==true && edited.state.restingUntil>now && (humanRestChanged(draft.humanity,edited.state)||spirit.mode==='awake'))setSpiritRest(draft.life,'nap',now);
+    else if(edited.state.sleeping!==true && !(edited.state.restingUntil>now) && spirit.mode!=='awake')setSpiritRest(draft.life,'awake',now);
+    draft.humanity=edited.state;
+    return structuredClone(edited.result);
+  }
+  private async apply<T>(petId:string,edit:BodyEdit<CanonicalEnvelope,T>):Promise<T>{
+    return this.gate.run(petId,async()=>{
+      let result!:T;
+      const change=(draft:CanonicalEnvelope)=>{result=this.editBody(draft,edit);return {};};
+      if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change);
+      else{
+        const current=await this.reader.loadEnvelope(petId);
+        if(!current||current.petId!==petId)throw Error('生命身体状态不存在或无效');
+        await this.uow.apply(petId,current.version,change);
+      }
       return result;
     });
+  }
+  private async observeBody<T>(petId:string,edit:BodyEdit<BodyObservationDraft,T>,committed?:()=>void):Promise<T>{
+    if(!this.uow.applyBodyObservation){
+      const result=await this.apply(petId,edit);
+      committed?.();return result;
+    }
+    let result!:T;
+    await this.uow.applyBodyObservation(petId,draft=>{result=this.editBody(draft,edit);},committed);
+    return result;
   }
   async get(petId: string): Promise<HumanState> {
     return this.apply(petId, (human, now) => { const state = advanceHumanity(human, now); return {state, result:state}; });
@@ -75,15 +93,22 @@ export class CanonicalHumanityAdapter {
   }
   async react(petId: string, event: string, detail: unknown, requestId: string, observerAuthority: object): Promise<HumanState> {
     if (observerAuthority !== this.#observerAuthority || !identifier(requestId)) throw new Error('观察事件缺少可信来源或标识');
-    return this.apply(petId, (human, now, draft) => {
+    let startReply:(()=>void)|undefined;
+    return this.observeBody(petId, (human, now, draft) => {
       const prior = human.canonicalActions?.[requestId];
       if (prior) { if (prior.kind !== 'react' || prior.event !== event || !equal(prior.detail, detail)) throw new Error('观察标识冲突'); return {state:human,result:human}; }
       const state = reactHumanity(human, event, now, detail);
       const stamp=new Date(now).toISOString(), actor=['knock','impact'].includes(event) || ['user-throw','user-drag'].includes((detail as any)?.origin)?'dad':undefined;
-      draft.life.events.push({eventId:'body-observation:'+requestId,petId,type:'body.observed',source:'helper',...(actor?{actorId:actor}:{}),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed',payload:{event,detail}});
+      const payload:{event:string;detail:unknown;impactReply?:true}={event,detail};
+      const observation={eventId:'body-observation:'+requestId,petId,type:'body.observed',source:'helper',...(actor?{actorId:actor}:{}),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed' as const,payload};
+      if(this.prepareImpact && (event==='knock'||event==='collision')){
+        startReply=this.prepareImpact(draft,observation);
+        if(startReply)observation.payload.impactReply=true;
+      }
+      draft.life.events.push(observation);
       state.canonicalActions = {...human.canonicalActions, [requestId]:{kind:'react',event,detail}};
       return {state,result:state};
-    });
+    },()=>startReply?.());
   }
   /** A helper-authenticated completed parent-feeding animation, not a purchase
    * or an inventory withdrawal. No state change occurs on an interrupted play. */
@@ -136,7 +161,7 @@ export class CanonicalHumanityAdapter {
    * acknowledgement without an explicit released observation is insufficient. */
   async observeRestraint(petId: string, observation: {requestId:string; helperReady:boolean; restrained:boolean; observedAt:number}, authority: object): Promise<HumanState> {
     if (authority !== this.#observerAuthority || !identifier(observation.requestId) || typeof observation.helperReady !== 'boolean' || typeof observation.restrained !== 'boolean' || !Number.isFinite(observation.observedAt) || (!observation.helperReady && !observation.restrained)) throw new Error('缺少可信的身体抓取观测');
-    return this.apply(petId, (human, now) => {
+    return this.observeBody(petId, (human, now) => {
       if (observation.observedAt > now || observation.observedAt < (human.restraintObservedAt ?? 0)) throw new Error('抓取观测已过期');
       const previous = human.canonicalActions?.[observation.requestId];
       if (previous) { if (previous.kind !== 'restraint' || !equal(previous.observation,observation)) throw new Error('抓取观测标识冲突'); return {state:human,result:human}; }
