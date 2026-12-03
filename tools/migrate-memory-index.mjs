@@ -25,6 +25,8 @@ try{
  await fs.mkdir(path.dirname(backup),{recursive:true});await fs.writeFile(backup,text,{flag:'wx',mode:0o600});
  const checked=JSON.parse(await fs.readFile(backup,'utf8'));if(checked.states.length!==states.rows.length)throw Error('备份校验失败');
  await client.query('COMMIT');
- await client.query('BEGIN');try{await client.query(await fs.readFile(path.join(root,'src/storage/memory-index.sql'),'utf8'));await client.query('COMMIT');}catch(error){await client.query('ROLLBACK');throw error;}
+ await client.query('BEGIN');try{const ddl=await fs.readFile(path.join(root,'src/storage/memory-index.sql'),'utf8');
+   const layout=await client.query("SELECT to_regclass('silicon_genesis.life_state_base') IS NOT NULL AS available");
+   await client.query(layout.rows[0].available?ddl:ddl.replaceAll('REFERENCES silicon_genesis.life_state_base(', 'REFERENCES silicon_genesis.life_state('));await client.query('COMMIT');}catch(error){await client.query('ROLLBACK');throw error;}
  console.log('备份已保存：'+backup);console.log('记忆索引数据库结构已更新；索引将在应用启动后重建。');
 }finally{if(locked)await client.query("SELECT pg_advisory_unlock(hashtextextended('silicon_genesis:writer',0))").catch(()=>{});await client.end().catch(()=>{});}

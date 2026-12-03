@@ -1,3 +1,4 @@
+import type {ChatArchiveReader} from './chat-write.js';
 import type { Body, Emotions, KernelStore, LegacyCognitiveContext, LifeState } from '../kernel/types.js';
 import type { PetGate } from './uow.js';
 
@@ -23,7 +24,7 @@ const budgetDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:
 /** Host mutations and kernel mutations must both use this envelope and CAS. */
 export class PostgresKernelStore implements KernelStore {
   constructor(private readonly db: Queryable, private readonly projectBody: BodyProjection, private readonly gate: PetGate,
-    private readonly projectLegacy: LegacyProjection, private readonly reads:Queryable=db) {}
+    private readonly projectLegacy: LegacyProjection, private readonly reads:Queryable=db,private readonly archive?:ChatArchiveReader) {}
 
   // These read-only projections are safe on a separate connection and avoid
   // transferring the archive on every scene refresh and animation receipt.
@@ -59,6 +60,13 @@ export class PostgresKernelStore implements KernelStore {
     return this.readEnvelope(this.db,petId);
   }
 
+  /** Reuse a caller-owned snapshot only while its committed version is current. */
+  async refreshEnvelope(snapshot:CanonicalEnvelope):Promise<CanonicalEnvelope|null> {
+    const {rows}=await this.db.query('SELECT version::text AS version FROM silicon_genesis.life_state WHERE pet_id=$1',[snapshot.petId]);
+    if(!rows.length)return null;
+    return Number(rows[0].version)===snapshot.version?snapshot:this.loadEnvelope(snapshot.petId);
+  }
+
   loadCommittedEnvelope(petId: string): Promise<CanonicalEnvelope | null> {
     return this.readEnvelope(this.reads,petId);
   }
@@ -76,6 +84,13 @@ export class PostgresKernelStore implements KernelStore {
   }
 
   private async readEnvelope(db:Queryable,petId:string):Promise<CanonicalEnvelope|null> {
+    if(this.archive){
+      const state=await this.archive.read(db,petId);
+      if(!state)return null;
+      if(!state.legacy||!state.humanity||!state.life||Object.hasOwn(state.life,'body')||
+        Object.hasOwn(state.life,'emotions')||Object.hasOwn(state.life,'legacyContext'))throw Error('生命状态信封无效，已停止读取');
+      return structuredClone(state);
+    }
     const result = await db.query(
       'SELECT version::text AS version, payload FROM silicon_genesis.life_state WHERE pet_id=$1', [petId]);
     if (!result.rows.length) return null;
@@ -92,6 +107,11 @@ export class PostgresKernelStore implements KernelStore {
     const envelope = await this.loadEnvelope(petId);
     if (!envelope) return null;
     return this.projectEnvelope(envelope);
+  }
+
+  projectChatEnvelope(envelope:CanonicalEnvelope):LifeState {
+    // The chat already owns a detached turn snapshot.
+    return {...this.projectReadState(envelope),legacyContext:this.projectLegacy(envelope)};
   }
 
   projectEnvelope(envelope:CanonicalEnvelope):LifeState {
@@ -142,8 +162,10 @@ export class PostgresKernelStore implements KernelStore {
   private async createOwned(initial: CanonicalEnvelope): Promise<boolean> {
     if (initial.version !== 0 || !initial.petId || !initial.legacy || !initial.humanity || !initial.life ||
         Object.hasOwn(initial.life, 'body') || Object.hasOwn(initial.life, 'emotions') || Object.hasOwn(initial.life, 'legacyContext')) throw new Error('初始信封无效');
+    const layout=await this.db.query("SELECT to_regclass('silicon_genesis.life_state_base') IS NOT NULL AS available");
+    const table=layout.rows[0]?.available?'silicon_genesis.life_state_base':'silicon_genesis.life_state';
     const result = await this.db.query(
-      `INSERT INTO silicon_genesis.life_state(pet_id,version,payload) VALUES($1,0,$2::jsonb)
+      `INSERT INTO ${table}(pet_id,version,payload) VALUES($1,0,$2::jsonb)
        ON CONFLICT (pet_id) DO NOTHING RETURNING pet_id`, [initial.petId, JSON.stringify(initial)]);
     return result.rowCount === 1;
   }

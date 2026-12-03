@@ -8,7 +8,7 @@ import type {MemoryEmbedding} from './memory-embedding.js';
 import {asksAboutForcedWork} from './memory-evidence.js';
 import {abortable,CognitiveError,failureCode,type CognitiveDiagnostics} from '../cognition/diagnostics.js';
 
-export type RecallOptions={signal?:AbortSignal;diagnostics?:CognitiveDiagnostics};
+export type RecallOptions={signal?:AbortSignal;desktop?:boolean;diagnostics?:CognitiveDiagnostics};
 /** The full pipeline requires an authoritative snapshot. Archive-only SQL has
  * a separate name and cannot be selected by accidentally omitting a parameter. */
 export class CanonicalMemoryRetrieval {
@@ -20,10 +20,14 @@ export class CanonicalMemoryRetrieval {
   private async recallBatch(state:LifeState,queries:string[],limit:number,options:RecallOptions):Promise<Memory[]> {
     options.signal?.throwIfAborted();
     const merged=[...new Set(queries.map(q=>q.normalize('NFKC').trim()).filter(Boolean))],query=merged.map(q=>q.slice(0,Math.max(1,Math.floor(500/Math.max(1,merged.length))-1))).join('\n');
-    const deadline=performance.now()+this.recallTimeoutMs;
+    // Leave time for the first model token on the interactive desktop path.
+    const timeoutMs=options.desktop?Math.min(200,this.recallTimeoutMs):this.recallTimeoutMs;
+    const deadline=performance.now()+timeoutMs;
     const controller=new AbortController(),signal=options.signal?AbortSignal.any([options.signal,controller.signal]):controller.signal;
-    const timer=setTimeout(()=>controller.abort(new CognitiveError('recall_degraded','recall_timeout')),this.recallTimeoutMs);
-    const docs=recallDocuments(state),local=lexicalRecall(docs,query,24);
+    const timer=setTimeout(()=>controller.abort(new CognitiveError('recall_degraded','recall_timeout')),timeoutMs);
+    const docs=recallDocuments(state);
+    let local:RecallDocument[]|undefined;
+    const localResults=()=>local??=lexicalRecall(docs,query,24);
     const note=(mode:'hybrid'|'lexical',reason?:string)=>{if(options.diagnostics){options.diagnostics.recall={mode,reason,queries:merged.length};if(mode==='lexical')options.diagnostics.warnings=[...new Set([...(options.diagnostics.warnings??[]),'recall_degraded' as const])];}};
     const measure=async<T>(name:string,work:()=>Promise<T>)=>{const started=performance.now();try{return await abortable(work(),signal);}finally{if(options.diagnostics)options.diagnostics.stages['recall.'+name]=performance.now()-started;}};
     const finish=(ranked:RecallDocument[])=>{
@@ -37,7 +41,7 @@ export class CanonicalMemoryRetrieval {
       ]);
       signal.throwIfAborted();
       const q=new Set(recallTerms(query)),pool=ids?docs.filter(d=>ids.has(d.id)||d.linkedTerms?.some(t=>q.has(t))):docs;
-      const lexical=lexicalRecall(pool,query,24),seeds=[...semantic.slice(0,3),...lexical.slice(0,3)];
+      const lexical=pool===docs?localResults():lexicalRecall(pool,query,24),seeds=[...semantic.slice(0,3),...lexical.slice(0,3)];
       const expanded=[...new Set(seeds.flatMap(d=>d.terms))].slice(0,40).join(' ');
       const associated=expanded?lexicalRecall(docs,expanded,8):[];
       const candidates:RecallDocument[]=[];
@@ -56,7 +60,7 @@ export class CanonicalMemoryRetrieval {
     catch(error){
       if(options.signal?.aborted)throw options.signal.reason;
       note('lexical',controller.signal.aborted?'recall_timeout':error instanceof CognitiveError?error.message:failureCode(error));
-      controller.abort(error);return finish(local);
+      controller.abort(error);return finish(localResults());
     }finally{clearTimeout(timer);}
   }
   /** Explicit legacy/archive lookup, with no semantic guarantees. */

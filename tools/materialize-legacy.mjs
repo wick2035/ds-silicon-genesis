@@ -32,7 +32,9 @@ try {
     const pet=source.rows[0].payload?.pets?.[petId];
     if(!pet)throw Error('没有找到这只宠物的原养成档案');
     const {envelope,warnings}=importLegacy({petId,identity:{name,role},importedAt:new Date().toISOString(),pet,humanity:human.pets[petId]});
-    const inserted=await client.query(`INSERT INTO silicon_genesis.life_state(pet_id,version,payload)
+    const layout=await client.query("SELECT to_regclass('silicon_genesis.life_state_base') IS NOT NULL AS available");
+    const table=layout.rows[0].available?'silicon_genesis.life_state_base':'silicon_genesis.life_state';
+    const inserted=await client.query(`INSERT INTO ${table}(pet_id,version,payload)
       VALUES($1,0,$2::jsonb) ON CONFLICT(pet_id) DO NOTHING RETURNING pet_id`,[petId,JSON.stringify(envelope)]);
     if(!inserted.rowCount)throw Error('新版宠物状态已存在；拒绝覆盖或重复迁移');
     await client.query('COMMIT');

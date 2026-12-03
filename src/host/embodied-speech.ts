@@ -37,25 +37,34 @@ function conflicts(envelope:CanonicalEnvelope,type:string,parameters:Record<stri
   });
 }
 
+function recentEvents(envelope:CanonicalEnvelope,eligible:(e:CanonicalEnvelope['life']['events'][number])=>boolean){
+  const events=envelope.life.events,selected:typeof events=[];
+  for(let i=events.length-1;i>=0&&selected.length<16;i--){
+    const event=events[i];
+    if(!Object.hasOwn(envelope.life.invalidSources,event.eventId)&&eligible(event))selected.push(event);
+  }
+  return selected.reverse();
+}
+
 /** Facts that must not change between a model decision and its publication or action. */
 function decisionFacts(envelope:CanonicalEnvelope):string {
   const pet=envelope.legacy as any;
-  const events=envelope.life.events.filter(e=>!Object.hasOwn(envelope.life.invalidSources,e.eventId) &&
+  const events=recentEvents(envelope,e=>
     ['interaction.operation','interaction.worksite','body.adjusted','body.meal','social.care','farm.weather','farm.tended','rice.taken','rice.cooking','rice.ready','rice.reminded','labor.changed','labor.completed','action.receipt','action.reconciled'].includes(e.type) &&
     !(e.type.startsWith('action.') && envelope.life.actions.find(a=>a.id===(e.payload as any)?.actionId)?.actionType==='qq.send'));
   return JSON.stringify({wallet:pet.wallet,inventory:riceInventory(envelope),cooker:cookerFacts(envelope),sleeping:envelope.humanity.sleeping,
-    restingUntil:envelope.humanity.restingUntil,worksite:worksiteFacts(envelope),farmInside:!!farmVisit(envelope),farm:farmFacts(envelope),events:events.slice(-16).map(e=>e.eventId)});
+    restingUntil:envelope.humanity.restingUntil,worksite:worksiteFacts(envelope),farmInside:!!farmVisit(envelope),farm:farmFacts(envelope),events:events.map(e=>e.eventId)});
 }
 
 /** One tool-aware turn for every utterance. Text preceding a tool call is a
  * draft, not a published claim. Real receipts return to the same model. */
-export function createEmbodiedSpeech(reader:{loadEnvelope(id:string):Promise<CanonicalEnvelope|null>},gate:PetGate,uow:UnitOfWork,actions:ActionCoordinator,dispatcher:OutboxDispatcher,
+export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:CanonicalEnvelope):Promise<CanonicalEnvelope|null>},gate:PetGate,uow:UnitOfWork,actions:ActionCoordinator,dispatcher:OutboxDispatcher,
   beginWork:(id:string,sourceIds:string[],key:string)=>Promise<unknown>,leaveWork:(id:string)=>Promise<unknown>,enterWork?:(id:string)=>Promise<unknown>,stopWork?:(id:string)=>Promise<unknown>,enterFarm?:(id:string,signal:AbortSignal)=>Promise<unknown>) {
   async function sense(petId:string, excludeEventIds:string[]=[],query='',snapshot?:CanonicalEnvelope){
-    const envelope=snapshot??await reader.loadEnvelope(petId);if(!envelope)throw Error('生命状态不可用');
-    const events=envelope.life.events.filter(e=>!Object.hasOwn(envelope.life.invalidSources,e.eventId) &&
+    const envelope=await reader.loadEnvelope(petId,snapshot);if(!envelope)throw Error('生命状态不可用');
+    const events=recentEvents(envelope,e=>
       ['body.observed','body.adjusted','wallet','wallet.spend','body.meal','social.care','interaction','interaction.operation','interaction.worksite','farm.weather','farm.tended','labor.changed','action.receipt','action.reconciled'].includes(e.type) &&
-      !(e.type==='action.receipt' && (e.payload as any)?.status==='UNKNOWN' && envelope.life.actions.some(a=>a.id===(e.payload as any)?.actionId&&a.status!=='UNKNOWN'))).slice(-16);
+      !(e.type==='action.receipt' && (e.payload as any)?.status==='UNKNOWN' && envelope.life.actions.some(a=>a.id===(e.payload as any)?.actionId&&a.status!=='UNKNOWN')));
     return {envelope,context:{感受:humanityPrompt(envelope.humanity),生活:conversationContext({...envelope.life,petId,version:envelope.version} as any,envelope,excludeEventIds),
       近期真实经历:events.map(e=>({id:e.eventId,at:e.occurredAt,actor:e.actorId??'未确认',type:e.type,detail:e.payload})),
       自我认识:selfModelContext(envelope.life,query),当前目标:envelope.life.goals.filter(g=>g.status==='active').slice(-6),精神:envelope.life.spirit,可用能力:envelope.life.constraints.capabilities.filter(c=>c.enabled)}};
@@ -110,7 +119,7 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string):Promise<Can
     // The prepared snapshot may predate a queued operation or the model budget.
     // Wait for the turn to be committed and read the actual current state.
     await options.beforeActions;
-    const initial=await sense(speech.petId,speech.contextExcludeIds??speech.sourceIds,query),messages=[...options.messages];
+    const initial=await sense(speech.petId,speech.contextExcludeIds??speech.sourceIds,query,options.desktopStream?options.embodiedSnapshot:undefined),messages=[...options.messages];
     const allowed=initial.envelope.life.constraints.capabilities.filter(c=>c.enabled&&(!c.requiresPermission||initial.envelope.life.constraints.permissions.includes(c.requiresPermission))).map(c=>c.name).filter(n=>executable.has(n)&&n!=='labor.step'&&!['care.feed','care.pet','care.soothe','care.accompany'].includes(n));
     if(!initial.envelope.life.constraints.capabilities.some(c=>c.name==='care.water')&&initial.envelope.life.constraints.capabilities.some(c=>c.name==='care.feed'&&c.enabled))allowed.push('care.water');
     if(speech.actionAllowlist)for(let i=allowed.length-1;i>=0;i--)if(!speech.actionAllowlist.includes(allowed[i]))allowed.splice(i,1);
@@ -152,21 +161,38 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string):Promise<Can
         '只想先买几束时用 farm.buy-seeds，传当前 seeds.stock、unitCharge=seeds.charge 和本次 count，最多买当前能负担的一季缺口。分次购买可一直存到播种。决定立刻播种、浇水、施肥或收割时才调用 act 的 farm.tend，operation 用实况给出的值；播种缺种子时须决定是否接受 seedPurchase 报价，接受时原样传入。根据进场确认和农活回执说实际结果。':'';
       const momentContext=canPublishMoment?'\n说说实况：'+JSON.stringify(momentPublication(decision.envelope.life))+'\n爸爸让你现在写或发说说、且你决定分享时，在本轮调用 publish_moment，写入成功后再告诉他结果，不用口头承诺代替。只讨论说说时可以不发布。没有来源或被频率限制时如实说明。':'';
       const liveSystem=system+'\n此刻实况：'+promptData(currentContext,1600)+'\n近期真实经历：'+promptData(recentExperiences,800)+timeFor(decision.envelope)+liveWorkFor(decision.envelope)+updatesFor(decision.envelope)+liveFarm+momentContext+'\n当前身体与食物（优先于旧对话和历史摘要）：'+JSON.stringify(liveFoodFor(decision.envelope));
-      let text='';const calls=new Map<number,{id:string;name:string;arguments:string}>();
-      for await(const part of model.stream({...options,embodied:undefined,embodiedSnapshot:undefined,signal,system:liveSystem,messages,tools:round<4?tools:undefined})){
+      const directPrefix='[直答]';
+      const replyProtocol=options.desktopStream?'\n可以直接回答时，正文以 [直答] 开头，随后直接说给爸爸听。这个前缀表示你的话可以立即显示。本轮还需要感知或行动时先调用工具，不要加前缀或提前声称结果。':'';
+      let text='',streamed=false;
+      const calls=new Map<number,{id:string;name:string;arguments:string}>();
+      for await(const part of model.stream({...options,embodied:undefined,embodiedSnapshot:undefined,signal,system:liveSystem+replyProtocol,messages,tools:round<4?tools:undefined})){
         if(part.type==='usage')yield part;
-        if(part.type==='text')text+=part.text??'';
+        if(part.type==='text'){
+          const delta=part.text??'';
+          text+=delta;
+          if(options.desktopStream&&!calls.size&&text.trimStart().startsWith(directPrefix)){
+            const visible=streamed?delta:text.trimStart().slice(directPrefix.length);
+            if(visible){streamed=true;yield {type:'text',text:visible};}
+          }
+        }
         if(part.type==='tool-call-delta'){
+          if(streamed){yield {type:'text-reset'};streamed=false;}
           const c=calls.get(part.index)??{id:'',name:'',arguments:''};
           if(part.id)c.id=part.id;if(part.name)c.name=part.name;c.arguments+=part.argumentsDelta??'';
           if(c.arguments.length>8000||(!calls.has(part.index)&&calls.size>=4))throw Error('工具调用过长');calls.set(part.index,c);
         }
       }
+      if(options.desktopStream&&text.trimStart().startsWith(directPrefix))text=text.trimStart().slice(directPrefix.length);
       if(!calls.size){
         if(signal.aborted)throw Error('发言已取消');if(!text.trim())throw Error('没有收到完整回复');
         const current=await reader.loadEnvelope(speech.petId);if(!current)throw Error('生命状态不可用');
-        if(decisionFacts(current)!==signature){if(++staleRetries>2)throw Error('状态持续变化，请重试');round--;continue;}
-        yield {type:'text',text};return;
+        if(decisionFacts(current)!==signature){
+          if(streamed)yield {type:'text-reset'};
+          if(++staleRetries>2)throw Error('状态持续变化，请重试');
+          round--;continue;
+        }
+        if(!streamed)yield {type:'text',text};
+        return;
       }
       if(round===4)throw Error('工具调用超过本轮限制');
       messages.push({role:'assistant',content:[...(text?[{type:'text',text}]:[]),...Array.from(calls.values(),c=>({type:'tool-call',...c}))]});

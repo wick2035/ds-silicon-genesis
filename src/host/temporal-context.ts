@@ -1,18 +1,28 @@
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {companionTime} from './companion-personality.js';
 
+const localTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',dateStyle:'short',timeStyle:'medium'});
+const timelineActions=new Set(['body.sleep','body.wake','service.eat-rice','care.feed','care.water','body.activity','labor.step']);
+
 /** Small, independently budgeted timeline of observed events and confirmed actions. */
 export function temporalContext(envelope:Readonly<CanonicalEnvelope>, now=Date.now(), excludeIds:string[]=[]) {
   const life=envelope.life, invalid=life.invalidSources??{};
   const live=(id:string)=>!Object.hasOwn(invalid,id);
-  const stamp=(at:string)=>({at,localTime:new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',dateStyle:'short',timeStyle:'medium'}).format(Date.parse(at)),ageSeconds:Math.floor((now-Date.parse(at))/1000)});
+  const stamp=(at:string)=>({at,localTime:localTime.format(Date.parse(at)),ageSeconds:Math.floor((now-Date.parse(at))/1000)});
   const validTime=(at:string)=>Number.isFinite(Date.parse(at))&&Date.parse(at)<=now;
   const events=(life.events??[]).filter(e=>live(e.eventId)&&(!e.causationId||live(e.causationId))&&validTime(e.occurredAt));
+  const evidence=new Set(events.filter(e=>e.type==='action.receipt').map(e=>e.causationId));
+  const receipts=new Map<string,Map<string,(typeof life.receipts)[number]>>();
+  for(const receipt of life.receipts??[]){
+    if(receipt.status!=='COMPLETED'||!evidence.has(receipt.receiptId)||!live(receipt.receiptId)||!validTime(receipt.occurredAt))continue;
+    let byId=receipts.get(receipt.actionId);
+    if(!byId){byId=new Map();receipts.set(receipt.actionId,byId);}
+    if(!byId.has(receipt.receiptId))byId.set(receipt.receiptId,receipt);
+  }
   const actions=(life.actions??[]).flatMap(a=>{
-    if(a.status!=='COMPLETED'||!(a.sourceIds??[]).every(live))return [];
-    const r=(life.receipts??[]).find(r=>r.receiptId===a.receiptId&&r.actionId===a.id&&r.status==='COMPLETED'&&live(r.receiptId)&&validTime(r.occurredAt));
-    if(!r||!events.some(e=>e.type==='action.receipt'&&e.causationId===r.receiptId))return [];
-    if(!['body.sleep','body.wake','service.eat-rice','care.feed','care.water','body.activity','labor.step'].includes(a.actionType))return [];
+    if(a.status!=='COMPLETED'||!timelineActions.has(a.actionType)||!a.receiptId||!(a.sourceIds??[]).every(live))return [];
+    const r=receipts.get(a.id)?.get(a.receiptId);
+    if(!r)return [];
     return [{type:a.actionType,...stamp(r.occurredAt),...(a.actionType==='body.sleep'?{mode:a.parameters?.mode==='nap'?'nap':'sleep'}:{})}];
   }).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
   const transitions=actions.filter(a=>a.type==='body.sleep'||a.type==='body.wake');

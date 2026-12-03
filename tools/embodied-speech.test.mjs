@@ -24,6 +24,26 @@ function fixture(resultStatus='COMPLETED',enterFarm){
 const call=(id,name,input)=>({type:'tool-call-delta',index:1,id,name,argumentsDelta:JSON.stringify(input)});
 async function collect(stream){let text='';for await(const p of stream)if(p.type==='text')text+=p.text;return text;}
 
+test('desktop shows a declared direct answer before generation finishes and retracts a stale preview',async()=>{
+  const f=fixture();let rounds=0,finish;
+  const barrier=new Promise(resolve=>{finish=resolve;});
+  const model={async *stream(){
+    yield {type:'text',text:'[直'};
+    yield {type:'text',text:'答]'};
+    if(++rounds===1){
+      yield {type:'text',text:'爸爸，'};
+      await barrier;
+      f.get().legacy.wallet.balance++;
+    }else yield {type:'text',text:'我在听。'};
+  }};
+  const stream=f.speech.wrap(model).stream({...f.options,desktopStream:true})[Symbol.asyncIterator]();
+  try{assert.deepEqual((await stream.next()).value,{type:'text',text:'爸爸，'});}
+  finally{finish();}
+  assert.equal((await stream.next()).value.type,'text-reset');
+  assert.deepEqual((await stream.next()).value,{type:'text',text:'我在听。'});
+  assert.equal((await stream.next()).done,true);
+});
+
 test('ordinary speech reads the committed state once before generating and checks it again before publishing',async()=>{
   const f=fixture(),model={async *stream(){assert.equal(f.reads(),1);yield {type:'text',text:'爸爸，我在听。'};}};
   assert.equal(await collect(f.speech.wrap(model).stream(f.options)),'爸爸，我在听。');

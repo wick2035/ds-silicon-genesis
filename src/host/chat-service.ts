@@ -26,10 +26,11 @@ import {projectBody} from './body-projection.js';
 import {blocksNewLabor} from './labor-pending.js';
 import type { LifeState, Memory } from '../kernel/types.js';
 import type { CanonicalEnvelope } from '../storage/postgres.js';
+import {writeChatEnvelope} from '../storage/chat-write.js';
 import type { PetGate, UnitOfWork } from '../storage/uow.js';
 import type { DurableCognitiveBudget } from './cognitive-budget.js';
 
-interface Reader { loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>; load(petId:string):Promise<LifeState|null>; projectEnvelope?(envelope:CanonicalEnvelope):LifeState }
+interface Reader { loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>; load(petId:string):Promise<LifeState|null>; projectEnvelope?(envelope:CanonicalEnvelope):LifeState; projectChatEnvelope?(envelope:CanonicalEnvelope):LifeState }
 interface Model { agentDefaultModel:{currentSelection():{provider:string;model:string}}; llm:{embodiedTools?:boolean;stream(options:unknown):AsyncIterable<any>} }
 type GroupRouting={focus:ReturnType<typeof groupAddressing>['lines'][number];context:ReturnType<typeof groupAddressing>['context'];contextSources:string[]};
 interface Turn { requestId:string; petId:string; channel:'desktop'|'qq-c2c'|'qq-group'; text:string; actorId:string; sourceEventIds?:string[]; groupRouting?:GroupRouting; sleepCatchupId?:string; onGroupMention?:(actorId:string)=>void; onPartial?:(text:string)=>void; onMeme?:(name:string)=>void; onUsage?:(usage:{inputTokens:number;outputTokens:number;cachedTokens:number})=>void; attachments?:Array<{petId:string;id:string;sourceEventId:string}> }
@@ -60,18 +61,18 @@ function workAvailability(draft:CanonicalEnvelope) {
 export class CanonicalChat {
   constructor(private readonly reader:Reader,private readonly gate:PetGate,private readonly uow:UnitOfWork,
     private readonly budget:DurableCognitiveBudget,private readonly model:Model,
-    private readonly search:(petId:string,query:string,snapshot:LifeState,signal?:AbortSignal)=>Promise<Memory[]>,
+    private readonly search:(petId:string,query:string,snapshot:LifeState,signal?:AbortSignal,desktop?:boolean)=>Promise<Memory[]>,
     private readonly laborAction?:(petId:string,requestId:string,input:Record<string,unknown>)=>Promise<unknown>,
     private readonly service?:(petId:string,input:Record<string,unknown>)=>Promise<unknown>,
     private readonly wakeWorksite?:(petId:string)=>void,
     private readonly grounding?:ReturnType<typeof createSemanticGrounding>,
     private readonly waitForWorksiteStep?:(petId:string,signal:AbortSignal)=>Promise<void>,
     private readonly resumeWorkAfterChat?:(petId:string)=>void) {}
-  private async edit<T>(petId:string,fn:(draft:CanonicalEnvelope)=>T):Promise<T> {
+  private async edit<T>(petId:string,fn:(draft:CanonicalEnvelope)=>T,desktop=false):Promise<T> {
     return this.gate.run(petId,async()=>{
       if(this.gate.signal.aborted)throw new Error('生命状态不可用');
       let result!:T;const change=(draft:CanonicalEnvelope)=>{result=fn(draft);return {};};
-      if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change);
+      if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change,desktop?writeChatEnvelope:undefined);
       else{const current=await this.reader.loadEnvelope(petId);if(!current)throw new Error('生命状态不可用');await this.uow.apply(petId,current.version,change);}
       return result;
     });
@@ -119,8 +120,8 @@ export class CanonicalChat {
       if(memoryMatch && actor==='dad') {const content=memoryMatch[1].trim();if(content){const memoryId='chat-memory:'+id;draft.life.memories.push({id:memoryId,kind:'semantic',content,sourceIds:[userId],evidenceLevel:'reported',valid:true,createdAt:now});if(/(?:我会|我答应|我承诺|我保证)/u.test(content))draft.life.commitments.push({id:'chat-commitment:'+id,description:content,status:'open',sourceIds:[userId]});}}
       if(input.channel==='desktop')draft.life.events.push({eventId:'chat-social:'+id,petId:input.petId,type:'social.message',source:input.channel,actorId:'dad',occurredAt:now,receivedAt:now,evidenceLevel:'observed',causationId:userId,payload:{}});
       rebuildRelationships(draft.life);
-      if(!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft);legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=structuredClone(draft);snapshotReady({reply:null});}return {reply:null};
-    });
+      if(!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft);legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
+    },input.channel==='desktop');
     void initialCommit.catch(()=>reservationAbort.abort());
     const initial=await Promise.race([initialCommit,prepared]);
     timing('reserved');
@@ -155,10 +156,13 @@ export class CanonicalChat {
       }
       // Let an in-flight work animation reach its real receipt while memory
       // retrieval proceeds. New work is held until this chat finishes.
-      const worksiteReady=initialCommit.then(()=>this.waitForWorksiteStep?.(input.petId,AbortSignal.any([combined,AbortSignal.timeout(90000)])));
+      // The reservation holds new work. If its locked snapshot had no step in
+      // flight, there is no receipt to wait for or archive to reload.
+      const waitForStep=!this.reader.projectEnvelope||!turnSnapshot||turnSnapshot.life.actions.some(a=>a.actionType==='labor.step'&&(a.status==='DISPATCHED'||a.status==='PENDING'));
+      const worksiteReady=initialCommit.then(()=>waitForStep?this.waitForWorksiteStep?.(input.petId,AbortSignal.any([combined,AbortSignal.timeout(90000)])):undefined);
       void worksiteReady.catch(()=>{});
       // Infer from the prepared turn snapshot; publication and tool effects wait for its commit.
-      const state=turnSnapshot&&this.reader.projectEnvelope?this.reader.projectEnvelope(turnSnapshot):await this.reader.load(input.petId);if(!state||!state.legacyContext?.personaDescription)throw new Error('角色状态不可用');
+      const state=turnSnapshot&&this.reader.projectEnvelope?(this.reader.projectChatEnvelope?.(turnSnapshot)??this.reader.projectEnvelope(turnSnapshot)):await this.reader.load(input.petId);if(!state||!state.legacyContext?.personaDescription)throw new Error('角色状态不可用');
       timing('loaded');
       const envelope=group?null:turnSnapshot??await this.reader.loadEnvelope(input.petId);
       const toolAware=this.model.llm.embodiedTools===true;
@@ -169,7 +173,7 @@ export class CanonicalChat {
       const privateActivity=group?recentPrivateActivity(state):[];
       const recallText=group&&input.groupRouting?[input.groupRouting.focus.text,...input.groupRouting.context.slice(-2).map(e=>e.text)].join(' '):text;
       const memoryQuery=[recallText,...privateHistory.slice(-4).reverse().map(e=>e.content.slice(0,100))].join(' ').slice(0,500);
-      const memories=(await this.search(input.petId,memoryQuery,state,combined)).filter(m=>m.valid && m.sourceIds.every(source=>live(state,source))).slice(0,8);
+      const memories=(await this.search(input.petId,memoryQuery,state,combined,input.channel==='desktop')).filter(m=>m.valid && m.sourceIds.every(source=>live(state,source))).slice(0,8);
       const primaryEvidence=evidenceMemoryPrompt(memories,state);
       const otherMemories=memories.filter(m=>!m.id.startsWith('worksite-episode:'));
       timing('memories');
@@ -248,12 +252,12 @@ export class CanonicalChat {
           (context.length?'\n此前的公开群消息：'+promptData(context,1800):'');
       }
       const generate=async()=>{
-        for await(const part of this.model.llm.stream({...selection,system,streamText:!group,embodiedSnapshot:envelope,beforeActions:initialCommit,embodied:{petId:input.petId,requestId:'chat:'+id,sourceIds:[userEventId],allowActions:true,privateTime:!group,finishOnFarmReceipt:true},messages:[...history,{role:'user',content:input.attachments?.length?[{type:'text',text},...input.attachments.map(a=>({type:'image',attachment:{petId:a.petId,id:a.id}}))]:text}],signal:combined,maxTokens:group?120:500,reasoningEffort:'low'})) {
+        for await(const part of this.model.llm.stream({...selection,system,desktopStream:input.channel==='desktop'&&!!input.onPartial,streamText:!group,embodiedSnapshot:envelope,beforeActions:initialCommit,embodied:{petId:input.petId,requestId:'chat:'+id,sourceIds:[userEventId],allowActions:true,privateTime:!group,finishOnFarmReceipt:true},messages:[...history,{role:'user',content:input.attachments?.length?[{type:'text',text},...input.attachments.map(a=>({type:'image',attachment:{petId:a.petId,id:a.id}}))]:text}],signal:combined,maxTokens:group?120:500,reasoningEffort:'low'})) {
           if(part?.type==='usage'){tokenUsage.inputTokens+=part.inputTokens??0;tokenUsage.outputTokens+=part.outputTokens??0;tokenUsage.cachedTokens+=part.cachedTokens??0;}
           if(part?.type==='farm-result'){farmFinished=true;return;}
           if(part?.type==='meme')meme=part.name;
           if(part?.type==='text-reset'){meme=undefined;output='';input.onPartial?.('');}
-          if(part?.type==='text' && typeof part.text==='string'){await initialCommit;if(firstText){timing('first-text');firstText=false;}output+=part.text;if(!group&&!farmTopic.test(text)&&!farmTopic.test(output))input.onPartial?.(redactDadNames(output.replace(/<念头>[\s\S]*?(?:<\/念头>|$)/gu,'').replace(/<(?:body|service)>[\s\S]*$/gi,'').replace(/\[[^\]]*$/u,'').replace(/\[愿意去工地\]/gu,'').trim()));}
+          if(part?.type==='text' && typeof part.text==='string'){await initialCommit;if(firstText){timing('first-text');firstText=false;}output+=part.text;if(!group&&!farmTopic.test(text)&&!farmTopic.test(output))input.onPartial?.(redactDadNames(output.replace(/<念头>[\s\S]*?(?:<\/念头>|$)/gu,'').replace(/<(?:body|service)>[\s\S]*$/gi,'').replace(/<[^>]*$/u,'').replace(/\[[^\]]*$/u,'').replace(/\[愿意去工地\]/gu,'').trim()));}
         }
         // Ask for a complete shorter sentence, never slice an utterance. These
         // text-only retries cannot repeat tools or actions from the first pass.

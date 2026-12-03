@@ -4,7 +4,7 @@ import type {ExecutionReceipt, OutboxIntent, PetGate, UnitOfWork} from '../stora
 import {advanceFarm, changeFarmWeather, checkFarmWeatherForEntry, farmActionTarget, farmFacts, farmVisit, farmWeather, needsFarmAdvance, setFarmVisit, type FarmAction, type FarmWeather} from './farm.js';
 
 const CLIP_MS = 1600;
-type Reader = {loadEnvelope(id:string):Promise<CanonicalEnvelope|null>};
+type Reader = {loadEnvelope(id:string):Promise<CanonicalEnvelope|null>;refreshEnvelope?(snapshot:CanonicalEnvelope):Promise<CanonicalEnvelope|null>};
 type OpenRequest = {id:string; owner:string; signal?:AbortSignal; promise:Promise<void>; finish:(error?:Error)=>void};
 type ActiveCommand = {id:string; action:FarmAction; epoch:string; target:ReturnType<typeof farmActionTarget>;
   started?:{at:number; visitId:string}; finish:(receipt:ExecutionReceipt)=>void};
@@ -46,8 +46,9 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
     if (!state) throw Error('稻田档案不可用');
     return state;
   };
-  const settle = async(id:string) => {
-    const latest = await load(id);
+  const settle = async(id:string,known?:CanonicalEnvelope) => {
+    const latest = known?.petId===id && store.refreshEnvelope ? await store.refreshEnvelope(known) : await load(id);
+    if(!latest)throw Error('稻田档案不可用');
     if (!needsFarmAdvance(latest,clock())) return latest;
     return gate.run(id,async()=>{
       const state = await load(id), now = clock();
