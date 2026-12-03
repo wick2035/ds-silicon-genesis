@@ -211,6 +211,7 @@ function showPage(data,{stale=false}={}){
   deferredDayRecords.clear();
   replaceView(render(data));
   view.toggleAttribute('data-stale',stale);
+  if(page==='companion')companionFeedback.syncControls();
   if(page==='chat')setupChat();
   if(page==='growth'&&growthSection==='archive'&&!stale)setupMemoryGraph(view);
   if(stale)view.querySelectorAll('button:not([data-growth-section]),input,select,textarea').forEach(control=>{control.disabled=true});
@@ -221,7 +222,7 @@ async function load(mode){
   const controller=pageRequest=new AbortController();
   currentVersion=null;refresh.disabled=true;notice.hidden=true;
   if(cached){showPage(cached,{stale:true});updated.textContent='显示上次同步 · 正在更新';}
-  else{showPlaceholder('正在同步','正在读取生命状态…');updated.textContent='正在同步';}
+  else{if(mode!=='after-companion')showPlaceholder('正在同步','正在读取生命状态…');updated.textContent='正在同步';}
   try{
     const data=await pageLoaders[requestedPage](window.lifeApi,controller.signal,section);
     if(id!==requestId||requestedPage!==page)return;
@@ -258,7 +259,7 @@ view.addEventListener('submit',async event=>{
   } finally {button.disabled=false;}
 });
 installFinance(view,()=>load(),()=>page==='finance');
-installCompanion(view,()=>load(),()=>page==='companion');
+const companionFeedback=installCompanion(view,()=>load('after-companion'),()=>page==='companion');
 installModel(view,()=>load(),()=>page==='settings');
 const dialog=document.querySelector('#edit-dialog'),form=document.querySelector('#edit-form'),save=document.querySelector('#edit-save');
 document.querySelector('#open-worksite').addEventListener('click',async event=>{const button=event.currentTarget;button.disabled=true;button.textContent='正在打开…';try{await window.lifeApi.openWorksite();notice.textContent='搬砖工地已打开';notice.hidden=false;}catch(error){notice.textContent=error?.message||'工地窗口暂时无法打开';notice.hidden=false;}finally{button.disabled=false;button.textContent='打开搬砖工地';}});
@@ -317,6 +318,7 @@ document.querySelector('#close-life').addEventListener('click',()=>{document.que
 document.querySelector('#close-cancel').addEventListener('click',()=>closeDialog.close());
 closeConfirm.addEventListener('click',async()=>{closeConfirm.disabled=true;closeConfirm.textContent='正在关闭…';try{await window.lifeApi.shutdown();closeDialog.close();document.querySelector('#connection').textContent='正在关闭';document.querySelector('#connection-detail').textContent='新版实例正在退出';notice.textContent='已收到关闭请求。';notice.hidden=false;document.querySelector('#close-life').disabled=true}catch(error){document.querySelector('#close-error').textContent=error.message||'关闭请求未完成，请重试。'}finally{closeConfirm.disabled=false;closeConfirm.textContent='确认关闭'}});
 function navigate(nextPage){
+  if(nextPage!=='companion')companionFeedback.hide();
   page=nextPage;
   document.querySelectorAll('nav button').forEach(button=>{
     const active=button.dataset.page===page;

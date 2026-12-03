@@ -111,10 +111,13 @@
   }
   $('actions').addEventListener('click', async (e) => {
     const button = e.target.closest('[data-action]'); if (!button || busy) return;
-    setBusy(true); clearTimeout(pollTimer); activeRequest?.abort(); activeRequest = null; $('feedback').textContent = '轻轻陪它一下…'; $('feedback').classList.remove('error');
-    const buttons = [...$('actions').querySelectorAll('button')]; buttons.forEach((b) => b.disabled = true);
-    pollTimer = setTimeout(refresh, 1000);
-    try { const r = await request('care', { action: button.dataset.action }); render(r.state); $('feedback').textContent = r.reaction?.ok === false ? '照料已完成，但她暂时无法回复：' + r.reaction.message : r.text; $('feedback').classList.toggle('error', r.reaction?.ok === false); }
+    const action=button.dataset.action;
+    const replies={feed:'爸爸，今天给我带了什么好吃的？',water:'爸爸，这杯水是给我的吗？',pet:'爸爸，轻轻摸一下好不好？',
+      accompany:'爸爸，陪我待一会儿吧。',play:'爸爸，今天玩什么呀？',soothe:'爸爸，跟我说说话吧。',rest:'那就安静一小会儿吧。',wake:'嗯？爸爸在叫我吗？',explore:'鲸鱼为什么会唱歌呢？我也想知道。'};
+    setBusy(true); clearTimeout(pollTimer); activeRequest?.abort(); activeRequest = null;
+    $('feedback').textContent=replies[action]; $('feedback').classList.remove('error');
+    $('feedback').scrollIntoView({block:'nearest'});
+    try { const r = await request('care', {action}); $('feedback').textContent = r.reaction?.ok === false ? '照料已完成，但她暂时无法回复：' + r.reaction.message : r.text; $('feedback').classList.toggle('error', r.reaction?.ok === false); if(r.state)render(r.state); }
     catch (e) { $('feedback').textContent = e.message; $('feedback').classList.add('error'); }
     finally { setBusy(false); clearTimeout(pollTimer); pollTimer = setTimeout(refresh, pollDelay()); }
   });

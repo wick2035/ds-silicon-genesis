@@ -38,7 +38,7 @@ export function createCompanionManagement(adapter:Adapter, domain:LegacyDomain, 
       if(operation==='care'&&!['feed','water','pet','accompany','play','soothe','rest','wake','explore'].includes(payload.action))throw Error('照料操作无效');
       if(operation==='job'&&!['diary','reflect','explore'].includes(payload.kind))throw Error('整理任务无效');
       if(operation==='growth'&&!['freeze','rollback'].includes(payload.action))throw Error('成长操作无效');
-      const result=await call(paths[operation],'POST',payload,signal);
+      const result=await call(paths[operation]+'?view=receipt','POST',payload,signal);
       return {message:result.text || result.result?.message || (result.pending?'请求已提交，等待执行回执':'操作已保存'),pending:!!result.pending || result.result?.status==='pending'};
     }
   };

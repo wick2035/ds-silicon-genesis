@@ -47,7 +47,8 @@ test('身体调整的冲突和照料拒绝会返回失败，不伪装成成功',
   assert.equal((await f.post({operation:'care',action:'not-real'})).status,409);
   assert.equal((await f.post({operation:'job',kind:'help'})).status,409);
 });
-test('照料从一次已提交读取生成页面，无需调用写入接口',async()=>{
+test('照料从一次已提交读取生成页面，无需调用写入接口',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=fixture();
   let reads=0;
   const manager=createCompanionManagement(()=>assert.fail('unexpected adapter call'),undefined,()=>{},async id=>{
@@ -59,6 +60,23 @@ test('照料从一次已提交读取生成页面，无需调用写入接口',asy
   assert.equal(page.body.stats.pain,f.state().humanity.stats.pain);
   assert.equal(page.config.intelligence,f.state().legacy.config.intelligence);
   assert.equal(page.diaryRevisionGuard,true);
+});
+test('照料面板只取真实回执，旧客户端仍收到身体快照',async()=>{
+  const f=fixture();
+  let snapshots=0;
+  const adapter=createLegacyRequestAdapter({gate:f.gate,resolvePet:()=>({petId:'main'}),
+    humanity:{snapshot:async()=>{snapshots++;return {stats:{}};}},
+    service:async()=>({ok:true,status:'done',message:'已完成'})});
+  const manager=createCompanionManagement(adapter);
+  for(const action of ['water','rest','wake','explore']){
+    const result=await manager.write('main',{operation:'care',action,requestId:randomUUID()},f.gate.signal);
+    assert.equal(result.pending,false);
+    assert.match(result.message,/已完成/);
+  }
+  assert.equal(snapshots,0);
+  const legacy=await adapter('/humanity/care','POST',JSON.stringify({action:'water'}));
+  assert.deepEqual(legacy.obj.state,{stats:{}});
+  assert.equal(snapshots,1);
 });
 test('日记编辑有并发检查，未知接口与无效请求被拒绝',async()=>{
   const f=fixture();f.state().legacy.diaries['2026-01-01']={text:'原文'};

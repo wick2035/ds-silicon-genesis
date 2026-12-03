@@ -9,7 +9,7 @@ const path=require('node:path');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dafei-growth-ui-'));
 app.setPath('userData',profile);
 const directory=path.resolve(__dirname,'../src/ui');
-const assets=new Set(['index.html','app.js','bridge.js','style.css','finance.js','companion.js','model.js','memory-graph.js']);
+const assets=new Set(['index.html','app.js','bridge.js','style.css','finance.js','companion.js','model.js','memory-graph.js','group-people.js']);
 const stamp='2026-11-19T06:00:00Z';
 const sources={weather:{text:'下过一场大雨',at:stamp},receipt:{text:'读到了研究资料',at:stamp}};
 const goals={items:[
@@ -23,15 +23,46 @@ const goals={items:[
 const growth={sources,worldModel:{facts:[{topic:'farm.weather',value:'雨水补足了两次浇水。',day:'2026-11-19',valid:true,sourceIds:['weather']}]},
   selfModel:{habits:[{label:'work:rest',value:'休息之后再去搬完。',valid:true,sourceIds:['receipt']}]},memories:[],plans:[],observations:[],beliefs:[]};
 let server,empty=false,holdSnapshot=false,currentCancelled=false;
+let holdCompanion=false,companionRefresh;
+const writes=new Map();
+let replyToDesktopCare;
 const requests=[];
 const deadline=setTimeout(()=>app.exit(1),20000);
 app.whenReady().then(async()=>{
   server=http.createServer((req,res)=>{
     const route=new URL(req.url,'http://localhost');
+    if(route.pathname==='/humanity/care'){
+      replyToDesktopCare=()=>res.end(JSON.stringify({ok:true,text:'喝水已完成。'}));
+      return;
+    }
+    const desktopAsset={'/humanity':'humanity.html','/humanity/panel.js':'humanity-panel.js','/humanity/style.css':'humanity.css'}[route.pathname];
+    if(desktopAsset){
+      const type=desktopAsset.endsWith('.js')?'text/javascript':desktopAsset.endsWith('.css')?'text/css':'text/html';
+      res.writeHead(200,{'content-type':type+'; charset=utf-8'});
+      fs.createReadStream(path.join(__dirname,'../vendor/dsh-pet/assets',desktopAsset)).pipe(res);
+      return;
+    }
     if(route.pathname.startsWith('/api/life/')){
       const endpoint=route.pathname.split('/').at(-1);
       const section=route.searchParams.get('view');
       requests.push(section?endpoint+':'+section:endpoint);
+      if(endpoint==='companion'&&req.method==='POST'){
+        let body='';req.on('data',chunk=>body+=chunk);
+        req.on('end',()=>{
+          const input=JSON.parse(body),key=input.action??input.kind;
+          assert.ok(!writes.has(key),'重复提交 '+key);
+          writes.set(key,(ok,message)=>{
+            res.writeHead(ok?200:409,{'content-type':'application/json'});
+            res.end(JSON.stringify(ok?{ok,value:{message}}:{ok,error:message}));
+            writes.delete(key);
+          });
+        });
+        return;
+      }
+      if(endpoint==='companion'&&holdCompanion){
+        companionRefresh=()=>res.end(JSON.stringify({ok:true,value:{}}));
+        return;
+      }
       if(endpoint==='snapshot'&&holdSnapshot){
         res.once('close',()=>{currentCancelled=true;});
         return;
@@ -52,7 +83,7 @@ app.whenReady().then(async()=>{
     fs.createReadStream(path.join(directory,name)).pipe(res);
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const win=new BrowserWindow({show:false,width:1180,height:820,webPreferences:{backgroundThrottling:false}});
+  const win=new BrowserWindow({show:false,width:1180,height:820,webPreferences:{offscreen:true,backgroundThrottling:false}});
   const evaluate=code=>win.webContents.executeJavaScript(code);
   const waitFor=async code=>{
     for(let attempt=0;attempt<120;attempt++){
@@ -80,7 +111,49 @@ app.whenReady().then(async()=>{
   await open('current','身体状态');
   await open('companion','照料与成长');
   await waitFor("document.querySelector('#view').textContent.includes('好好照顾她')");
+  const clickToReply=selector=>evaluate(`(async()=>{
+    const button=document.querySelector(${JSON.stringify(selector)});
+    button.scrollIntoView({block:'center'});
+    const started=performance.now();
+    button.click();button.click();
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const reply=document.querySelector('.companion-feedback'),rect=reply.getBoundingClientRect();
+    return {ms:performance.now()-started,text:reply.innerText,label:button.textContent,
+      visible:rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight,disabled:button.disabled};
+  })()`);
+  const timings=[],actions=['feed','water','pet','accompany','play','soothe','rest','wake','explore'];
+  for(const action of [...actions,'diary']){
+    const result=await clickToReply(action==='diary'?'[data-companion="job"][data-value="diary"]':`[data-companion="care"][data-value="${action}"]`);
+    assert.ok(result.disabled&&result.visible&&result.ms<2000,JSON.stringify(result));
+    assert.ok(result.text.includes(result.label)&&result.text.trim().length>result.label.length);
+    timings.push(Math.ceil(result.ms));
+    while(!writes.has(action))await new Promise(resolve=>setTimeout(resolve,10));
+    if(action==='feed'){
+      assert.match(result.text,/好吃的/);
+      await new Promise(resolve=>setTimeout(resolve,2100));
+      assert.ok(await evaluate("document.querySelector('.companion-feedback').innerText.includes('好吃的')"));
+    }
+    if(action!=='feed'&&action!=='diary'){
+      writes.get(action)(false,'这次照料被打断');
+      await waitFor("document.querySelector('.companion-feedback').innerText.includes('这次照料被打断')");
+    }
+  }
+  writes.get('diary')(false,'今天已经整理过了');
+  await waitFor("document.querySelector('.companion-feedback').innerText.includes('今天已经整理过了')");
+  const reflect=await clickToReply('[data-companion="job"][data-value="reflect"]');
+  assert.ok(reflect.visible&&reflect.ms<2000);
+  while(!writes.has('reflect'))await new Promise(resolve=>setTimeout(resolve,10));
+  holdCompanion=true;
+  writes.get('reflect')(true,'成长反思已保存');
+  await waitFor("document.querySelector('.companion-feedback').innerText.includes('成长反思已保存')");
+  while(!companionRefresh)await new Promise(resolve=>setTimeout(resolve,10));
+  holdCompanion=false;companionRefresh();
+  await waitFor("!document.querySelector('#refresh').disabled");
+  assert.ok(await evaluate("document.querySelector('[data-companion=care]').disabled"));
+  console.log('点击到可见首条回复（毫秒） '+JSON.stringify(Object.fromEntries([...actions,'diary'].map((name,i)=>[name,timings[i]]))));
   await open('timeline','生命轨迹');
+  for(const release of [...writes.values()])release(false,'迟到的回执');
+  assert.ok(await evaluate("document.querySelector('.companion-feedback').hidden"));
   await waitFor("document.querySelectorAll('.record-day').length>1");
   assert.equal(await evaluate("document.querySelector('#view').textContent.includes('昨天的轨迹')"),false);
   await evaluate("document.querySelector('.record-day:not([open]) summary').click()");
@@ -117,6 +190,21 @@ app.whenReady().then(async()=>{
   await open('growth','成长档案');
   await evaluate("document.querySelector('[data-growth-section=archive]').click()");
   await waitFor("document.querySelector('#view').textContent.includes('这里会积累她能用上的经验')");
+  await win.loadURL(new URL('/humanity',url).href);
+  const desktopTiming=await evaluate(`(async()=>{
+    const button=document.querySelector('[data-action=water]');
+    button.scrollIntoView({block:'center'});
+    const started=performance.now();button.click();
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const feedback=document.querySelector('#feedback'),rect=feedback.getBoundingClientRect();
+    return {ms:performance.now()-started,text:feedback.innerText,visible:rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight};
+  })()`);
+  assert.ok(desktopTiming.visible&&desktopTiming.ms<2000,JSON.stringify(desktopTiming));
+  assert.match(desktopTiming.text,/这杯水/);
+  while(!replyToDesktopCare)await new Promise(resolve=>setTimeout(resolve,10));
+  replyToDesktopCare();
+  await waitFor("document.querySelector('#feedback').textContent==='喝水已完成。'");
+  console.log('身心小记喝水首条回复 '+Math.ceil(desktopTiming.ms)+' 毫秒');
   win.destroy();
   console.log('侧栏切换、请求取消、按需展开与 1180px / 390px 渲染检查通过，截图目录 '+profile);
 }).then(()=>{clearTimeout(deadline);server?.close();app.exit(0);}).catch(error=>{console.error(error);clearTimeout(deadline);server?.close();app.exit(1);});

@@ -35,15 +35,19 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
         const attachment=kind==='image.observe'?[...state.life.events].reverse().find(e=>e.type==='attachment.shared'&&!Object.hasOwn(state!.life.invalidSources,e.eventId)&&(state!.legacy as any).attachments?.[(e.payload as any)?.attachmentId]):undefined;
         if(kind==='image.observe'&&!attachment)throw Error('还没有可观察的已分享图片');
         const now=new Date().toISOString(),parameters={legacyCommand:command,...(command.trim()==='/打盹'?{mode:'nap'}:{}),...(item?{itemId:item.id}:{}),...(phone?{kind:wish?.ability||'search',query:phone[1].trim(),...(input.careAction==='explore'?{careAction:'explore'}:{}),...(fetchUrl?{url:fetchUrl}:{}),...(typeof input.wishId==='string'?{wishId:input.wishId}:{}),...(attachment?{attachmentId:(attachment.payload as any).attachmentId,attachmentSourceId:attachment.eventId}:{})}:{})};
-        await uow.apply(petId,state.version,draft=>{const sourceId='manual-service:'+hash;
+        state=await uow.apply(petId,state.version,draft=>{const sourceId='manual-service:'+hash;
           if(origin==='user') { const legacy=draft.legacy as Record<string,any>; (legacy.manualServiceRequests ||= {})[id]={kind,sourceId}; draft.life.events.push({eventId:sourceId,petId,type:'service.requested',source:'user',actorId:'dad',occurredAt:now,receivedAt:now,evidenceLevel:'observed',payload:{actionId:id,kind}}); }
           draft.life.actions.push({id,petId,actionType:kind,parameters,priority:60,interruptPolicy:'safe-point',requiredCapabilities:[kind],expectedStateVersion:draft.version,sourceIds:origin==='user'?[sourceId]:[],status:'PROPOSED',createdAt:now,updatedAt:now});
           return actions.queueDraft(draft,id);});
+        action=state.life.actions.find(a=>a.id===id);
       }
-      state=await store.loadEnvelope(petId);action=state?.life.actions.find(a=>a.id===id);if(!state||!action)throw Error('服务状态不可用');
-      if(action.status==='PROPOSED')await actions.queue(petId,id,state.version);
-      state=await store.loadEnvelope(petId);action=state?.life.actions.find(a=>a.id===id);if(action?.status==='PENDING')await dispatcher.dispatch(id);
-      state=await store.loadEnvelope(petId);action=state?.life.actions.find(a=>a.id===id);
+      if(!action)throw Error('服务状态不可用');
+      if(action.status==='PENDING'||action.status==='PROPOSED'){
+        if(action.status==='PROPOSED')await actions.queue(petId,id,state.version);
+        await dispatcher.dispatch(id);
+        state=await store.loadEnvelope(petId);
+        action=state?.life.actions.find(a=>a.id===id);
+      }
       const status=action?.status,reason=state?.life.receipts.find(r=>r.actionId===id)?.details?.reason;
       const careReason=kind.startsWith('care.')&&typeof reason==='string'&&['睡眠、恢复、学习或爸爸正在互动','爸爸的互动或新动作打断了这次尝试','动作被其他互动打断','动作素材播放超时','照料动画素材不可用'].includes(reason)?reason:undefined;
       return {key,command,actionId:id,ok:status==='COMPLETED'||status==='PENDING'||status==='DISPATCHED',status:status==='COMPLETED'?'done':status==='PENDING'||status==='DISPATCHED'?'pending':String(status||'unknown').toLowerCase(),message:status==='COMPLETED'?(kind==='service.buy-rice'?'已得到一碗饭':kind==='service.eat-rice'?'已确认吃完':kind.startsWith('care.')?'照料已完成':kind==='body.sleep'?'已经休息':kind==='body.wake'?'已经醒来':kind==='service.sweet'?'吃了一点甜食，精神缓过来一些':'已读取真实资料，来源可在记忆中查看'):status==='PENDING'||status==='DISPATCHED'?'行动正在等待桌宠完成':status==='UNKNOWN'?'结果待确认，不能重复执行':careReason||'行动未完成'};

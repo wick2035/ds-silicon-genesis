@@ -43,23 +43,25 @@ export function createLegacyRequestAdapter({store,gate,domain,humanity,resolvePe
       let input:any;try{input=JSON.parse(body||'{}');}catch{return json({ok:false,message:'请求格式不正确'},400);}
       if(!input||typeof input!=='object'||Array.isArray(input))throw Error('请求格式不正确');
       const requestId=typeof input.requestId==='string' ? input.requestId : `route:${randomUUID()}`;
+      const receiptOnly=url.searchParams.get('view')==='receipt';
+      const careReceipt=async(text:string,pending:boolean)=>json({ok:true,text,pending,...(receiptOnly?{}:{state:await humanity.snapshot(petId)})});
       if((path==='humanity/companion/ability' && input.action!=='grant') || (path==='humanity/companion/config' && (input.networkLearning===false||input.autonomousPaused===true)) || (path==='humanity/companion/growth'&&input.action==='pause'&&input.paused===true))interrupt?.(petId);
       let result:unknown;
       if(path==='humanity/care' && ['rest','wake'].includes(input.action)){
         if(!service)throw Error('休息服务尚未接入');const outcome:any=await service(petId,{key:requestId,command:input.action==='rest'?'/休息':'/醒来'});
-        if(!outcome.ok)throw Error(outcome.message||'休息状态未改变');return json({ok:true,text:outcome.message,pending:outcome.status==='pending',state:await humanity.snapshot(petId)});
+        if(!outcome.ok)throw Error(outcome.message||'休息状态未改变');return await careReceipt(outcome.message,outcome.status==='pending');
       }
       if(path==='humanity/care'&&['feed','water','pet','play','soothe','accompany'].includes(input.action)){
         const commands:Record<string,string>={feed:'/喂',water:'/喝水',pet:'/摸摸',play:'/玩',soothe:'/安慰',accompany:'/陪伴'};
         if(!service)throw Error('照料服务尚未接入');const outcome:any=await service(petId,{key:requestId,command:commands[input.action]});
         if(!outcome.ok)throw Error(outcome.message||'照料未完成');
         const labels:Record<string,string>={feed:'喂饭',water:'喝水',pet:'摸摸',play:'玩耍',soothe:'安慰',accompany:'陪伴'};
-        const state=await humanity.snapshot(petId),text=outcome.status==='done'?`${labels[input.action]}已完成。`:outcome.message;
-        return json({ok:true,text,pending:outcome.status==='pending',state});
+        const text=outcome.status==='done'?`${labels[input.action]}已完成。`:outcome.message;
+        return await careReceipt(text,outcome.status==='pending');
       }
       if(path==='humanity/care'&&input.action==='explore'){
         if(!service)throw Error('探索服务尚未接入');const outcome:any=await service(petId,{key:requestId,command:'/手机 想知道鲸鱼为什么会唱歌',careAction:'explore'});
-        if(!outcome.ok)throw Error(outcome.message||'探索未完成');return json({ok:true,text:outcome.message,pending:outcome.status==='pending',state:await humanity.snapshot(petId)});
+        if(!outcome.ok)throw Error(outcome.message||'探索未完成');return await careReceipt(outcome.message,outcome.status==='pending');
       }
       if(path==='humanity/companion/soft'){await domain.soft(petId,requestId,input);const state=await read();return json({ok:true,soft:projectLegacySnapshot(state,providers).world.soft});}
       if(path==='humanity/companion/world'&&input.action==='stop'){
@@ -72,12 +74,14 @@ export function createLegacyRequestAdapter({store,gate,domain,humanity,resolvePe
           if(!development)throw Error('整理服务尚未接入');
           const completed=await development.task(petId,input.kind==='diary'?'diary':'reflection',signal??gate.signal,true,input.date);
           if(!completed)throw Error('今天已整理、没有新经历或日记已存在');
+          if(receiptOnly)return json({ok:true,result:{status:'done'}});
           const state=await read();return json({ok:true,result:{status:'done'},state:projectLegacySnapshot(state,providers).state});
         }
         if(input.kind==='explore'){
           if(!service)throw Error('探索服务尚未接入');const state=await read(),wish=(state.legacy as any).wishes?.find((w:any)=>w.id===input.wishId&&w.status==='pending');
           if(!wish || !['search','fetch','bili','image'].includes(wish.ability))throw Error('这个念想不可用');
           const outcome:any=await service(petId,{key:requestId,command:'/手机 '+wish.topic,wishId:wish.id,ability:wish.ability});
+          if(receiptOnly)return json({ok:!!outcome.ok,result:outcome},outcome.ok?200:400);
           const after=await read();return json({ok:!!outcome.ok,result:outcome,state:projectLegacySnapshot(after,providers).state},outcome.ok?200:400);
         }
         throw Error('这个整理任务尚不可用');
@@ -97,7 +101,10 @@ export function createLegacyRequestAdapter({store,gate,domain,humanity,resolvePe
       else if(path==='humanity/companion/wish')result=await domain.wish(petId,requestId,input);
       else if(path==='humanity/companion/labor' && ['offer','pause','resume','adjust','cancel','settle-cancelled'].includes(input.action))result=await domain.laborAction(petId,requestId,input);
       else return json({ok:false,message:'该操作尚未接入可信执行通道'},503);
-      if(path.startsWith('humanity/companion/')) {const state=await read();const projected=projectLegacySnapshot(state,providers);return json({ok:true,result,state:projected.state,...(path==='humanity/companion/labor'?{labor:projected.labor}:{})});}
+      if(path.startsWith('humanity/companion/')) {
+        if(receiptOnly)return json({ok:true,result});
+        const state=await read();const projected=projectLegacySnapshot(state,providers);return json({ok:true,result,state:projected.state,...(path==='humanity/companion/labor'?{labor:projected.labor}:{})});
+      }
       return json(result);
     } catch(error) {return json({ok:false,message:error instanceof Error?error.message:'请求失败'},400);}
   };

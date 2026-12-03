@@ -26,7 +26,69 @@ export function renderCompanion(data){
 }
 
 export function installCompanion(view,reload,isActive){
-  const send=async(input,control)=>{control.disabled=true;const feedback=document.querySelector('#notice');feedback.hidden=true;try{const result=await window.lifeApi.updateCompanion({...input,requestId:crypto.randomUUID()});if(!isActive())return;await reload();feedback.textContent=result.message||'操作已保存';feedback.hidden=false}catch(error){feedback.textContent=error.message||'操作未完成';feedback.hidden=false}finally{control.disabled=false}};
+  const replies={feed:'爸爸，今天给我带了什么好吃的？',water:'爸爸，这杯水是给我的吗？',pet:'爸爸，轻轻摸一下好不好？',
+    accompany:'爸爸，陪我待一会儿吧。',play:'爸爸，今天玩什么呀？',soothe:'爸爸，跟我说说话吧。',rest:'那就安静一小会儿吧。',wake:'嗯？爸爸在叫我吗？',explore:'鲸鱼为什么会唱歌呢？我也想知道。'};
+  const feedback=document.createElement('output');
+  feedback.className='companion-feedback';
+  feedback.hidden=true;
+  feedback.setAttribute('aria-live','polite');
+  document.body.append(feedback);
+  const pending=new Set();
+  let latest,hideTimer;
+  function hide(){
+    clearTimeout(hideTimer);
+    latest=undefined;
+    feedback.hidden=true;
+  }
+  function show(label,message,phase){
+    clearTimeout(hideTimer);
+    const title=document.createElement('strong');
+    title.textContent=label;
+    const line=document.createElement('span');
+    line.textContent=message;
+    feedback.dataset.phase=phase;
+    feedback.replaceChildren(title,line);
+    feedback.hidden=false;
+    if(phase!=='waiting')hideTimer=setTimeout(hide,8000);
+  }
+  function controlKey(control){
+    const data=control.dataset;
+    if(data.companion)return JSON.stringify([data.companion,data.value,data.id]);
+    return JSON.stringify([control.form.dataset.companionForm,control.form.dataset.date]);
+  }
+  function syncControls(){
+    for(const control of view.querySelectorAll('[data-companion],form[data-companion-form] button:not([type="button"])')){
+      if(pending.has(controlKey(control))){
+        control.disabled=true;
+        control.dataset.submitting='';
+      }else if(control.hasAttribute('data-submitting')){
+        delete control.dataset.submitting;
+        control.disabled=view.hasAttribute('data-stale');
+      }
+    }
+  }
+  const send=async(input,control)=>{
+    const key=controlKey(control);
+    if(pending.has(key))return;
+    pending.add(key);
+    control.disabled=true;
+    control.dataset.submitting='';
+    const token=Symbol(),label=control.textContent.trim();
+    latest=token;
+    const reply=input.operation==='care'?replies[input.action]:undefined;
+    show(label,reply??`正在提交「${label}」…`,'waiting');
+    try{
+      const result=await window.lifeApi.updateCompanion({...input,requestId:crypto.randomUUID()});
+      if(!isActive())return;
+      if(token===latest)show(label,result.message||'操作已保存',result.pending?'pending':'done');
+      await reload();
+    }catch(error){
+      if(isActive()&&token===latest)show(label,error.message||'操作未完成','error');
+    }finally{
+      pending.delete(key);
+      if(isActive())syncControls();
+    }
+  };
   view.addEventListener('click',event=>{const b=event.target.closest('[data-companion]');if(!b||!isActive())return;const op=b.dataset.companion,v=b.dataset.value;let input;
     if(op==='care')input={operation:'care',action:v};
     else if(op==='network')input={operation:'network',enabled:v==='true'};
@@ -40,7 +102,7 @@ export function installCompanion(view,reload,isActive){
     if(input)void send(input,b);
   });
   view.addEventListener('submit',event=>{const f=event.target,kind=f.dataset.companionForm;if(!kind||!isActive())return;event.preventDefault();if(!f.reportValidity())return;const data=new FormData(f),button=f.querySelector('button[type="submit"],button:not([type])');let input;
-    if(kind==='body'){const changed={};for(const key of Object.keys(stats)){const value=Number(data.get(key));if(value!==Math.round(snapshot.body?.stats?.[key]??0))changed[key]=value;}if(!Object.keys(changed).length){document.querySelector('#notice').textContent='没有需要保存的身体调整';document.querySelector('#notice').hidden=false;return}input={operation:'adjust',stats:changed,expectedRevision:snapshot.body?.adjustmentRevision||0};}
+    if(kind==='body'){const changed={};for(const key of Object.keys(stats)){const value=Number(data.get(key));if(value!==Math.round(snapshot.body?.stats?.[key]??0))changed[key]=value;}if(!Object.keys(changed).length){latest=undefined;show(button.textContent,'没有需要保存的身体调整','done');return}input={operation:'adjust',stats:changed,expectedRevision:snapshot.body?.adjustmentRevision||0};}
     else if(kind==='config'){input={operation:'config',intelligenceEnabled:data.has('intelligenceEnabled'),diaryEnabled:data.has('diaryEnabled'),intelligence:Number(data.get('intelligence')),riceAppeal:Number(data.get('riceAppeal')),exploration:{dailyRuns:Number(data.get('exploration.dailyRuns')),dailySearches:Number(data.get('exploration.dailySearches')),dailyModelCalls:Number(data.get('exploration.dailyModelCalls'))},learning:{dailyModelCalls:Number(data.get('learning.dailyModelCalls'))},begging:{minRounds:Number(data.get('begging.minRounds')),maxRounds:Number(data.get('begging.maxRounds')),intervalMinutes:Number(data.get('begging.intervalMinutes')),hourlyMax:Number(data.get('begging.hourlyMax'))}};}
     else if(kind==='wish')input={operation:'wish',action:'add',topic:data.get('topic'),ability:data.get('ability')};
     else if(kind==='memory')input={operation:'memory',action:'add',text:data.get('text')};
@@ -48,4 +110,5 @@ export function installCompanion(view,reload,isActive){
     else if(kind==='diary-job')input={operation:'job',kind:'diary',date:data.get('date')};
     if(input)void send(input,button);
   });
+  return {hide,syncControls};
 }
