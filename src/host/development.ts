@@ -1,4 +1,5 @@
-import {developmentMaterial,DIARY_INSTRUCTION} from './development-material.js';
+import {developmentDay,developmentMaterial,DIARY_INSTRUCTION} from './development-material.js';
+import {checkSpirit} from '../kernel/spirit.js';
 import {COMPANION_PERSONALITY,companionContext} from './companion-personality.js';
 import {checkSimulatedSpending,settleSimulatedSpending} from './simulated-spending.js';
 import {randomUUID} from 'node:crypto';
@@ -12,24 +13,30 @@ type Model={llm:{stream(input:unknown):AsyncIterable<any>};agentDefaultModel:{cu
 type Kind='diary'|'reflection';
 /** Daily claims are committed before a model call; a crash cannot repeat that
  * call, and invalidated sources cannot be written back after the call. */
-export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budget:DurableCognitiveBudget,model:Model) {
-  const day=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budget:DurableCognitiveBudget,model:Model,clock=Date.now) {
+  const day=()=>developmentDay(clock());
   async function task(id:string,kind:Kind,signal:AbortSignal,manual=false,date=day()):Promise<boolean>{
     if(signal.aborted||gate.signal.aborted||!/^\d{4}-\d{2}-\d{2}$/.test(date)||date>day())throw Error('整理请求无效');
     const claim=await gate.run(id,async()=>{
       const state=await store.loadEnvelope(id);if(!state||(!manual && state.life.constraints.paused))throw Error('自主活动已暂停');
       const pet=state.legacy as Record<string,any>;
       if(kind==='diary' && (!manual && pet.config?.diaryEnabled===false || pet.diaries?.[date] || pet.deletedDays?.includes(date)))return null;
+      const key=kind+':'+date,previous=pet.developmentClaims?.[key];
+      const retryDue=kind==='diary' && previous?.retryable===true && previous.attempt<3 &&
+        clock()-previous.finishedAt>=30*60_000;
+      if(previous && !(previous.status==='failed' && (manual || retryDue)))return null;
+      if(!manual){
+        if(pet.config?.autonomousPaused||pet.growth?.stopAt||state.humanity?.sleeping)return null;
+        try{checkSpirit(state.life,'thought',clock());}catch{return null;}
+        if((pet.usage?.[day()]?.totalCalls??0)>=pet.config?.learning?.dailyModelCalls)return null;
+      }
       const used=new Set<string>(Object.entries(pet.developmentClaims||{}).filter(([key,value]:[string,any])=>key.startsWith(kind+':')&&value?.status==='completed').flatMap(([,value]:[string,any])=>Array.isArray(value.sourceIds)?value.sourceIds:[]));
       const events=developmentMaterial(state,date,used);
       if(!events.length)return null;
-      const key=kind+':'+date,previous=pet.developmentClaims?.[key];
-      // An explicit retry may recover a failed attempt; an in-flight or
-      // completed claim is never repeated automatically.
-      if(previous && !(manual && previous.status==='failed'))return null;
       if(kind==='diary')checkSimulatedSpending(state,'diary');
-      await uow.apply(id,state.version,draft=>{const p=draft.legacy as Record<string,any>;p.developmentClaims||={};const old=p.developmentClaims[key];if(old && !(manual && old.status==='failed'))throw Error('整理已领取');p.developmentClaims[key]={status:'running',at:Date.now(),attempt:(Number(old?.attempt)||0)+1};return {};});
-      return {key,companion:companionContext(state),events};
+      const companion=kind==='reflection'?companionContext(state):undefined;
+      await uow.apply(id,state.version,draft=>{const p=draft.legacy as Record<string,any>;p.developmentClaims||={};p.developmentClaims[key]={status:'running',at:clock(),attempt:(Number(previous?.attempt)||0)+1};return {};});
+      return {key,companion,events};
     });
     if(!claim)return false;
     try{
@@ -53,12 +60,13 @@ export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budge
       await gate.run(id,async()=>{const state=await store.loadEnvelope(id);if(!state||signal.aborted||gate.signal.aborted)throw Error('整理已取消');
         await uow.apply(id,state.version,draft=>{const p=draft.legacy as Record<string,any>,record=p.developmentClaims?.[claim.key];if(!record||record.status!=='running'||(!manual && draft.life.constraints.paused)||data.sources.some((s:string)=>Object.hasOwn(draft.life.invalidSources,s)||!draft.life.events.some(e=>e.eventId===s)))throw Error('整理来源或状态已变化');
           const at=new Date().toISOString(),eventId='development:'+randomUUID(),memoryId='development-memory:'+randomUUID(),sources=[...new Set<string>(data.sources)];
+          if(!manual && (p.config?.autonomousPaused||p.growth?.stopAt||kind==='diary'&&p.config?.diaryEnabled===false))throw Error('自主整理已关闭');
           if(kind==='diary')settleSimulatedSpending(draft,'diary','diary:'+date);
           if(kind==='diary'){if(p.diaries?.[date]||p.deletedDays?.includes(date))throw Error('日记已变化');p.diaries||={};p.diaries[date]={date,text:data.text.trim(),sources,revision:1,updatedAt:Date.now(),canonicalMemoryId:memoryId};}
           draft.life.events.push({eventId,petId:id,type:'development.'+kind,source:'model',occurredAt:at,receivedAt:at,evidenceLevel:'inferred',payload:{sourceIds:sources}});
           draft.life.memories.push({id:memoryId,kind:kind==='diary'?'autobiographical':'semantic',content:data.text.trim(),sourceIds:[eventId,...sources],evidenceLevel:'inferred',valid:true,createdAt:at});
           record.status='completed';record.finishedAt=Date.now();record.sourceIds=sources;return {};});});return true;
-    }catch(error){await gate.run(id,async()=>{const state=await store.loadEnvelope(id);if(!state||gate.signal.aborted)return;await uow.apply(id,state.version,draft=>{const record=(draft.legacy as any).developmentClaims?.[claim.key];if(record?.status==='running'){record.status='failed';record.finishedAt=Date.now();record.reason=error instanceof Error?error.message:'整理失败';}return {};});}).catch(()=>{});throw error;}
+    }catch(error){await gate.run(id,async()=>{const state=await store.loadEnvelope(id);if(!state||gate.signal.aborted)return;await uow.apply(id,state.version,draft=>{const record=(draft.legacy as any).developmentClaims?.[claim.key];if(record?.status==='running'){record.status='failed';record.finishedAt=clock();record.retryable=!manual&&!signal.aborted;record.reason=error instanceof Error?error.message:'整理失败';}return {};});}).catch(()=>{});throw error;}
   }
   return {task,
     /** Startup only, under the exclusive writer lease: the old caller is gone. */
@@ -74,5 +82,11 @@ export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budge
         });
       });
     },
-    async run(id:string,signal:AbortSignal){const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Hong_Kong',hour:'2-digit',hourCycle:'h23'}).format(new Date()));if(hour<20)return;await task(id,'diary',signal).catch(()=>false);if(!signal.aborted)await task(id,'reflection',signal).catch(()=>false);}};
+    async run(id:string,signal:AbortSignal){
+      const now=clock(),today=developmentDay(now);
+      const evening=now>=Date.parse(today+'T20:00:00+08:00');
+      const date=evening?today:developmentDay(now-86_400_000);
+      await task(id,'diary',signal,false,date).catch(()=>false);
+      if(evening&&!signal.aborted)await task(id,'reflection',signal,false,today).catch(()=>false);
+    }};
 }

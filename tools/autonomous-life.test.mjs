@@ -17,6 +17,9 @@ import {createWorksite} from '../dist/host/worksite.js';
 import {autonomousWorkTypes,createAutonomousWorkExecutors} from '../dist/host/autonomous-work.js';
 import {autonomousContext,autonomousDecisionKey,repeatedAutonomousAction} from '../dist/host/autonomous-context.js';
 import {validateActionParameters} from '../dist/host/action-parameters.js';
+import {createDailyInitiative} from '../dist/host/daily-initiative.js';
+import {advanceFarm,changeFarmWeather,farmDay,farmFacts,setFarmVisit} from '../dist/host/farm.js';
+import {createLegacyServiceActions} from '../dist/host/legacy-service-actions.js';
 
 const empty={thought:null,action:null,goals:[],goalUpdates:[],plan:[],interests:[],selfModel:[]};
 function fixture(){
@@ -48,7 +51,7 @@ function fixture(){
   await uow.apply('main',state.version,draft=>{prepared=lifecycle.prepare(draft,intent);return {};});
   assert.equal(prepared.allowed,true,prepared.reason);dispatched.push(intent.type);
   const receipt=await executors.get(intent.type)('main',intent,gate.signal);
-  await uow.apply('main',state.version,draft=>{lifecycle.complete(draft,intent,receipt);return {};});return receipt;
+  await uow.apply('main',state.version,draft=>{lifecycle.complete(draft,intent,lifecycle.validateReceipt(draft,intent,receipt));return {};});return receipt;
  }};
  const actions=new ActionCoordinator(uow,projectBody),coordinator=new CognitiveResultCoordinator(reader,uow,gate,projectBody,actions,dispatcher);
  let serial=0;
@@ -61,6 +64,69 @@ function fixture(){
  };
  return {get state(){return state;},gate,reader,uow,actions,dispatcher,coordinator,executors,dispatched,accept};
 }
+
+test('自主决定买齐缺种并播种，同时把已经发生的照料写成本机说说',async()=>{
+ const f=fixture(),now=Date.now(),at=new Date(now).toISOString();
+ f.state.life.constraints.capabilities.push({name:'farm.tend',enabled:true,physical:true});
+ f.state.legacy.farmSeedBundles=3;
+ advanceFarm(f.state,now);changeFarmWeather(f.state,'sunny',now);
+ const weather=farmFacts(f.state,now).weatherEventId;
+ f.state.life.events.push({eventId:'drink',petId:'main',type:'social.care',source:'executor',occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload:{action:'water'}});
+ const budget={async runAs(id,category,fn,purpose){
+   assert.equal(category,'autonomous');f.state.legacy.usage[farmDay(now)]={callDetails:[{at,purpose}]};return fn();
+ }};
+ const model={agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(input){
+   const {farm,experiences}=JSON.parse(input.messages[0].content);
+   assert.deepEqual(farm.seedPurchase,{count:21,unitCharge:1});
+   yield {type:'text',text:JSON.stringify({farm:'plant',moment:{id:experiences.find(e=>e.experience==='喝了水').id,text:'喝完水，嗓子舒服多了。'}})};
+ }}};
+ f.executors.set('farm.tend',async(_id,intent)=>{
+   setFarmVisit(f.state,{id:'visit',epoch:'test',actionId:intent.id});
+   return {status:'completed',evidence:{actionId:intent.id,kind:intent.type,confirmed:true,weatherEventId:weather,date:farmDay(now),cropId:null,visitId:'visit'}};
+ });
+ const run=createDailyInitiative(f.reader,budget,model,()=>now);
+ const result=await run('main',f.gate.signal);
+ assert.equal(result.proposal.actionType,'farm.tend');assert.deepEqual(result.proposal.sourceIds,[weather]);
+ assert.equal(f.state.legacy.wallet.balance,100);
+ await f.coordinator.accept('main',result,f.gate.signal);
+ assert.ok(f.state.legacy.farm.crop);assert.equal(f.state.legacy.wallet.balance,79);assert.equal(f.state.legacy.farmSeedBundles,0);
+ assert.equal(f.state.life.events.find(e=>e.type==='self.moment').payload.sourceIds[0],'drink');
+ assert.equal(await run('main',f.gate.signal),null);
+});
+
+test('工地中仍能考虑本机说说，跨午夜保留上轮间隔，不能提议未提供的农活',async()=>{
+ const f=fixture(),now=Date.parse('2026-12-03T00:15:00+08:00');
+ f.state.life.constraints.capabilities.push({name:'farm.tend',enabled:true,physical:true});
+ advanceFarm(f.state,now);changeFarmWeather(f.state,'light-rain',now);
+ f.state.legacy.worksite={inside:true,forced:true};
+ const usage={callDetails:[{at:'2026-12-02T23:50:00+08:00',purpose:'农活与说说'}]};
+ f.state.legacy.usage['2026-12-02']=usage;
+ let calls=0;
+ const model={agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(input){
+   calls++;const {farm,experiences}=JSON.parse(input.messages[0].content);
+   assert.equal(farm,null);assert.ok(experiences.length);
+   yield {type:'text',text:JSON.stringify({farm:'plant',moment:{id:experiences.at(-1).id,text:'听见田里下雨了。'}})};
+ }}};
+ const run=createDailyInitiative(f.reader,{runAs:(_id,_kind,fn)=>fn()},model,()=>now);
+ assert.equal(await run('main',f.gate.signal),null);assert.equal(calls,0);
+ usage.callDetails=[];const result=await run('main',f.gate.signal);
+ assert.equal(result.proposal,null);assert.equal(result.candidates.moment.sourceId,farmFacts(f.state,now).weatherEventId);assert.equal(calls,1);
+});
+
+test('余额不足购买甜食不会留下待执行请求，旧档里的同类请求也能退出队列',async()=>{
+ const f=fixture();f.state.legacy.wallet.balance=0;
+ f.state.life.constraints.capabilities.push({name:'service.sweet',enabled:true});
+ f.executors.set('service.sweet',()=>assert.fail('不应派发'));
+ const service=createLegacyServiceActions(f.reader,f.gate,f.uow,f.actions,f.dispatcher);
+ await assert.rejects(service('main',{key:'sweet-request',command:'/甜食'}),/甜食饭钱不足/);
+ assert.equal(f.state.life.actions.length,0);
+ const at=new Date().toISOString();
+ f.state.life.actions.push({id:'legacy-sweet',petId:'main',actionType:'service.sweet',parameters:{legacyCommand:'/甜食'},priority:60,
+   interruptPolicy:'safe-point',requiredCapabilities:['service.sweet'],sourceIds:[],status:'PROPOSED',createdAt:at,updatedAt:at});
+ await f.coordinator.resume('main',f.gate.signal);
+ assert.equal(f.state.life.actions[0].status,'CANCELLED');
+ assert.equal(await f.coordinator.claimCognition('main',300,f.gate.signal),true);
+});
 
 test('comprehensive turns receive real opportunities and can choose learning despite hunger',async()=>{
  const f=fixture();f.state.legacy.wallet.balance=0;f.state.legacy.riceCooker={cooked:[],pendingReplies:[],reminderId:'reminder'};

@@ -26,6 +26,7 @@ export interface SchedulerOptions {
   groupConversation?: {run(petId:string,signal:AbortSignal):Promise<void>};
   foodRequests?: {run(petId:string,signal:AbortSignal):Promise<void>};
   resultCoordinator: CognitiveResultCoordinator;
+  dailyInitiative?:(petId:string,signal:AbortSignal)=>Promise<CognitiveResult|null>;
   development?: {run(petId:string,signal:AbortSignal):Promise<void>};
   reminders?: {run(petId:string,signal:AbortSignal):Promise<void>};
   whisper?: {settings():{automaticWhispers:boolean;whisperIntervalSec:number};run(petId:string,signal:AbortSignal):Promise<void>};
@@ -100,8 +101,11 @@ export class LifeScheduler {
             // A due turn considers her whole life, including quiet days.
             // Hunger and desktop idleness are not prerequisites for initiative.
             if (!resumed && !state.constraints.paused && await this.options.resultCoordinator.claimCognition(this.options.petId,this.options.cognitiveIntervalSeconds??1800,this.controller.signal)) {
-              const fresh=await this.kernel.getState(this.options.petId);
-              const result = await this.cognition.propose(fresh, this.controller.signal, () => this.kernel.getState(this.options.petId));
+              let result=await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
+              if(!result){
+                const fresh=await this.kernel.getState(this.options.petId);
+                result=await this.cognition.propose(fresh,this.controller.signal,()=>this.kernel.getState(this.options.petId));
+              }
               if (result.status === 'proposed' && !this.controller.signal.aborted) {
                 const idleAfter=this.options.idle?.snapshot();
                 const plannedWalk=result.candidates.plan.some(step=>step.actionType==='body.activity');

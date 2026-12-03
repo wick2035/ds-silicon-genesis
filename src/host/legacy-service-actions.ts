@@ -37,7 +37,8 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
         const now=new Date().toISOString(),parameters={legacyCommand:command,...(command.trim()==='/打盹'?{mode:'nap'}:{}),...(item?{itemId:item.id}:{}),...(phone?{kind:wish?.ability||'search',query:phone[1].trim(),...(input.careAction==='explore'?{careAction:'explore'}:{}),...(fetchUrl?{url:fetchUrl}:{}),...(typeof input.wishId==='string'?{wishId:input.wishId}:{}),...(attachment?{attachmentId:(attachment.payload as any).attachmentId,attachmentSourceId:attachment.eventId}:{})}:{})};
         await uow.apply(petId,state.version,draft=>{const sourceId='manual-service:'+hash;
           if(origin==='user') { const legacy=draft.legacy as Record<string,any>; (legacy.manualServiceRequests ||= {})[id]={kind,sourceId}; draft.life.events.push({eventId:sourceId,petId,type:'service.requested',source:'user',actorId:'dad',occurredAt:now,receivedAt:now,evidenceLevel:'observed',payload:{actionId:id,kind}}); }
-          draft.life.actions.push({id,petId,actionType:kind,parameters,priority:60,interruptPolicy:'safe-point',requiredCapabilities:[kind],expectedStateVersion:draft.version,sourceIds:origin==='user'?[sourceId]:[],status:'PROPOSED',createdAt:now,updatedAt:now});return {};});
+          draft.life.actions.push({id,petId,actionType:kind,parameters,priority:60,interruptPolicy:'safe-point',requiredCapabilities:[kind],expectedStateVersion:draft.version,sourceIds:origin==='user'?[sourceId]:[],status:'PROPOSED',createdAt:now,updatedAt:now});
+          return actions.queueDraft(draft,id);});
       }
       state=await store.loadEnvelope(petId);action=state?.life.actions.find(a=>a.id===id);if(!state||!action)throw Error('服务状态不可用');
       if(action.status==='PROPOSED')await actions.queue(petId,id,state.version);

@@ -3,6 +3,29 @@ import assert from 'node:assert/strict';
 import {createDevelopment} from '../dist/host/development.js';
 import {createModelFacade} from '../dist/host/model-facade.js';
 
+test('错过晚间窗口次日补写，自动失败间隔半小时后再试，已删除的日期不补写',async()=>{
+  let now=Date.parse('2026-12-03T09:00:00+08:00');
+  const date='2026-12-02',at='2026-12-02T13:00:00Z',signal=new AbortController().signal;
+  let state={petId:'main',version:0,legacy:{config:{costs:{diary:10}},wallet:{balance:100,frozen:false},deletedDays:[date]},
+    life:{events:[{eventId:'water',type:'social.care',occurredAt:at,evidenceLevel:'observed',payload:{action:'water'}}],memories:[],invalidSources:{},constraints:{paused:false}}};
+  const gate={signal,run:async(_id,fn)=>fn()},store={loadEnvelope:async()=>structuredClone(state)};
+  const uow={apply:async(_id,version,edit)=>{assert.equal(state.version,version);const draft=structuredClone(state);edit(draft);draft.version++;state=draft;}};
+  let calls=0;
+  const model={agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(input){
+    const material=JSON.parse(input.messages[0].content);
+    assert.equal(material.date,date);
+    if(++calls===1)throw Error('模型请求超时');
+    yield {type:'text',text:JSON.stringify({text:'昨天喝了一口水。',sources:[material.events[0].id]})};
+  }}};
+  const dev=createDevelopment(store,gate,uow,{runAs:async(_id,kind,fn)=>{assert.equal(kind,'diary');return fn();}},model,()=>now);
+  await dev.run('main',signal);assert.equal(calls,0);
+  state.legacy.deletedDays=[];await dev.run('main',signal);
+  assert.equal(calls,1);assert.equal(state.legacy.wallet.balance,100);
+  now+=29*60000;await dev.run('main',signal);assert.equal(calls,1);
+  now+=60000;await dev.run('main',signal);await dev.run('main',signal);
+  assert.equal(calls,2);assert.deepEqual(state.legacy.diaries[date].sources,['water']);assert.equal(state.legacy.wallet.balance,90);
+});
+
 test('失败的日记可手动重试，成功后只结算一次',async()=>{
   const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   let state={petId:'main',version:0,legacy:{config:{diaryEnabled:true,costs:{diary:10}},wallet:{balance:100,frozen:false},diaries:{},deletedDays:[]},life:{events:[{eventId:'e1',type:'care',occurredAt:date+'T00:00:00.000Z',evidenceLevel:'observed',payload:{}}],memories:[],invalidSources:{},constraints:{paused:false}}};
