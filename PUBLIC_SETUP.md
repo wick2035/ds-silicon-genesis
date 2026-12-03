@@ -33,7 +33,7 @@ npm run build
 node .\tools\migrate.mjs --config 'C:\local\postgres.json' --humanity 'C:\local\humanity.json' --pet main --name '伙伴' --role '桌面伙伴' --backup 'C:\local\legacy-backup.json' --document 'memory.json=C:\local\memory.json'
 ```
 
-命令需要先构建；可按需追加原配置等 `--document 名称=绝对路径`，旧图片仅能通过明确的 `--attachment-root` 导入。迁移完成后将对应配置放入本目录 `data`。已有本项目导出时可用 `tools/database.mjs schema` 创建目标 schema，并用 `restore` 向空目标恢复；详细参数见 README。QQ 接管需单独授权并执行 `tools/cutover-qq.mjs`，没有可信切换证明时新版保持 QQ 离线。
+命令需要先构建；可按需追加原配置等 `--document 名称=绝对路径`，旧图片仅能通过明确的 `--attachment-root` 导入。迁移完成后将对应配置放入本目录 `data`。已有本项目导出时可用 `tools/database.mjs schema` 创建目标 schema，并用 `restore` 向空目标恢复；详细参数见[导出与恢复命令](docs/gameplay-and-maintenance.md#导出与恢复命令)。QQ 接管需单独授权并执行 `tools/cutover-qq.mjs`，没有可信切换证明时新版保持 QQ 离线。
 
 最后可运行 `启动大肥鱼.cmd`。本说明未替代对依赖许可、数据库权限、可用模型、系统权限和本地安全配置的检查，也不保证没有原始数据的全新克隆可直接运行。
 
