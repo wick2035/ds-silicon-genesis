@@ -62,6 +62,7 @@ import {createFinanceManagement} from './finance-management.js';
 import {CanonicalChat,createChatHttp} from './chat-service.js';
 import {isOwnerPrivateConversation} from './chat-identity.js';
 import {startStandalone} from './standalone.js';
+import {createCuriosityPlanner} from './care-curiosity.js';
 import {createLegacyServiceActions} from './legacy-service-actions.js';
 import {createDeterministicLife} from './deterministic-life.js';
 import {autonomousWorkTypes,createAutonomousWorkExecutors} from './autonomous-work.js';
@@ -191,7 +192,8 @@ export async function main():Promise<void> {
     model=createModelFacade(modelConfig,{leaseSignal:lease.signal,budget,resolveImage:attachments.resolve,persist:async value=>{const file=join(root,'data','model-config.json'),temporary=file+'.tmp';await writeFile(temporary,JSON.stringify(value,null,2),{mode:0o600});await rename(temporary,file);}});
     executors.set('image.observe',createImageObserver(store,budget,model));
     const actions=new ActionCoordinator(unitOfWork,projectBody);
-    const service=createLegacyServiceActions(store,lease,unitOfWork,actions,dispatcher);
+    const curiosity=createCuriosityPlanner(model,(id,generate)=>budget.runAs(id,'interactive',generate,'探索提问'));
+    const service=createLegacyServiceActions(store,lease,unitOfWork,actions,dispatcher,curiosity);
     const speech=createEmbodiedSpeech({loadEnvelope:farm.settle},lease,unitOfWork,actions,dispatcher,async(id)=>worksite.act(id,'resume-work'),
       id=>worksite.act(id,'leave-voluntary'),id=>worksite.act(id,'request-entry'),id=>worksite.act(id,'stop-work'),farm.requestEntry);
     for(const [type,execute] of createAutonomousWorkExecutors(store,{

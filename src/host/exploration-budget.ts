@@ -1,6 +1,6 @@
 import type {LifeAction} from '../kernel/types.js';
 
-export function explorationAbility(pet:Record<string,any>,action:LifeAction):string {
+export function explorationAbility(pet:Record<string,any>,action:Pick<LifeAction,'actionType'|'parameters'>):string {
   const kind=action.parameters.kind;
   const ability=action.actionType==='image.observe'?'image':kind==='bili'?'bili':kind==='fetch'?'fetch':'search';
   if((ability!=='image'&&!pet.config?.networkLearning)||pet.abilities?.[ability]?.status!=='granted'||

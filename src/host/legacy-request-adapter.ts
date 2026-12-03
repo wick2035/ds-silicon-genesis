@@ -60,7 +60,7 @@ export function createLegacyRequestAdapter({store,gate,domain,humanity,resolvePe
         return await careReceipt(text,outcome.status==='pending');
       }
       if(path==='humanity/care'&&input.action==='explore'){
-        if(!service)throw Error('探索服务尚未接入');const outcome:any=await service(petId,{key:requestId,command:'/手机 想知道鲸鱼为什么会唱歌',careAction:'explore'});
+        if(!service)throw Error('探索服务尚未接入');const outcome:any=await service(petId,{key:requestId,command:'/好奇'});
         if(!outcome.ok)throw Error(outcome.message||'探索未完成');return await careReceipt(outcome.message,outcome.status==='pending');
       }
       if(path==='humanity/companion/soft'){await domain.soft(petId,requestId,input);const state=await read();return json({ok:true,soft:projectLegacySnapshot(state,providers).world.soft});}

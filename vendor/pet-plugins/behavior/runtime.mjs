@@ -58,7 +58,7 @@ export class CompanionRuntime {
     this.tasks ||= new Set();this.tasks.add(task);void task.finally(()=>this.tasks.delete(task));
     return false;
   }
-  care(id, action, label, ts = this.store.clock()) { this.store.update(id,p=>{ const e=this.store.eventIn(p,'care',label,`care:${ts}:${label}`,{action},ts); if(e && action==='feed') this.store.spendIn(p,'feed',e.id); p.lastInteraction=this.store.clock(); if(action==='explore') this.store.wishIn(p,'想知道鲸鱼为什么会唱歌','search',e?.id); }); }
+  care(id, action, label, ts = this.store.clock()) { this.store.update(id,p=>{ const e=this.store.eventIn(p,'care',label,`care:${ts}:${label}`,{action},ts); if(e && action==='feed') this.store.spendIn(p,'feed',e.id); p.lastInteraction=this.store.clock(); }); }
   painReaction(id, action, state, humanityStore) {
     if (this.disposed || this.hosts.get(id)?.sleep?.sleeping(id)) return;
     this.painPending ||= new Map();

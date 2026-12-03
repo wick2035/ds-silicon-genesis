@@ -21,6 +21,8 @@ import {validateActionParameters} from '../dist/host/action-parameters.js';
 import {createDailyInitiative} from '../dist/host/daily-initiative.js';
 import {advanceFarm,changeFarmWeather,farmDay,farmFacts,setFarmVisit} from '../dist/host/farm.js';
 import {createLegacyServiceActions} from '../dist/host/legacy-service-actions.js';
+import {createCuriosityPlanner} from '../dist/host/care-curiosity.js';
+import {createLegacyRequestAdapter} from '../dist/host/legacy-request-adapter.js';
 
 const empty={thought:null,action:null,goals:[],goalUpdates:[],plan:[],interests:[],selfModel:[]};
 function fixture(archive){
@@ -162,6 +164,64 @@ test('工地中仍能考虑本机说说，跨午夜保留上轮间隔，不能�
  assert.equal(await run('main',f.gate.signal),null);assert.equal(calls,0);
  usage.callDetails=[];const result=await run('main',f.gate.signal);
  assert.equal(result.proposal,null);assert.equal(result.candidates.moment.sourceId,farmFacts(f.state,now).weatherEventId);assert.equal(calls,1);
+});
+
+test('探索按钮用真实经历提问，将同一个问题交给搜索并在回执中展示',async()=>{
+ const f=fixture(), query='雨后稻叶尖上为什么有水珠？';
+ f.state.life.events[0].payload.text='今天在稻田看见叶尖挂着水珠。';
+ let calls=0;
+ const model={agentDefaultModel:{currentSelection:()=>({})},llm:{async *stream(input){
+   calls++;
+   const {experiences}=JSON.parse(input.messages[0].content);
+   assert.deepEqual(experiences,[{source:1,type:'conversation.user',text:'今天在稻田看见叶尖挂着水珠。'}]);
+   yield {type:'text',text:JSON.stringify({source:1,query})};
+ }}};
+ const planner=createCuriosityPlanner(model,(_id,generate)=>generate());
+ const service=createLegacyServiceActions(f.reader,f.gate,f.uow,f.actions,f.dispatcher,planner);
+ const adapter=createLegacyRequestAdapter({store:f.reader,gate:f.gate,domain:{},humanity:{snapshot:async()=>({})},resolvePet:()=>({petId:'main'}),service});
+ f.executors.set('learning.observe',async(_id,intent)=>{
+   assert.equal(intent.payload.parameters.query,query);
+   return {status:'completed',evidence:{actionId:intent.id,kind:intent.type,confirmed:true,documentUrl:'https://example.test/rice',content:'水稻叶尖会出现吐水现象。'}};
+ });
+ const click=()=>adapter('/humanity/care','POST',JSON.stringify({action:'explore',requestId:'test-curiosity-001'}));
+ const result=await click();
+ assert.equal(result.status,200,JSON.stringify(result.obj));assert.ok(result.obj.text.includes(query));
+ assert.ok(f.state.life.memories.find(m=>m.content.includes(query)).sourceIds.includes('experience'));
+ assert.equal((await click()).obj.text,result.obj.text);
+ assert.equal(calls,1);assert.deepEqual(f.dispatched,['learning.observe']);
+ assert.equal(await planner(f.state,f.gate.signal),null);
+});
+
+test('好奇探索跳过无效来源、重复问题和生成期间已撤回的经历',async()=>{
+ const f=fixture(),event=f.state.life.events[0],query='为什么会有潮汐？';
+ const plan=answer=>createCuriosityPlanner({agentDefaultModel:{currentSelection:()=>({})},llm:{async *stream(){
+   yield {type:'text',text:JSON.stringify(answer)};
+ }}},(_id,generate)=>generate())(f.state,f.gate.signal);
+ await assert.rejects(plan({source:2,query}),/来源/);
+ f.state.life.actions.push({actionType:'learning.observe',status:'COMPLETED',sourceIds:[],parameters:{query:'为什么会有潮汐'}});
+ assert.equal(await plan({source:1,query}),null);
+ const service=createLegacyServiceActions(f.reader,f.gate,f.uow,f.actions,f.dispatcher,async()=>{
+   f.state.life.invalidSources[event.eventId]='已撤回';
+   return {sourceId:event.eventId,query:'海水为什么是咸的？'};
+ });
+ assert.equal((await service('main',{key:'stale-curiosity',command:'/好奇'})).status,'idle');
+ assert.equal(await plan({source:1,query}),null);
+ assert.deepEqual(f.dispatched,[]);
+});
+
+test('新农活能触发新的好奇，关闭联网后不会为提问调用模型',async()=>{
+ const f=fixture(),query='收割后为什么要晒谷？';
+ f.state.life.events.push({...f.state.life.events[0],eventId:'harvest',type:'farm.tended',source:'executor',payload:{description:'今天在田里收割了水稻'}});
+ let calls=0;
+ const planner=createCuriosityPlanner({agentDefaultModel:{currentSelection:()=>({})},llm:{async *stream(input){
+   const {experiences}=JSON.parse(input.messages[0].content);
+   const farm=experiences.find(e=>e.text.includes('收割'));
+   yield {type:'text',text:JSON.stringify({source:farm.source,query})};
+ }}},(_id,generate)=>{calls++;return generate();});
+ assert.deepEqual(await planner(f.state,f.gate.signal),{sourceId:'harvest',query});
+ f.state.legacy.config.networkLearning=false;
+ await assert.rejects(planner(f.state,f.gate.signal),/权限/);
+ assert.equal(calls,1);
 });
 
 test('余额不足购买甜食不会留下待执行请求，旧档里的同类请求也能退出队列',async()=>{
