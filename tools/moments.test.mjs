@@ -4,7 +4,7 @@ import {Cognition} from '../dist/cognition/index.js';
 import {CognitiveResultCoordinator} from '../dist/host/cognitive-result.js';
 import {createLifeApi, createLifeManagement} from '../dist/host/life-api.js';
 import {createInitialState, invalidateDependents} from '../dist/kernel/index.js';
-import {momentEventType, momentSources} from '../dist/kernel/moments.js';
+import {momentEventType, momentLimitReason, momentSources} from '../dist/kernel/moments.js';
 
 function event(id, type, at, payload, extra = {}) {
   const stamp = new Date(at).toISOString();
@@ -28,17 +28,18 @@ test('说说选题有真实近期来源，同一件事和账目流水不会重�
   assert.equal(momentSources(history, now).size, 0);
 });
 
-test('说说按香港日期最多两条，并跨日保留两小时的间隔', () => {
+test('说说按香港日期最多三条，并跨日保留两分钟的间隔', () => {
   const now = Date.parse('2026-11-19T15:59:00Z');
-  const hour = 3_600_000;
-  const first = event('first', momentEventType, now - 9 * hour, {});
-  const second = event('second', momentEventType, now - 3 * hour, {});
+  const first = event('first', momentEventType, now - 240_000, {});
+  const second = event('second', momentEventType, now - 120_000, {});
   const rain = event('rain', 'farm.weather', now - 60_000, {weather:'light-rain'});
   const history = {invalidSources:{}, events:[first, second, rain]};
-  assert.equal(momentSources(history, now).size, 0);
-  assert.ok(momentSources(history, now + 60_000).has('rain'));
-  second.occurredAt = new Date(now - 60_000).toISOString();
-  assert.equal(momentSources(history, now + 60_000).size, 0);
+  assert.ok(momentSources(history, now).has('rain'));
+  history.events.push(event('third', momentEventType, now, {}));
+  assert.match(momentLimitReason(history, now + 59_999), /发满三条/);
+  assert.match(momentLimitReason(history, now + 60_000), /不足两分钟/);
+  assert.equal(momentSources(history, now + 119_999).size, 0);
+  assert.ok(momentSources(history, now + 120_000).has('rain'));
 });
 
 test('说说沿用认知调用和成长接口，撤下来源失效的内容', async () => {

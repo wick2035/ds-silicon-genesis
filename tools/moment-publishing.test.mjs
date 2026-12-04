@@ -30,7 +30,7 @@ test('发布重试幂等，频率、正文和来源失效校验共享同一规�
   assert.equal(posted.status,'COMPLETED');
   assert.deepEqual(appendMoment(f.life,'main',post,id,f.now),posted);
   assert.throws(()=>appendMoment(f.life,'main',{...post,text:'另一条'},id,f.now),/不同或失效/);
-  assert.throws(()=>appendMoment(f.life,'main',post,speechMomentId('two'),f.now),/两小时/);
+  assert.throws(()=>appendMoment(f.life,'main',post,speechMomentId('two'),f.now),/两分钟/);
   assert.equal(f.life.events.filter(e=>e.type==='self.moment').length,1);
   f.life.invalidSources.meal='已撤下';
   assert.throws(()=>appendMoment(f.life,'main',post,id,f.now),/不同或失效/);
@@ -93,7 +93,7 @@ test('并发的聊天发布只保存一条，并返回真实限制原因',async(
   await Promise.all([run('one'),run('two')]);
   assert.equal(f.get().life.events.filter(e=>e.type==='self.moment').length,1);
   assert.equal(receipts.filter(r=>r.status==='COMPLETED').length,1);
-  assert.match(receipts.find(r=>r.status==='failed').reason,/两小时/);
+  assert.match(receipts.find(r=>r.status==='failed').reason,/两分钟/);
 });
 
 test('有可分享经历就有认知需求，身体动作不获准仍保留说说',async()=>{
