@@ -110,7 +110,7 @@ export async function main():Promise<void> {
   let groupConversation:ReturnType<typeof createGroupProactive>|undefined;
   try {
     stores=await openLifeStores(pool,projectBody,legacyContext(persona));
-    const {lease,store,unitOfWork,wakes}=stores;
+    const {lease,store,unitOfWork,wakes,archive}=stores;
     const pets=await lease.query('SELECT pet_id FROM silicon_genesis.life_state ORDER BY pet_id');
     const ids=pets.rows.map(row=>String(row.pet_id));
     const petId=ids.includes('main')?'main':ids.length===1?ids[0]:'';
@@ -386,7 +386,7 @@ export async function main():Promise<void> {
     if(process.env.SILICON_DISABLE_QQ!=='1' && (freshQQ || await verifyQQCutoverProof(targetHome))) {
       const ingressAuthority={};
       const canonical=new CanonicalQQ(store,unitOfWork,lease,projectBody,ingressAuthority);
-      const shared={canonical,ingressAuthority,signal:lease.signal,onTurn:chat.qqTurn.bind(chat),dispatch:(id:string)=>dispatcher.dispatch(id),diagnosticPath:join(targetHome,'dsh-pet','qq-fresh-status.json')};
+      const shared={canonical,ingressAuthority,signal:lease.signal,onTurn:chat.qqTurn.bind(chat),dispatch:(id:string)=>dispatcher.dispatch(id,archive),diagnosticPath:join(targetHome,'dsh-pet','qq-fresh-status.json')};
       const takeover=freshQQ ? await prepareFreshQQ({...shared,home:targetHome,petId}) :
         await prepareQQTakeover({...shared,legacyHome:targetHome,stopHook:{stopAndVerify:async()=>await verifyOldQQAbsent(root)?'absent':'unknown'}});
       if(takeover.status==='ready') {

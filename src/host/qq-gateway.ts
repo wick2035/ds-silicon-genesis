@@ -19,7 +19,7 @@ export interface QQGatewayOptions {
   onTurn(input:{petId:string;scene:'c2c'|'group';messages:Array<{text:string;isOwner:boolean;eventId:string}>;
     selectReplyTo?:(eventId:string)=>void;sleepCatchupId?:string},signal:AbortSignal):Promise<QQTurnResult>;
   /** Dispatches an already persisted outbox row, never directly sends. */
-  dispatch(actionId:string):Promise<unknown>;
+  dispatch(actionId:string):Promise<ExecutionReceipt|void>;
   onStatus?:(state:string)=>void;
   diagnosticPath?:string;
 }
@@ -46,7 +46,7 @@ export class CanonicalQQGateway extends QQPetBridge {
   #batchStarted=0;
   #lastGroupReply=0;
   #groupPending=false;
-  #groupReplies:Array<{anchor:Item;text:string;epoch:number;freshOnly?:boolean;mentionActorId?:string}>=[];
+  #groupReplies:Array<{anchor:Item;text:string;epoch:number;mentionActorId?:string}>=[];
   #replyTimer?:ReturnType<typeof setTimeout>;
   #sendingGroup=false;
   #catchupItems:Item[]=[];
@@ -54,8 +54,8 @@ export class CanonicalQQGateway extends QQPetBridge {
   #groupBlocked=false;
   #groupEpoch=0;
   #groupAbort=new AbortController();
-  #queuedTurns=0;
-  #serial:Promise<void>=Promise.resolve();
+  #privateTurns=0;
+  #privateSerial:Promise<void>=Promise.resolve();
   #closed=false;
   #abort=()=>{this.stop();};
   readonly executor:(petId:string,intent:OutboxIntent,signal:AbortSignal)=>Promise<ExecutionReceipt>;
@@ -171,15 +171,11 @@ export class CanonicalQQGateway extends QQPetBridge {
     const result=await this.#options.canonical.receive(petId,input,this.#options.ingressAuthority);
     if(!result.accepted||!result.eventId||this.#closed) return;
     const item={text:input.text,isOwner:result.isOwner,eventId:result.eventId,messageId:input.messageId,receivedAt:Date.parse(input.occurredAt)};
-    if(scene==='c2c') { this.enqueueTurn(scene,[item]); return; }
+    if(scene==='c2c') { this.enqueuePrivateTurn(item); return; }
     if(this.#groupBlocked||epoch!==this.#groupEpoch)return;
     if (!this.#items.length) this.#batchStarted=Date.now();
     this.#items.push(item);
     while(this.#items.length>24 || (this.#items.length>1 && this.#items.reduce((n,x)=>n+x.text.length,0)>6000)) this.#items.shift();
-    // A reply still waiting for its send slot has not reached QQ. Let the next
-    // turn consider the new speech instead of delivering that outdated draft.
-    this.#groupReplies=this.#groupReplies.filter(reply=>!reply.freshOnly);
-    if(!this.#groupReplies.length&&this.#replyTimer){clearTimeout(this.#replyTimer);this.#replyTimer=undefined;}
     this.scheduleGroup();
   }
   private scheduleGroup():void {
@@ -188,30 +184,26 @@ export class CanonicalQQGateway extends QQPetBridge {
     // Four messages trigger immediately; otherwise wait one short pause.
     // Generation can overlap the send cooldown. Only delivery is rate limited.
     const now=Date.now(), readyAt=this.#catchupItems.length||this.#items.length>=4?now:Math.min(now+1000,this.#batchStarted+3000);
-    const flushAt=Math.max(readyAt,this.#catchupItems.length?this.#lastGroupReply+10000:0,this.#queuedTurns>=4?now+1000:now);
+    const flushAt=Math.max(readyAt,this.#catchupItems.length?this.#lastGroupReply+10000:0);
     this.#timer=setTimeout(()=>{
       this.#timer=undefined;
-      if(this.#queuedTurns>=4){this.scheduleGroup();return;}
       this.#groupPending=true;
-      // Take the batch when the serial lane actually starts, not while it is
-      // waiting behind a private turn. This includes messages arriving meanwhile.
-      this.enqueueTurn('group',[]);
+      void this.runTurn('group',[]).catch(()=>this.statusSafe('message-failed')).finally(()=>{
+        this.#groupPending=false;
+        this.scheduleGroup();
+      });
     },flushAt-now);
   }
-  private enqueueTurn(scene:'c2c'|'group',items:Item[]):void {
-    if(this.#queuedTurns>=4) {
+  private enqueuePrivateTurn(item:Item):void {
+    if(this.#privateTurns>=4) {
       // Never silently drop an owner's message: reply with a transient notice
       // instead, so the sender knows to retry rather than assuming a send died.
       this.statusSafe('queue-full');
-      if(!this.#closed&&!this.#options.signal.aborted) void this.respond(scene,items,scene==='c2c'?'我这边有点忙，稍等再发一次。':'我有点忙，稍后再聊。').catch(()=>{});
+      if(!this.#closed&&!this.#options.signal.aborted) void this.respond('c2c',[item],'我这边有点忙，稍等再发一次。').catch(()=>{});
       return;
     }
-    this.#queuedTurns++;
-    const epoch=this.#groupEpoch;
-    this.#serial=this.#serial.then(()=>this.runTurn(scene,items,epoch)).catch(()=>this.statusSafe('message-failed')).finally(()=>{
-      this.#queuedTurns--;
-      if(scene==='group'){this.#groupPending=false;this.scheduleGroup();}
-    });
+    this.#privateTurns++;
+    this.#privateSerial=this.#privateSerial.then(()=>this.runTurn('c2c',[item])).catch(()=>this.statusSafe('message-failed')).finally(()=>{this.#privateTurns--;});
   }
   private statusSafe(state:string):void { try{this.#options.onStatus?.(state);}catch{} }
   private async runTurn(scene:'c2c'|'group',items:Item[],epoch=this.#groupEpoch):Promise<void> {
@@ -240,19 +232,19 @@ export class CanonicalQQGateway extends QQPetBridge {
       text=scene==='c2c'&&walletEmpty?'我的饭钱用完啦，请先加一点。':'我暂时没接上，请稍后再试。';
     }
     if(this.#closed||this.#options.signal.aborted||scene==='group'&&(this.#groupBlocked||epoch!==this.#groupEpoch))return;
-    const superseded=scene==='group'&&!anchor.sleepCatchupId&&typeof text==='string'&&this.#items.length>0;
-    this.#diagnostic('turnFinished',{scene,durationMs:Date.now()-started,pendingMessages:this.#items.length,superseded});
-    if(superseded)return;
-    if(typeof text==='string'){if(text.trim())await this.respond(scene,[anchor],text,scene==='group'&&!anchor.sleepCatchupId);}
+    // Keep the generated reply paired with its source. New arrivals are
+    // coalesced in #items until this reply has had its send slot.
+    this.#diagnostic('turnFinished',{scene,durationMs:Date.now()-started,pendingMessages:this.#items.length});
+    if(typeof text==='string'){if(text.trim())await this.respond(scene,[anchor],text);}
     else if(text&&scene==='group'){
-      for(const reply of text.replies){const target=items.find(item=>item.eventId===reply.anchorEventId);if(target&&reply.text.trim()&&!(reply.freshOnly&&this.#items.length))this.#groupReplies.push({anchor:target,text:reply.text,epoch,freshOnly:reply.freshOnly,mentionActorId:reply.mentionActorId});}
+      for(const reply of text.replies){const target=items.find(item=>item.eventId===reply.anchorEventId);if(target&&reply.text.trim())this.#groupReplies.push({anchor:target,text:reply.text,epoch,mentionActorId:reply.mentionActorId});}
       await this.flushGroupReplies();
     }
   }
-  private async respond(scene:'c2c'|'group',items:Item[],text:string,freshOnly=false):Promise<void> {
+  private async respond(scene:'c2c'|'group',items:Item[],text:string):Promise<void> {
     if(scene==='group'){
       const anchor=items.at(-1);if(!anchor||this.#closed||this.#groupBlocked)return;
-      this.#groupReplies.push({anchor,text,epoch:this.#groupEpoch,freshOnly});await this.flushGroupReplies();return;
+      this.#groupReplies.push({anchor,text,epoch:this.#groupEpoch});await this.flushGroupReplies();return;
     }
     await this.sendResponse(scene,items,text);
   }
@@ -273,7 +265,16 @@ export class CanonicalQQGateway extends QQPetBridge {
     const target=last.deliveryAnchor??last;
     const started=Date.now();this.#diagnostic('sendStarted',{scene,anchorAgeMs:started-last.receivedAt});
     const action=await this.#options.canonical.enqueue(this.#options.config.petId||'main',(last.sleepCatchupId?last.sleepCatchupId+':':'reply:')+target.messageId,scene,text,target.eventId,target.messageId,this.#options.ingressAuthority,mentionActorId);
-    if(!this.#closed&&!this.#options.signal.aborted && (scene!=='group'||!this.#groupBlocked&&epoch===this.#groupEpoch)) { try{await this.#options.dispatch(action);}finally{if(scene==='group')this.#lastGroupReply=Date.now();this.#diagnostic('sendFinished',{scene,durationMs:Date.now()-started});} }
+    if(!this.#closed&&!this.#options.signal.aborted && (scene!=='group'||!this.#groupBlocked&&epoch===this.#groupEpoch)) {
+      let status:ExecutionReceipt['status']='unknown';
+      try {
+        status=(await this.#options.dispatch(action))?.status??'unknown';
+        if(status!=='completed')this.statusSafe('message-failed');
+      } finally {
+        if(scene==='group')this.#lastGroupReply=Date.now();
+        this.#diagnostic('sendFinished',{scene,status,durationMs:Date.now()-started});
+      }
+    }
   }
   stop():void {
     if(this.#closed)return; this.#closed=true;

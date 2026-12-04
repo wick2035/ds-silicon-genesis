@@ -1,4 +1,4 @@
-import type {ChatArchiveReader} from './chat-write.js';
+import {writeChatEnvelope,type ChatArchiveReader} from './chat-write.js';
 import {observationPatch,writeObservation} from './impact-journal.js';
 import {advanceSpirit} from '../kernel/spirit.js';
 import type { CanonicalEnvelope, Queryable } from './postgres.js';
@@ -256,7 +256,7 @@ export class OutboxDispatcher {
     return count;
   }
 
-  async dispatch(actionId: string): Promise<ExecutionReceipt> {
+  async dispatch(actionId: string, archive?:ChatArchiveReader): Promise<ExecutionReceipt> {
     const lookup = await this.pool.connect();
     let petId: string;
     try {
@@ -264,41 +264,55 @@ export class OutboxDispatcher {
       if (result.rows.length !== 1) throw new Error('行动不存在');
       petId = result.rows[0].pet_id;
     } finally { lookup.release(); }
-    return this.gate.run(petId, () => this.dispatchOwned(petId, actionId));
+    return this.gate.run(petId, () => this.dispatchOwned(petId, actionId,archive));
   }
 
-  private async dispatchOwned(petId: string, actionId: string): Promise<ExecutionReceipt> {
+  private async readForDispatch(client:Client,petId:string,archive?:ChatArchiveReader):Promise<CanonicalEnvelope> {
+    if(archive){
+      const current=await archive.read(client,petId,true);
+      if(!current)throw Error('生命状态不存在');
+      return current;
+    }
+    const {rows}=await client.query('SELECT version::text,payload FROM silicon_genesis.life_state WHERE pet_id=$1 FOR UPDATE',[petId]);
+    const current=rows[0]?.payload;
+    if(!current||current.petId!==petId||current.version!==Number(rows[0].version))throw Error('生命状态信封不一致');
+    return current;
+  }
+
+  private async dispatchOwned(petId: string, actionId: string, archive?:ChatArchiveReader): Promise<ExecutionReceipt> {
     while(this.active.has(petId)) {
       const running=this.active.get(petId)!;
       await (this.gate.waitOutside ? this.gate.waitOutside(()=>running.done) : running.done);
       if(this.gate.signal.aborted)throw new Error('写入租约已失去');
     }
+    const persist=async(client:Client,previous:CanonicalEnvelope,draft:CanonicalEnvelope)=>{
+      draft.version++;
+      if(archive)await writeChatEnvelope(client,previous,draft);
+      else await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1',[petId,draft.version,JSON.stringify(draft)]);
+    };
     const client = await this.pool.connect();
     let intent: OutboxIntent, policy='noninterruptible';
     try {
       await client.query('BEGIN');
-      const state = await client.query('SELECT version::text,payload FROM silicon_genesis.life_state WHERE pet_id=$1 FOR UPDATE', [petId]);
+      const previous=await this.readForDispatch(client,petId,archive);
       const result = await client.query('SELECT action_id,pet_id,action_type,payload,state FROM silicon_genesis.outbox WHERE action_id=$1 FOR UPDATE', [actionId]);
       const row = result.rows[0];
-      if (!row || row.pet_id !== petId || row.state !== 'pending' || state.rows.length !== 1) throw new Error('行动不处于待执行状态');
+      if (!row || row.pet_id !== petId || row.state !== 'pending') throw new Error('行动不处于待执行状态');
       if (!this.executors.has(row.action_type)) throw new Error('没有已注册的行动执行器');
       intent = {id:row.action_id,type:row.action_type,payload:row.payload};
-      const draft = structuredClone(state.rows[0].payload) as CanonicalEnvelope;
-      if (draft.petId !== petId || draft.version !== Number(state.rows[0].version)) throw new Error('生命状态信封不一致');
+      const draft=structuredClone(previous);
       const decision = this.lifecycle.prepare(draft, intent);
       policy=draft.life.actions.find(action=>action.id===actionId)?.interruptPolicy ?? 'noninterruptible';
       if (!decision.allowed) {
         const receipt: ExecutionReceipt = {status:'cancelled',evidence:{reason:decision.reason || '当前状态不允许执行'}};
         this.lifecycle.complete(draft, intent, receipt);
-        draft.version++;
-        await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1', [petId,draft.version,JSON.stringify(draft)]);
+        await persist(client,previous,draft);
         await client.query("UPDATE silicon_genesis.outbox SET state='cancelled',receipt=$2::jsonb,updated_at=now() WHERE action_id=$1", [actionId,JSON.stringify(receipt)]);
         await client.query('COMMIT');
         this.notify(draft);
         return receipt;
       }
-      draft.version++;
-      await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1', [petId,draft.version,JSON.stringify(draft)]);
+      await persist(client,previous,draft);
       await client.query("UPDATE silicon_genesis.outbox SET state='dispatched',updated_at=now() WHERE action_id=$1", [actionId]);
       await client.query('COMMIT');
     } catch (error) { await client.query('ROLLBACK'); throw error; }
@@ -326,14 +340,11 @@ export class OutboxDispatcher {
     const doneClient = await this.pool.connect();
     try {
       await doneClient.query('BEGIN');
-      const state = await doneClient.query('SELECT version::text,payload FROM silicon_genesis.life_state WHERE pet_id=$1 FOR UPDATE', [petId]);
-      if (state.rows.length !== 1) throw new Error('生命状态不存在');
-      const draft = structuredClone(state.rows[0].payload) as CanonicalEnvelope;
-      if (draft.petId !== petId || draft.version !== Number(state.rows[0].version)) throw new Error('生命状态信封不一致');
+      const previous=await this.readForDispatch(doneClient,petId,archive);
+      const draft=structuredClone(previous);
       receipt = this.lifecycle.validateReceipt?.(draft,intent,receipt) ?? receipt;
       this.lifecycle.complete(draft, intent, receipt);
-      draft.version++;
-      await doneClient.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1', [petId,draft.version,JSON.stringify(draft)]);
+      await persist(doneClient,previous,draft);
       const result = await doneClient.query(`UPDATE silicon_genesis.outbox SET state=$2,receipt=$3::jsonb,updated_at=now()
         WHERE action_id=$1 AND state='dispatched' RETURNING action_id`, [actionId,receipt.status,JSON.stringify(receipt)]);
       if (result.rowCount !== 1) throw new Error('行动回执冲突，须对账');

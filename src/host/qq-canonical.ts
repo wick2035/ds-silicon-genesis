@@ -7,6 +7,7 @@ import { redactDadNames } from '../../vendor/pet-plugins/behavior/memory-privacy
 import { rebuildRelationships, validateProposal } from '../kernel/index.js';
 import type { ActionProposal, LifeState } from '../kernel/types.js';
 import type { BodyProjection, CanonicalEnvelope } from '../storage/postgres.js';
+import {writeChatEnvelope} from '../storage/chat-write.js';
 import type { PetGate, UnitOfWork, OutboxIntent, ExecutionReceipt } from '../storage/uow.js';
 
 interface Reader { loadEnvelope(petId:string): Promise<CanonicalEnvelope|null>; loadLifeSettings?(petId:string):Promise<{groupChatBlocked:boolean}> }
@@ -49,7 +50,7 @@ export class CanonicalQQ {
       const change=(draft:CanonicalEnvelope)=>{const result=edit(draft);value=structuredClone(result.value);return {intents:result.intents};};
       // The UoW already locks and reads the current envelope. Do not transfer
       // the entire archive once more just to obtain its version.
-      if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change);
+      if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change,writeChatEnvelope);
       else {
         const envelope=await this.reader.loadEnvelope(petId);if(!envelope||envelope.petId!==petId)throw Error('生命状态不存在');
         await this.uow.apply(petId,envelope.version,change);
@@ -318,7 +319,7 @@ export function createQQExecutor(transport:QQTransport) {
       const result=await transport.send({scene:p.scene,destination:p.destination,content:p.content,...(typeof p.replyTo==='string'?{replyTo:p.replyTo}:{}),...(Number.isInteger(p.replySeq)?{replySeq:p.replySeq}:{}),...(p.mentionActorId!==undefined?{mention:{actionId:intent.id,actorId:p.mentionActorId,sourceEventId:p.mentionSourceEventId}}:{})},signal);
       if(!result || !key(result.messageId)) return {status:'unknown',evidence:{reason:'QQ 未返回消息回执'}};
       return {status:'completed',evidence:{actionId:intent.id,kind:'qq.send',messageId:result.messageId}};
-    } catch(error) { return p.groupProactive===true&&error instanceof QQPlatformRejection?{status:'failed',evidence:{reason:'QQ 平台拒绝主动群消息'}}:{status:'unknown',evidence:{reason:'QQ 发送结果不明，必须先对账'}}; }
+    } catch(error) { return error instanceof QQPlatformRejection?{status:'failed',evidence:{reason:p.groupProactive===true?'QQ 平台拒绝主动群消息':'QQ 平台拒绝消息'}}:{status:'unknown',evidence:{reason:'QQ 发送结果不明，必须先对账'}}; }
   };
 }
 

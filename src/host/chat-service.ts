@@ -68,11 +68,11 @@ export class CanonicalChat {
     private readonly grounding?:ReturnType<typeof createSemanticGrounding>,
     private readonly waitForWorksiteStep?:(petId:string,signal:AbortSignal)=>Promise<void>,
     private readonly resumeWorkAfterChat?:(petId:string)=>void) {}
-  private async edit<T>(petId:string,fn:(draft:CanonicalEnvelope)=>T,desktop=false):Promise<T> {
+  private async edit<T>(petId:string,fn:(draft:CanonicalEnvelope)=>T,incremental=false):Promise<T> {
     return this.gate.run(petId,async()=>{
       if(this.gate.signal.aborted)throw new Error('生命状态不可用');
       let result!:T;const change=(draft:CanonicalEnvelope)=>{result=fn(draft);return {};};
-      if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change,desktop?writeChatEnvelope:undefined);
+      if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change,incremental?writeChatEnvelope:undefined);
       else{const current=await this.reader.loadEnvelope(petId);if(!current)throw new Error('生命状态不可用');await this.uow.apply(petId,current.version,change);}
       return result;
     });
@@ -121,7 +121,7 @@ export class CanonicalChat {
       if(input.channel==='desktop')draft.life.events.push({eventId:'chat-social:'+id,petId:input.petId,type:'social.message',source:input.channel,actorId:'dad',occurredAt:now,receivedAt:now,evidenceLevel:'observed',causationId:userId,payload:{}});
       rebuildRelationships(draft.life);
       if(!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft);legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
-    },input.channel==='desktop');
+    },true);
     void initialCommit.catch(()=>reservationAbort.abort());
     const initial=await Promise.race([initialCommit,prepared]);
     timing('reserved');
@@ -173,7 +173,7 @@ export class CanonicalChat {
       const privateActivity=group?recentPrivateActivity(state):[];
       const recallText=group&&input.groupRouting?[input.groupRouting.focus.text,...input.groupRouting.context.slice(-2).map(e=>e.text)].join(' '):text;
       const memoryQuery=[recallText,...privateHistory.slice(-4).reverse().map(e=>e.content.slice(0,100))].join(' ').slice(0,500);
-      const memories=(await this.search(input.petId,memoryQuery,state,combined,input.channel==='desktop')).filter(m=>m.valid && m.sourceIds.every(source=>live(state,source))).slice(0,8);
+      const memories=(await this.search(input.petId,memoryQuery,state,combined,true)).filter(m=>m.valid && m.sourceIds.every(source=>live(state,source))).slice(0,8);
       const primaryEvidence=evidenceMemoryPrompt(memories,state);
       const otherMemories=memories.filter(m=>!m.id.startsWith('worksite-episode:'));
       timing('memories');
@@ -288,7 +288,7 @@ export class CanonicalChat {
       }
       if(group&&output==='<qq-silent/>'){
         await this.edit(input.petId,draft=>{const turn=(draft.legacy as Record<string,any>).chatTurns?.[id];if(!turn||turn.status!=='running')throw Error('对话状态已变化');turn.status='completed';turn.reply='';turn.sources=['chat-user:'+id];
-          const at=new Date().toISOString();draft.life.events.push({eventId:'chat-assistant:'+id,petId:input.petId,type:'conversation.assistant',source:input.channel,occurredAt:at,receivedAt:at,evidenceLevel:'inferred',causationId:'chat-user:'+id,payload:{text:'',silent:true,channel:input.channel,groupId}});});
+          const at=new Date().toISOString();draft.life.events.push({eventId:'chat-assistant:'+id,petId:input.petId,type:'conversation.assistant',source:input.channel,occurredAt:at,receivedAt:at,evidenceLevel:'inferred',causationId:'chat-user:'+id,payload:{text:'',silent:true,channel:input.channel,groupId}});},true);
         return '';
       }
       let worksiteIntent=!group && input.actorId==='dad' && /\[愿意去工地\]\s*$/u.test(output);
@@ -341,7 +341,7 @@ export class CanonicalChat {
         draft.life.events.push({eventId:assistantId,petId:input.petId,type:'conversation.assistant',source:input.channel,occurredAt:now,receivedAt:now,evidenceLevel:'inferred',causationId:userId,payload:{text:output,...(mentionActorId?{mentionActorId}:{}),...(meme?{meme}:{}),tokenUsage,channel:input.channel,...(typeof groupId==='string'?{groupId}:{}),sourceIds:sources}});
         if(workDecision)draft.life.events.push({eventId:String(workDecision.eventId),petId:input.petId,type:'labor.decision',source:'model',occurredAt:now,receivedAt:now,evidenceLevel:'inferred',causationId:assistantId,payload:{contractId:workDecision.contractId,choice:'work',reason:'conversation',sourceIds:[userId,assistantId]}});
         turn.status='completed';turn.reply=output;turn.mentionActorId=mentionActorId;turn.meme=meme;turn.sources=sources;turn.completedAt=Date.now();turn.tokenUsage=tokenUsage;return undefined;
-        });
+        },input.channel!=='desktop');
       if(tokenUsage.inputTokens||tokenUsage.outputTokens)input.onUsage?.(tokenUsage);
       if(decidedToWork)try{this.wakeWorksite?.(input.petId);}catch{/* The regular scheduler can retry. */}
       if(mentionActorId)input.onGroupMention?.(mentionActorId);
@@ -392,7 +392,7 @@ export class CanonicalChat {
           const events=trustedGroupMessages(draft,ids);
           if(groupSleeping(draft))deferSleepingMessages(draft,events);
           return recordSleepingReply(draft,ids);
-        });
+        },true);
         const replies:Array<{anchorEventId:string;text:string}>=[];
         const normalMessages=messages.filter(m=>!ids.includes(m.eventId));
         if(normalMessages.length){
@@ -428,7 +428,7 @@ export class CanonicalChat {
     try{
       let mentionActorId:string|undefined;
       const reply=await this.turn({requestId:'qq:'+digest((input.sleepCatchupId??'')+events.join('|')),petId:input.petId,channel:group?'qq-group':'qq-c2c',actorId,text,sourceEventIds:events,...(group?{onGroupMention:(actor:string)=>{mentionActorId=actor;}}:{}),...(groupRouting?{groupRouting}:{}),...(input.sleepCatchupId?{sleepCatchupId:input.sleepCatchupId}:{})},signal);
-      return reply&&mentionActorId?{replies:[{anchorEventId:groupRouting!.focus.eventId,text:reply,mentionActorId,freshOnly:!input.sleepCatchupId}]}:reply||null;
+      return reply&&mentionActorId?{replies:[{anchorEventId:groupRouting!.focus.eventId,text:reply,mentionActorId}]}:reply||null;
     }catch(error){if(error instanceof GroupSleepRoutingChanged)return this.qqTurn(input,signal);throw error;}
   }
 }

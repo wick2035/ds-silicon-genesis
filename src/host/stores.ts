@@ -29,6 +29,6 @@ export async function openLifeStores(pool: Pool & Queryable, body: BodyProjectio
     const store = new PostgresKernelStore(lease,body,lease,legacy,pool,archive);
     const unitOfWork = new UnitOfWork(lease,lease,archive);
     const wakes = new PostgresWakeCoordinator(lease,lease);
-    return {lease,store,unitOfWork,wakes};
+    return {lease,store,unitOfWork,wakes,archive};
   } catch (error) { await lease.close(); throw error; }
 }

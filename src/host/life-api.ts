@@ -154,6 +154,26 @@ function chatHistory(state:PageState) {
     });
 }
 
+function timelinePage(events:LifeEvent[],state:PageState) {
+  const sends=new Map(state.actions.filter(a=>a.actionType==='qq.send').map(a=>[a.id,a]));
+  const receipts=new Map(state.receipts.map(r=>[r.receiptId,r]));
+  return events.map(event=>{
+    const row=timelineRow(event),p=eventPayload(event);
+    if(event.type==='conversation.assistant'&&['qq-group','qq-c2c'].includes(event.source)){
+      return {...row,qqStatus:p.silent?'本轮旁听':'回复草稿'};
+    }
+    if(event.type!=='action.receipt'&&event.type!=='action.reconciled')return row;
+    const action=typeof p.actionId==='string'?sends.get(p.actionId):undefined;
+    if(!action)return row;
+    const receipt=event.causationId?receipts.get(event.causationId):undefined;
+    const accepted=p.status==='COMPLETED'&&receipt?.actionId===action.id&&receipt.status==='COMPLETED'&&
+      receipt.details?.kind==='qq.send'&&typeof receipt.details.messageId==='string'&&!!receipt.details.messageId&&
+      !Object.hasOwn(state.invalidSources,receipt.receiptId)&&!Object.hasOwn(state.invalidSources,event.eventId);
+    const status=accepted?'平台已接收':p.status==='FAILED'?'发送失败':p.status==='CANCELLED'?'已取消发送':'发送结果未确认';
+    return {...row,qqStatus:(action.parameters.scene==='group'?'QQ群 · ':'QQ私聊 · ')+status,description:action.parameters.content};
+  });
+}
+
 function timelineRow(event:LifeEvent) {
   const {title,summary,text,description,message}=eventPayload(event);
   return {occurredAt:event.occurredAt,evidenceLevel:event.evidenceLevel,source:event.source,actorId:event.actorId,type:event.type,
@@ -273,7 +293,7 @@ export function createLifeApi(host:LifeApiHost) {
           break;
         case 'timeline': {
           const events=state.events.filter(e=>e.type!==momentEventType);
-          value=view==='page'?events.map(timelineRow):events;
+          value=view==='page'?timelinePage(events,state):events;
           break;
         }
         case 'relationships':

@@ -9,7 +9,7 @@ function fixture(t,onTurn) {
   const gateway=new CanonicalQQGateway({config:{enabled:true,appId:'test',appSecret:'test',groupEnabled:true,groupMode:'all'},
     canonical:{pair:async()=>({paired:false}),receive:async(_pet,message)=>({accepted:true,isOwner:false,eventId:message.messageId}),
       enqueue:async(...args)=>{sent.push(args);return args[1];}},ingressAuthority:{},signal:controller.signal,
-    onTurn:async(input,signal)=>{turns.push(input.messages);return onTurn?onTurn(input,signal):'本鱼也来聊聊';},dispatch:async()=>{}});
+    onTurn:async(input,signal)=>{turns.push(input.messages);return onTurn?onTurn(input,signal):'本鱼也来聊聊';},dispatch:async()=>({status:'completed',evidence:{}})});
   t.after(()=>{controller.abort();gateway.stop();});
   let seq=0;
   const receive=()=>gateway.receive({id:'m'+(++seq),content:'消息'+seq,timestamp:new Date().toISOString(),group_openid:'group',author:{member_openid:'friend'}},'group','GROUP_MESSAGE_CREATE');
@@ -41,7 +41,7 @@ test('send uses the chosen eligible batch message as the QQ reply anchor',async 
   assert.deepEqual(f.sent[0].slice(1,6),['reply:m2','group','在这儿','m2','m2']);
 });
 
-test('new messages supersede the unsent generation and are considered together next',async t=>{
+test('a continuously active group sends the ready reply and coalesces later input',async t=>{
   let release;
   const pending=new Promise(resolve=>{release=resolve;});
   const f=fixture(t,()=>pending);
@@ -50,10 +50,11 @@ test('new messages supersede the unsent generation and are considered together n
   for(let i=0;i<4;i++)await f.receive();
   await f.tick(20000);assert.equal(f.turns.length,1);
   release('本鱼来啦');await settle();
-  assert.equal(f.sent.length,0);
+  assert.deepEqual(f.sent.map(args=>args[5]),['m4']);
   await f.tick(0);assert.equal(f.turns.length,2);
   assert.deepEqual(f.turns[1].map(m=>m.eventId),['m5','m6','m7','m8']);
-  assert.equal(f.sent.length,1);assert.equal(f.sent[0][5],'m8');
+  assert.equal(f.sent.length,1);await f.tick(10000);
+  assert.deepEqual(f.sent.map(args=>args[5]),['m4','m8']);
 });
 
 test('generation overlaps cooldown while actual group sends remain ten seconds apart',async t=>{
@@ -64,25 +65,41 @@ test('generation overlaps cooldown while actual group sends remain ten seconds a
   await f.tick(1);assert.equal(f.sent.length,2);
 });
 
-test('a newer message replaces an unsent cooldown draft without resending it',async t=>{
+test('a message received during cooldown cannot discard the queued reply',async t=>{
   const f=fixture(t);await f.receive();await f.tick(1000);
   await f.receive();await f.tick(1000);assert.equal(f.turns.length,2);
-  await f.receive();await f.tick(1000);assert.equal(f.turns.length,3);
+  await f.receive();await f.tick(1000);assert.equal(f.turns.length,2);
   await f.tick(8000);
-  assert.deepEqual(f.sent.map(args=>args[5]),['m1','m3']);
+  assert.deepEqual(f.sent.map(args=>args[5]),['m1','m2']);
+  await f.tick(1000);await f.tick(9000);
+  assert.deepEqual(f.sent.map(args=>args[5]),['m1','m2','m3']);
 });
 
-test('group batch is captured after the private lane clears, including later messages',async t=>{
+test('a group can respond while a private turn is still generating',async t=>{
   let release;
   const privateTurn=new Promise(resolve=>{release=resolve;});
   const f=fixture(t,input=>input.scene==='c2c'?privateTurn:'跟上啦');
   await f.gateway.receive({id:'private',content:'你好',timestamp:new Date().toISOString(),author:{user_openid:'owner'}});
   await settle();
   for(let i=0;i<4;i++)await f.receive();await f.tick(0);
-  for(let i=0;i<4;i++)await f.receive();
+  assert.deepEqual(f.turns.map(batch=>batch.length),[1,4]);
+  assert.deepEqual(f.sent.map(args=>args[5]),['m4']);
   release('爸爸好');await settle();
-  assert.deepEqual(f.turns.map(batch=>batch.length),[1,8]);
-  assert.equal(f.sent.at(-1)[5],'m8');
+  assert.deepEqual(f.sent.map(args=>args[5]),['m4','private']);
+});
+
+test('private replies stay ordered while a group turn is stalled',async t=>{
+  let release;
+  const waiting=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,input=>input.scene==='group'?waiting:'爸爸好');
+  await f.receive();await f.tick(1000);
+  for(const id of ['private1','private2']){
+    await f.gateway.receive({id,content:'你好',timestamp:new Date().toISOString(),author:{user_openid:'owner'}});
+  }
+  await settle();
+  assert.deepEqual(f.sent.map(args=>args[5]),['private1','private2']);
+  release('跟上啦');await settle();
+  assert.deepEqual(f.sent.map(args=>args[5]),['private1','private2','m1']);
 });
 
 test('an overflowing burst keeps the newest 24 messages in one bounded turn',async t=>{
@@ -96,25 +113,26 @@ test('stop cancels pending group timers',async t=>{
   await f.tick(30000);assert.equal(f.turns.length,0);assert.equal(f.sent.length,0);
 });
 
-test('structured mentions yield to new input during generation',async t=>{
+test('a ready mention keeps its anchor when another member speaks during generation',async t=>{
  let release;const pending=new Promise(resolve=>{release=resolve;});
  const f=fixture(t,()=>pending);for(let i=0;i<4;i++)await f.receive();await f.tick(0);
- await f.receive();release({replies:[{anchorEventId:'m2',text:'请回答',mentionActorId:'qq-member:friend',freshOnly:true}]});await settle();
- assert.equal(f.sent.length,0);
+ await f.receive();release({replies:[{anchorEventId:'m2',text:'请回答',mentionActorId:'qq-member:friend'}]});await settle();
+ assert.equal(f.sent.length,1);assert.equal(f.sent[0][5],'m2');assert.equal(f.sent[0][7],'qq-member:friend');
 });
 
 test('structured mentions retain their selected reply anchor',async t=>{
- const g=fixture(t,()=>({replies:[{anchorEventId:'m2',text:'请回答',mentionActorId:'qq-member:friend',freshOnly:true}]}));
+ const g=fixture(t,()=>({replies:[{anchorEventId:'m2',text:'请回答',mentionActorId:'qq-member:friend'}]}));
  for(let i=0;i<4;i++)await g.receive();await g.tick(0);
  assert.equal(g.sent[0][5],'m2');assert.equal(g.sent[0][7],'qq-member:friend');
 });
 
-test('structured mention drafts waiting for cooldown are discarded',async t=>{
- const f=fixture(t,input=>({replies:[{anchorEventId:input.messages.at(-1).eventId,text:'请回答',mentionActorId:'qq-member:friend',freshOnly:true}]}));
+test('queued mentions retain the chosen message during cooldown',async t=>{
+ const f=fixture(t,input=>({replies:[{anchorEventId:input.messages.at(-1).eventId,text:'请回答',mentionActorId:'qq-member:friend'}]}));
  for(let i=0;i<4;i++)await f.receive();await f.tick(0);assert.equal(f.sent.length,1);
  for(let i=0;i<4;i++)await f.receive();await f.tick(0);assert.equal(f.sent.length,1);
  await f.receive();await f.tick(1000);await f.tick(9000);
- assert.equal(f.sent.length,2);assert.equal(f.sent[1][5],'m9');
+ assert.deepEqual(f.sent.map(args=>args[5]),['m4','m8']);
+ await f.tick(1000);await f.tick(9000);assert.equal(f.sent[2][5],'m9');
 });
 
 test('group ban discards buffered and prohibited messages while private QQ stays available',async t=>{
