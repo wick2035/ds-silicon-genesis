@@ -26,6 +26,7 @@ export interface SchedulerOptions {
   groupConversation?: {run(petId:string,signal:AbortSignal):Promise<void>};
   foodRequests?: {run(petId:string,signal:AbortSignal):Promise<void>};
   resultCoordinator: CognitiveResultCoordinator;
+  idleDesktopActivity?:(petId:string,signal:AbortSignal,idleSeconds:number)=>Promise<CognitiveResult|null>;
   dailyInitiative?:(petId:string,signal:AbortSignal)=>Promise<CognitiveResult|null>;
   development?: {run(petId:string,signal:AbortSignal):Promise<void>};
   reminders?: {run(petId:string,signal:AbortSignal):Promise<void>};
@@ -97,11 +98,13 @@ export class LifeScheduler {
             const resumed=await this.options.resultCoordinator.resume(this.options.petId,this.controller.signal);
             const state = await this.kernel.getState(this.options.petId);
             if(!state.constraints.paused && this.options.development)await this.options.development.run(this.options.petId,this.controller.signal);
-            const idleBefore=this.options.idle?.snapshot();
             // A due turn considers her whole life, including quiet days.
             // Hunger and desktop idleness are not prerequisites for initiative.
             if (!resumed && !state.constraints.paused && await this.options.resultCoordinator.claimCognition(this.options.petId,this.options.cognitiveIntervalSeconds??1800,this.controller.signal)) {
-              let result=await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
+              const idleBefore=this.options.idle?.snapshot();
+              let result=idleBefore && idleBefore.seconds>=120
+                ? await this.options.idleDesktopActivity?.(this.options.petId,this.controller.signal,idleBefore.seconds) : null;
+              result??=await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
               if(!result){
                 const fresh=await this.kernel.getState(this.options.petId);
                 result=await this.cognition.propose(fresh,this.controller.signal,()=>this.kernel.getState(this.options.petId));

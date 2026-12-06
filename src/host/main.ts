@@ -41,6 +41,7 @@ import {createDesktopCommandChannel} from './desktop-command-channel.js';
 import {createHelperChannel} from './helper-channel.js';
 import {createFarmScene} from './farm-scene.js';
 import {createDailyInitiative} from './daily-initiative.js';
+import {createIdleDesktopActivity} from './idle-desktop-activity.js';
 import {createRiceCooker} from './rice-cooker.js';
 import {createWorksite} from './worksite.js';
 import {createDomainExecutors} from './domain-executors.js';
@@ -306,6 +307,7 @@ export async function main():Promise<void> {
       reminders:{run:(id,signal)=>todos.remind(id,signal,t=>{if(!publishWhisper)throw Error('桌宠显示尚未就绪');publishWhisper('提醒：'+t.text);})},
       whisper:{settings:()=>model!.getSettings(),run:async(id,signal)=>{if(!publishWhisper)throw Error('桌宠显示尚未就绪');const text=await responses(id,'whisper',signal,undefined,{autonomous:true});if(!signal.aborted)publishWhisper(text);}},
       wakeCoordinator:wakes,deterministic,resultCoordinator:coordinator,farm,cooker,foodRequests,dailyInitiative:createDailyInitiative(store,budget,model),
+      idleDesktopActivity:createIdleDesktopActivity(store,budget,model),
       onResult:result=>{void cognitionDiagnostics.record(result);},
       assertExclusive:async()=>lease.assertHeld()});
     app=await startStandalone({root,llm:model.llm,ai:{...model,queryBalance:meteredBalance,testConnection:(input:Record<string,unknown>)=>budget.runAs(petId,'interactive',()=>model!.testConnection(input))},agentDefaultModel:model.agentDefaultModel,helperChannel:helper,api,

@@ -19,6 +19,7 @@ import {autonomousWorkTypes,createAutonomousWorkExecutors} from '../dist/host/au
 import {autonomousContext,autonomousDecisionKey,repeatedAutonomousAction} from '../dist/host/autonomous-context.js';
 import {validateActionParameters} from '../dist/host/action-parameters.js';
 import {createDailyInitiative} from '../dist/host/daily-initiative.js';
+import {createIdleDesktopActivity} from '../dist/host/idle-desktop-activity.js';
 import {advanceFarm,changeFarmWeather,farmDay,farmFacts,setFarmVisit} from '../dist/host/farm.js';
 import {createLegacyServiceActions} from '../dist/host/legacy-service-actions.js';
 import {createCuriosityPlanner} from '../dist/host/care-curiosity.js';
@@ -389,4 +390,59 @@ test('an interrupted idle walk still preserves thoughts and goal updates',async 
    wakeCoordinator:{claim:async()=>({cursor:'1',changed:false}),finish:async()=>{},release:async()=>{}},deterministic:{run:async()=>{}},
    resultCoordinator:{resume:async()=>false,claimCognition:async()=>true,accept:async(_id,result)=>accepted.push(result)}});
  try{await scheduler.start();await wake([{data:{petId:'main'}}]);assert.equal(accepted[0].proposal,null);assert.deepEqual(accepted[0].candidates,candidates);}finally{await scheduler.stop();}
+});
+
+test('a due idle turn can schedule a real walk before farm and comprehensive decisions',async t=>{
+ let wake,calls=0;
+ for(const [name,method] of Object.entries({start:async()=>{},stop:async()=>{},createQueue:async()=>{},getQueue:async()=>({policy:'exclusive'}),work:async(_name,handler)=>{wake=handler;},send:async()=>{}}))t.mock.method(PgBoss.prototype,name,method);
+ const f=fixture(),now=Date.now();
+ f.state.legacy.space={mode:'outside'};
+ f.state.life.constraints.capabilities.push({name:'body.activity',enabled:true,physical:true});
+ const budget={async runAs(id,category,fn,purpose){
+   assert.equal(category,'autonomous');
+   await f.uow.apply(id,f.state.version,draft=>{draft.legacy.usage[farmDay(now)]={callDetails:[{at:new Date(now).toISOString(),purpose}]};});
+   return fn();
+ }};
+ const model={agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(){
+   calls++;
+   yield {type:'text',text:'{"activity":"run","target":"right"}'};
+ }}};
+ f.executors.set('body.activity',async(_id,intent)=>{
+   assert.deepEqual(intent.payload.parameters,{activity:'run',target:'right'});
+   return {status:'completed',evidence:{actionId:intent.id,kind:intent.type,confirmed:true,played:true,surface:'desktop',activity:'run',distance:120}};
+ });
+ const activity=createIdleDesktopActivity(f.reader,budget,model,()=>now);
+ let daily=0;
+ const scheduler=new LifeScheduler({getState:f.reader.load},{propose:async()=>assert.fail('unexpected comprehensive decision')},
+  {connectionString:'postgresql://localhost/unused',petId:'main',intervalSeconds:60,signal:f.gate.signal,assertExclusive:async()=>{},
+   idle:{snapshot:()=>({seconds:150,generation:1})},idleDesktopActivity:activity,dailyInitiative:async()=>{
+     daily++;return {status:'proposed',proposal:null,candidates:empty};
+   },wakeCoordinator:{claim:async()=>({cursor:'1',changed:false}),finish:async()=>{},release:async()=>{}},deterministic:{run:async()=>{}},
+   resultCoordinator:{resume:async()=>false,claimCognition:async()=>true,accept:(...args)=>f.coordinator.accept(...args)}});
+ try{
+   await scheduler.start();await wake([{data:{petId:'main'}}]);
+   assert.equal(f.state.life.actions.at(-1).status,'COMPLETED');
+   assert.equal(f.state.life.receipts.at(-1).details.distance,120);
+   assert.equal(daily,0);
+   await wake([{data:{petId:'main'}}]);
+   assert.equal(calls,1);assert.equal(daily,1);
+ }finally{await scheduler.stop();}
+});
+
+test('focused desktop movement checks space and health again after the model replies',async()=>{
+ const f=fixture(),now=Date.now();
+ f.state.life.constraints.capabilities.push({name:'body.activity',enabled:true,physical:true});
+ f.state.legacy.space={mode:'home'};
+ let calls=0;
+ const activity=createIdleDesktopActivity(f.reader,{runAs:(_id,_category,fn)=>fn()},
+  {agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(){
+    calls++;f.state.humanity.restrained=true;
+    yield {type:'text',text:'{"activity":"walk","target":"left"}'};
+  }}},()=>now);
+ assert.equal(await activity('main',f.gate.signal,150),null);
+ f.state.legacy.space.mode='outside';
+ assert.equal(await activity('main',f.gate.signal,119),null);
+ assert.equal(calls,0);
+ assert.equal(await activity('main',f.gate.signal,150),null);
+ assert.equal(calls,1);
 });
