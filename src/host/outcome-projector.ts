@@ -46,7 +46,8 @@ function forcedEffort(draft:CanonicalEnvelope,contract:Obj,next:Obj,human:Obj,ef
 /** Apply only validated results supplied by the registered trusted executor.
  * Called inside the same locked DB transaction as the receipt and outbox update.
  * Unknown, failed and cancelled operations never create positive outcomes. */
-export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, receipt: ExecutionReceipt, occurredAt: string, sourceEventId: string): void {
+export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, receipt: ExecutionReceipt, occurredAt: string, sourceEventId: string,
+  operator: {roleplayActor?:'gpt'} = {}): void {
   if(intent.type==='farm.buy-seeds') {
     if(receipt.status==='completed'){
       const e=receipt.evidence;
@@ -117,7 +118,7 @@ export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, r
     return;
   }
   // Parent-provided meals do not spend the pet's simulated wallet.
-  if(intent.type==='care.feed'){assert(e.played===true && e.itemId==='parent','投喂动画未完成');const result=actHumanity(human,'feed',at);assert(result.ok,result.message||'当前不能投喂');draft.humanity=result.state;draft.life.events.push({eventId:'care-feed:'+intent.id,petId:draft.petId,type:'social.care',source:'executor',actorId:'dad',occurredAt,receivedAt:occurredAt,causationId:sourceEventId,evidenceLevel:'observed',payload:{action:'feed'}});rebuildRelationships(draft.life);return;}
+  if(intent.type==='care.feed'){assert(e.played===true && e.itemId==='parent','投喂动画未完成');const result=actHumanity(human,'feed',at);assert(result.ok,result.message||'当前不能投喂');draft.humanity=result.state;draft.life.events.push({eventId:'care-feed:'+intent.id,petId:draft.petId,type:'social.care',source:'executor',actorId:'dad',...operator,occurredAt,receivedAt:occurredAt,causationId:sourceEventId,evidenceLevel:'observed',payload:{action:'feed'}});rebuildRelationships(draft.life);return;}
   if(['care.water','care.pet','care.play','care.soothe','care.accompany'].includes(intent.type)){
     const action=intent.type.slice(5);
     assert(e.played===true && e.itemId===action,'照料动画未完成');
@@ -126,7 +127,7 @@ export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, r
     assert(result.ok,result.message||'当前不能照料');
     draft.humanity=result.state;
     draft.life.events.push({eventId:'care-'+action+':'+intent.id,petId:draft.petId,type:'social.care',source:'executor',
-      ...(selfInitiated?{}:{actorId:'dad'}),occurredAt,receivedAt:occurredAt,causationId:sourceEventId,
+      ...(selfInitiated?{}:{actorId:'dad',...operator}),occurredAt,receivedAt:occurredAt,causationId:sourceEventId,
       evidenceLevel:'observed',payload:{action,selfInitiated}});
     rebuildRelationships(draft.life);return;
   }
@@ -140,7 +141,7 @@ export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, r
     const result = e.recovered===true?null:actHumanity(human, 'feed', at);
     const next = result?.ok ? result.state : human; next.serviceActions = {...human.serviceActions,[intent.id]:{ok:true,at,action:'feed'}};
     draft.humanity = next; item.status = 'eaten'; item.eatenAt = at; pet.lastInteraction = at;
-    draft.life.events.push({eventId:'meal:'+intent.id,petId:draft.petId,type:'body.meal',source:'executor',occurredAt,receivedAt:occurredAt,causationId:sourceEventId,evidenceLevel:'observed',payload:{action:'feed',...(e.recovered===true||!result?.ok?{bodyEffectSkipped:true}:{})}});
+    draft.life.events.push({eventId:'meal:'+intent.id,petId:draft.petId,type:'body.meal',source:'executor',occurredAt,receivedAt:occurredAt,causationId:sourceEventId,...operator,evidenceLevel:'observed',payload:{action:'feed',...(e.recovered===true||!result?.ok?{bodyEffectSkipped:true}:{})}});
     if (services?.eating?.itemId === itemId) services.eating = null;
     const cooked=cookerBowlStorage(draft), index=cooked.indexOf(item);
     if(index>=0)cooked.splice(index,1);

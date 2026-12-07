@@ -1,3 +1,4 @@
+import {operatorDescription,operatorFields,operatorMode} from '../kernel/operator-presence.js';
 import {farmVisit} from './farm.js';
 import {randomUUID} from 'node:crypto';
 import {advanceHumanity} from '../../vendor/dsh-pet/src/host/humanity.mjs';
@@ -102,7 +103,7 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
             job.workPermit=job===contract;job.batchRemaining=job.trips-job.done;
           }
           contract.lastWorkDecision=Date.now();contract.nextDecision=Date.now()+60000;
-          contract.behavior='爸爸强行让我继续搬砖';
+          contract.behavior=operatorDescription('爸爸强行让我继续搬砖',operatorFields(operatorMode(draft)));
           draft.humanity=advanceHumanity(draft.humanity,Date.now());
           const human=draft.humanity as Record<string,any>,clamp=(n:number)=>Math.max(0,Math.min(100,n));
           human.sleeping=false;human.restingUntil=0;human.awakeUntil=Date.now()+60000;setSpiritRest(draft.life,'awake');
@@ -115,7 +116,7 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
           delete site.speech;
           site.inside=true;site.forced=action==='enter-forced';site.requested=false;
           site.workState='running';site.sessionId=randomUUID();site.completedInSession=0;site.reviewedThrough=0;delete site.stopReason;
-          text=site.forced?'爸爸把我拖进搬砖网页，我需要爸爸把我拿出去。':'我自己决定进入搬砖网页工作。';
+          text=site.forced?'爸爸把我拖进搬砖网页，我需要有人把我接出去。':'我自己决定进入搬砖网页工作。';
         }else if(action==='release'||action==='leave-voluntary'){
           if(!site.inside)throw Error('她不在工地里');
           if(action==='leave-voluntary'&&site.forced)throw Error('被爸爸放进来后，要等爸爸亲手接我出去');
@@ -140,9 +141,12 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
         }
         if(action==='force-work'&&command?.source==='labor'&&['queued','running'].includes(command.status))command.forcedLabor=true;
         const at=new Date().toISOString();
+        const manual=origin!=='scheduler'&&!['enter-voluntary','leave-voluntary','request-entry','stop-work'].includes(action);
+        const operator=manual?operatorFields(operatorMode(draft)):{};
+        text=operatorDescription(text,operator);
         if(['enter-forced','force-work','touch','drag'].includes(action))site.speech={eventId,action,text:'【操作反馈】'+text,at:Date.parse(at)};
         (pet.events||=[]).push({id:eventId,kind:'interaction',text,ts:Date.parse(at)});
-        draft.life.events.push({eventId,petId:id,type:'interaction.worksite',source:origin==='scheduler'||['enter-voluntary','leave-voluntary','request-entry','stop-work'].includes(action)?'scheduler':'user',...(origin==='scheduler'||['enter-voluntary','leave-voluntary','request-entry','stop-work'].includes(action)?{}:{actorId:'dad'}),occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload:{action,description:text}});
+        draft.life.events.push({eventId,petId:id,type:'interaction.worksite',source:manual?'user':'scheduler',...(manual?{actorId:'dad',...operator}:{}),occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload:{action,description:text}});
         // A forced batch is a deliberate event she should remember; the memory
         // records the fact, while her distress is expressed by her own body and
         // reactions rather than a hard-coded feeling.

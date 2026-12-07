@@ -34,6 +34,15 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, hostReq
       void current.chain.then(()=>hostRequest('POST','/__silicon/interaction',JSON.stringify({epoch:current.windowEpoch,petId,eventId:require('node:crypto').randomUUID(),kind:'idle',detail:{seconds,observedAt}}))).catch(()=>{});
     }
   },10000);idleTimer.unref?.();
+  ipcMain.handle('pet:operator-presence',async(event,mode)=>{
+    const sender=BrowserWindow.fromWebContents(event.sender);
+    const petId=[...petWindows.state.windows].find(([,win])=>win===sender)?.[0];
+    if(!petId||!epoch)throw Error('桌宠身份通道不可用');
+    const response=await hostRequest('POST','/__silicon/presence',JSON.stringify({petId,mode}));
+    const body=JSON.parse(response.body||'{}');
+    if(response.status!==200||body.ok!==true)throw Error(body.message||'身份状态未保存');
+    return body.mode;
+  });
   ipcMain.handle('pet:interaction', async(event,input) => {
     const sender=BrowserWindow.fromWebContents(event.sender);
     const petId=[...petWindows.state.windows].find(([,win])=>win===sender)?.[0], current=restraint.get(petId);

@@ -7,7 +7,8 @@ export function isOwnerPrivateConversation(event:LifeEvent):boolean {
     ['desktop','legacy','qq-c2c'].includes(event.source);
 }
 
-export function groupSpeaker(actorId:string|undefined):string {
+export function groupSpeaker(actorId:string|undefined,roleplayActor?:'gpt'):string {
+  if(actorId==='dad'&&roleplayActor==='gpt')return 'GPT';
   if(actorId==='dad')return '爸爸';
   return actorId?.startsWith('qq-member:') ? '群友-'+actorId.slice(-12) : '身份未确认的群友';
 }

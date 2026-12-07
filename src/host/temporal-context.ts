@@ -1,3 +1,4 @@
+import {operatorName} from '../kernel/operator-presence.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {companionTime} from './companion-personality.js';
 
@@ -31,7 +32,7 @@ export function temporalContext(envelope:Readonly<CanonicalEnvelope>, now=Date.n
   const rest=beforeWake?.type==='body.sleep'?beforeWake:undefined;
   const recentEvents=events.filter(e=>['social.care','body.meal','interaction.worksite','interaction.operation','body.observed'].includes(e.type))
     .sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt)).slice(-8)
-    .map(e=>({type:e.type,...stamp(e.occurredAt),actor:e.actorId??null,detail:JSON.stringify(e.payload)?.slice(0,300)??''}));
+    .map(e=>({type:e.type,...stamp(e.occurredAt),actor:e.roleplayActor?operatorName(e):e.actorId??null,detail:JSON.stringify(e.payload)?.slice(0,300)??''}));
   return {clock:companionTime(envelope,now,excludeIds),
     lastConfirmedWake:wake??null,lastRestBeforeWake:rest??null,
     lastRestDurationSeconds:wake&&rest?Math.floor((Date.parse(wake.at)-Date.parse(rest.at))/1000):null,

@@ -45,6 +45,11 @@ replaceOnce('const httpRoute = createHttpRoute(deps);\n\tregisterHttpRoute(ctx, 
 replaceOnce('\tregisterLoops({\n\t\tctx,','\tif (!ctx.siliconRoute) registerLoops({\n\t\tctx,');
 replaceOnce('\tregisterTodoReminders({\n\t\tctx,','\tif (!ctx.siliconRoute) registerTodoReminders({\n\t\tctx,');
 replaceOnce('bridgeHandler: async (req) => {\n\t\t\t\tconst result = await getHandlePetRoute()',`bridgeHandler: async (req) => {
+        if(req.url === "/__silicon/presence" && req.method === "POST") {
+          try { const result=await ctx.siliconHelper.presence(siliconEpoch,JSON.parse(req.body||"null"));
+            return {id:req.id,status:200,contentType:"application/json",body:JSON.stringify(result)};
+          } catch(e) {return {id:req.id,status:409,contentType:"application/json",body:JSON.stringify({ok:false,message:String(e?.message||e)})};}
+        }
         if(req.url === "/__silicon/cooker" && req.method === "POST") {
           try { const result=await ctx.siliconHelper.cooker(siliconEpoch,JSON.parse(req.body||"null"));
             return {id:req.id,status:200,contentType:"application/json",body:JSON.stringify(result)};

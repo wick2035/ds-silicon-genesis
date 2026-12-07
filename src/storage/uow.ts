@@ -1,6 +1,7 @@
 import {writeChatEnvelope,type ChatArchiveReader} from './chat-write.js';
 import {observationPatch,writeObservation} from './impact-journal.js';
 import {advanceSpirit} from '../kernel/spirit.js';
+import {attributeOwnerInputs,operatorMode} from '../kernel/operator-presence.js';
 import type { CanonicalEnvelope, Queryable } from './postgres.js';
 import type { ActionReceipt } from '../kernel/types.js';
 
@@ -52,10 +53,10 @@ export class UnitOfWork {
           const current=this.archive?await this.archive.read(client,petId,true):undefined;
           const row=this.archive?(current&&{
             petId:current.petId,version:current.version,embedded_version:current.version,humanity:current.humanity,
-            legacy:{usage:current.legacy.usage??null,config:current.legacy.config??null},
+            legacy:{usage:current.legacy.usage??null,config:current.legacy.config??null,operatorMode:current.legacy.operatorMode},
             life:{spirit:current.life.spirit??null,constraints:current.life.constraints,events:[]}
           }):(await client.query(`SELECT s.version::text, p."petId", p.humanity,
-            jsonb_build_object('usage',p.legacy->'usage','config',p.legacy->'config') AS legacy,
+            jsonb_build_object('usage',p.legacy->'usage','config',p.legacy->'config','operatorMode',p.legacy->'operatorMode') AS legacy,
             jsonb_build_object('spirit',p.life->'spirit','constraints',p.life->'constraints','events','[]'::jsonb) AS life,
             p.version AS embedded_version
             FROM silicon_genesis.life_state s, LATERAL jsonb_to_record(s.payload)
@@ -124,6 +125,7 @@ export class UnitOfWork {
       if(draft.petId!==petId||!Number.isSafeInteger(expectedVersion))throw new Error('生命状态信封不一致');
       advanceSpirit(draft.life);
       const {intents = []} = change(draft);
+      attributeOwnerInputs(draft.life.events.slice(previous.life.events.length),operatorMode(previous));
       if (draft.petId !== petId || draft.version !== expectedVersion) throw new Error('领域操作不得修改身份或版本');
       if (Object.hasOwn(draft.life, 'body') || Object.hasOwn(draft.life, 'emotions')) throw new Error('身体状态只能由身体域保存');
       draft.version++;

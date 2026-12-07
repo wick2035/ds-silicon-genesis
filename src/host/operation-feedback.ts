@@ -1,3 +1,4 @@
+import {operatorDescription} from '../kernel/operator-presence.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {LifeAction,ActionReceipt} from '../kernel/types.js';
 import {interactionDescription} from './interaction-reactions.js';
@@ -27,16 +28,21 @@ export function actionFeedback(state:CanonicalEnvelope,action:LifeAction,status:
 
 /** The displayed text and the model's event context come from the same commit. */
 export function eventFeedback(event:Event,state:CanonicalEnvelope):string|undefined {
+  const text=describeFeedback(event,state);
+  return text===undefined?undefined:operatorDescription(text,event);
+}
+
+function describeFeedback(event:Event,state:CanonicalEnvelope):string|undefined {
   const p=event.payload as any;
-  if(['rice.cooking','rice.ready','rice.taken','rice.reminded'].includes(event.type))return typeof p?.description==='string'?p.description:undefined;
+  if(['rice.cooking','rice.ready','rice.taken','rice.reminded','interaction.farm'].includes(event.type))return typeof p?.description==='string'?p.description:undefined;
   if(['action.receipt','action.reconciled'].includes(event.type))return typeof p?.feedback==='string'?p.feedback:undefined;
-  if(event.type==='interaction.worksite')return typeof p?.description==='string'?p.description:undefined;
+  if((event.type==='interaction.worksite'||event.type==='farm.weather'&&event.roleplayActor==='gpt'))return typeof p?.description==='string'?p.description:undefined;
   if(event.type==='interaction'&&event.source==='canonical-legacy')return typeof p?.text==='string'?p.text:undefined;
   if(event.type==='social.care'||event.type==='body.meal'){
     // A receipt in this same transaction already provides the matching result.
     if(event.causationId?.startsWith('action-result:')||event.causationId?.startsWith('action-reconciled:'))return;
     const descriptions:Record<string,string>={feed:'喂饭已完成。',water:'喝水已完成。',pet:'摸摸已完成。',play:'玩耍已完成。',soothe:'安慰已完成。',accompany:'陪伴已完成。'};
-    return descriptions[p?.action];
+    return descriptions[p?.action]&&event.roleplayActor==='gpt'?'GPT 操作，'+descriptions[p.action]:descriptions[p?.action];
   }
   if(['interaction.operation','body.adjusted','body.observed','management.pause','management.group-chat','management.goal','management.revoke','management.memory','todo.created','todo.updated','todo.deleted','attachment.shared'].includes(event.type))return interactionDescription(event,state);
 }

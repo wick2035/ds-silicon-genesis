@@ -1,7 +1,7 @@
 import type {Spirit} from './spirit.js';
 export type EvidenceLevel = 'observed' | 'verified' | 'reported' | 'inferred' | 'fictional';
 export type ActionStatus = 'PROPOSED' | 'VALIDATED' | 'PENDING' | 'DISPATCHED' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'UNKNOWN';
-export interface LifeEvent { eventId: string; petId: string; type: string; source: string; actorId?: string; occurredAt: string; receivedAt: string; payload: unknown; causationId?: string; correlationId?: string; evidenceLevel: EvidenceLevel }
+export interface LifeEvent { eventId: string; petId: string; type: string; source: string; actorId?: string; roleplayActor?: 'gpt'; occurredAt: string; receivedAt: string; payload: unknown; causationId?: string; correlationId?: string; evidenceLevel: EvidenceLevel }
 export interface Body { energy: number; stamina: number; hunger: number; hydration: number; comfort: number; pain: number; sleeping: boolean; restrained: boolean; injured: boolean }
 export interface Emotions { joy: number; sadness: number; anger: number; fear: number; love: number; aversion: number; longing: number; curiosity: number; loneliness: number }
 export interface MomentFeeling { eventId: string; at: string; text: string; feeling: string; sourceId?: string }

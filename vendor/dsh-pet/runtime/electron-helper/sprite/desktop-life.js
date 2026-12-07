@@ -5,7 +5,8 @@
   proto.lifeEvent = function(action, detail = {}) {
     if (this.ac?.signal.aborted) return;
     // Keep semantic transitions in order even when the network is slower than input.
-    this.lifeDelivery = (this.lifeDelivery || Promise.resolve()).then(() => window.petBridge.reportInteraction('semantic',{action,...detail})).then(data=>{if(data?.reaction?.text)this.showInnerThought(data.reaction.text);}).catch(e=>{if(!this.ac?.signal.aborted)console.warn('[大肥鱼回应]',e.message);});
+    const observedAt=Date.now();
+    this.lifeDelivery = (this.lifeDelivery || Promise.resolve()).then(() => window.petBridge.reportInteraction('semantic',{action,...detail,observedAt})).then(data=>{if(data?.reaction?.text)this.showInnerThought(data.reaction.text);}).catch(e=>{if(!this.ac?.signal.aborted)console.warn('[大肥鱼回应]',e.message);});
     return this.lifeDelivery;
   };
   proto.startThrow = function(...args) {

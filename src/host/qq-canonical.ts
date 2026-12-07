@@ -1,3 +1,4 @@
+import {operatorFields,operatorMode} from '../kernel/operator-presence.js';
 import { createHash,randomUUID } from 'node:crypto';
 import {groupChatBlocked,groupMessageAllowed,assertGroupReplyAllowed} from './qq-group-access.js';
 import {groupSleeping,deferSleepingMessages,trustedGroupMessages,sleepReplyAnchor} from './qq-sleep.js';
@@ -143,7 +144,7 @@ export class CanonicalQQ {
         ...(referencedActors.length?{referencedActors}:{}),
         ...(key(message.replyToMessageId)&&message.replyToMessageId!==message.messageId?{replyToMessageId:message.replyToMessageId}:{})
       }:undefined;
-      draft.life.events.push({eventId,petId,type:'social.message',source:'qq',actorId:message.scene==='group'?groupActorId(identity,message.actorOpenid):'dad',occurredAt:message.occurredAt,receivedAt:now,evidenceLevel:'observed',payload:{scene:message.scene,...(message.scene==='group'?{groupId:hash(identity.appId+':'+message.groupOpenid)}:{}),messageId:message.messageId,text:redactDadNames(message.text),isOwner,...(addressing&&Object.keys(addressing).length?{addressing}:{}),...(message.scene==='group' && typeof message.nickname==='string' && message.nickname.trim() && message.nickname.trim().length<=40 && !/[\x00-\x1f<>]/u.test(message.nickname) ? {nickname:message.nickname.trim()} : {})}});
+      draft.life.events.push({eventId,petId,type:'social.message',source:'qq',actorId:message.scene==='group'?groupActorId(identity,message.actorOpenid):'dad',...(isOwner?operatorFields(operatorMode(draft)):{}),occurredAt:message.occurredAt,receivedAt:now,evidenceLevel:'observed',payload:{scene:message.scene,...(message.scene==='group'?{groupId:hash(identity.appId+':'+message.groupOpenid)}:{}),messageId:message.messageId,text:redactDadNames(message.text),isOwner,...(addressing&&Object.keys(addressing).length?{addressing}:{}),...(message.scene==='group' && typeof message.nickname==='string' && message.nickname.trim() && message.nickname.trim().length<=40 && !/[\x00-\x1f<>]/u.test(message.nickname) ? {nickname:message.nickname.trim()} : {})}});
       rebuildRelationships(draft.life);
       if(message.scene==='group')rememberGroupMember(draft,message.actorOpenid,eventId);
       if(message.scene==='group'&&!isOwner&&groupSleeping(draft)){
