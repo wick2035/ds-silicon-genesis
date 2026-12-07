@@ -4,9 +4,11 @@
   const old = Object.fromEntries(['onPointerMove','onPointerUp','startThrow','stopThrow','dragRiceProp','cancelRiceDrag','dispose','onMenuAction'].map(k => [k, proto[k]]));
   proto.lifeEvent = function(action, detail = {}) {
     if (this.ac?.signal.aborted) return;
-    // Keep semantic transitions in order even when the network is slower than input.
+    // Order the action acknowledgements. Speech arrives through desktop state.
     const observedAt=Date.now();
-    this.lifeDelivery = (this.lifeDelivery || Promise.resolve()).then(() => window.petBridge.reportInteraction('semantic',{action,...detail,observedAt})).then(data=>{if(data?.reaction?.text)this.showInnerThought(data.reaction.text);}).catch(e=>{if(!this.ac?.signal.aborted)console.warn('[大肥鱼回应]',e.message);});
+    this.lifeDelivery = (this.lifeDelivery || Promise.resolve())
+      .then(() => window.petBridge.reportInteraction('semantic',{action,...detail,observedAt}))
+      .catch(e=>{if(!this.ac?.signal.aborted)console.warn('[大肥鱼互动]',e.message);});
     return this.lifeDelivery;
   };
   proto.startThrow = function(...args) {

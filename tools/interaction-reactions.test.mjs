@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createInteractionReactions,interactionDescription} from '../dist/host/interaction-reactions.js';
+import {createInteractionReactions,INTERACTION_QUIET_MS,interactionDescription} from '../dist/host/interaction-reactions.js';
 import {createLegacyRequestAdapter} from '../dist/host/legacy-request-adapter.js';
 import {createImpactReplies} from '../dist/host/impact-reply.js';
 import {createImmediateFeedback} from '../dist/host/operation-feedback.js';
@@ -9,6 +9,10 @@ import vm from 'node:vm';
 const state=events=>({petId:'main',life:{events,invalidSources:{}}});
 const event=(id,type='management.pause',payload={paused:true})=>({eventId:id,type,source:'user',payload});
 const flush=()=>new Promise(setImmediate);
+const settle=async(t)=>{t.mock.timers.tick(INTERACTION_QUIET_MS);await flush();};
+const desktopEvent=(id,action,text,observedAt)=>({
+  ...event(id,'interaction',{semanticAction:action,text,observedAt}),source:'canonical-legacy',roleplayActor:'gpt'
+});
 
 test('碰撞首句来自本次模型流，流未结束也能显示，完整模型回复只记一次',async()=>{
   const controller=new AbortController(),shown=[],calls=[];
@@ -53,33 +57,96 @@ test('新敲打取代尚未开口的撞墙回复，即使旧模型忽略取消�
   assert.deepEqual(current.life.events.filter(e=>e.type==='conversation.assistant').map(e=>e.causationId),['knock']);
 });
 
-test('committed input is batched once, with every source, without replay or reply loops',async()=>{
+test('committed input is batched once, with every source, without replay or reply loops',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const controller=new AbortController(),calls=[],shown=[],old=event('old');
   const observe=createInteractionReactions(state([old]),async(_id,e)=>{calls.push(e);return '我知道啦。';},text=>shown.push(text),controller.signal);
   const current=state([old,event('a'),event('b','attachment.shared',{}),event('reply','conversation.assistant',{text:'reply'})]);
-  observe(current);observe(current);await flush();
+  observe(current);observe(current);await settle(t);
   assert.equal(calls.length,1);assert.deepEqual(calls[0].sourceIds,['a','b']);assert.match(calls[0].description,/暂停.*图片/);
   assert.deepEqual(shown,['我知道啦。']);
 });
-test('failed or empty generation has visible system feedback',async()=>{
+test('failed or empty generation has visible system feedback',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   for(const respond of [async()=>'',async()=>{throw Error('offline');}]){
     const shown=[],controller=new AbortController();
-    createInteractionReactions(state([]),respond,text=>shown.push(text),controller.signal)(state([event('a')]));await flush();
+    createInteractionReactions(state([]),respond,text=>shown.push(text),controller.signal)(state([event('a')]));await settle(t);
     assert.equal(shown.length,1);assert.match(shown[0],/^【系统反馈】.*操作已记录/);
   }
 });
-test('new input while a response runs is handled next; invalid and other pets are ignored',async()=>{
-  let finish;const calls=[],controller=new AbortController();
-  const observe=createInteractionReactions(state([]),async(_id,e)=>{calls.push(e);if(calls.length===1)await new Promise(r=>{finish=r;});return '收到';},()=>{},controller.signal);
-  observe(state([event('a')]));await flush();
-  const next=state([event('a'),event('b'),event('invalid')]);next.life.invalidSources.invalid='deleted';observe(next);
-  observe({...state([event('other')]),petId:'other'});finish();await flush();
-  assert.deepEqual(calls.map(c=>c.sourceIds),[['a'],['b']]);
+test('overlapping desktop and body input replaces stale speech and retains its valid sources once',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let finish;const calls=[],shown=[],controller=new AbortController();
+  const observe=createInteractionReactions(state([]),async(_id,input,signal,desktop)=>{
+    calls.push({input,signal,desktop});
+    if(calls.length===1)return new Promise(resolve=>{finish=resolve;});
+    return '这一串我都记得。';
+  },(text,desktop)=>shown.push({text,desktop}),controller.signal);
+  const drag=desktopEvent('drag','drag-start','GPT开始拖动我',100);
+  const release=desktopEvent('release','drag-end','GPT松开了我',300);
+  const bowl=at=>({...event('bowl'+at,'body.observed',{event:'utensil'}),occurredAt:new Date(at).toISOString()});
+  const dropped=event('invalid');
+  observe(state([drag,dropped]));await settle(t);
+  const next=state([drag,dropped,release,bowl(200)]);next.life.invalidSources.invalid='deleted';
+  observe(next);
+  assert.equal(calls[0].signal.aborted,true);
+  t.mock.timers.tick(INTERACTION_QUIET_MS-1);
+  next.life.events.push(bowl(210));observe(next);observe(next);
+  observe({...state([event('other')]),petId:'other'});
+  finish('过时的回复');await flush();
+  assert.deepEqual(shown,[]);
+  await settle(t);
+  assert.deepEqual(calls.map(({input})=>input.sourceIds),[['drag','invalid'],['drag','bowl200','bowl210','release']]);
+  assert.match(calls[1].input.description,/GPT开始拖动我；你刚刚被道具碰到了（连续 2 次）；GPT松开了我.*回应一句/);
+  assert.deepEqual(shown,[{text:'这一串我都记得。',desktop:false}]);
 });
-test('shutdown cancels a stalled generation without later publication',async()=>{
+test('desktop transitions in separate commits receive one desktop thought',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const calls=[],shown=[],controller=new AbortController();
+  const observe=createInteractionReactions(state([]),async(_id,input,_signal,desktop)=>{
+    calls.push({input,desktop});return '刚才好晕。';
+  },(text,desktop)=>shown.push({text,desktop}),controller.signal);
+  const drag=desktopEvent('drag','drag-start','GPT开始拖动我',100);
+  const release=desktopEvent('release','drag-end','GPT松开了我',200);
+  observe(state([drag]));
+  t.mock.timers.tick(INTERACTION_QUIET_MS-1);
+  observe(state([drag,release]));
+  await settle(t);
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].input.sourceIds,['drag','release']);
+  assert.equal(calls[0].desktop,true);
+  assert.deepEqual(shown,[{text:'刚才好晕。',desktop:true}]);
+});
+test('desktop gestures wait only for acknowledgement and show speech through the state feed',async()=>{
+  const [desktopLife,desktopEvents]=await Promise.all([
+    readFile(new URL('../vendor/dsh-pet/runtime/electron-helper/sprite/desktop-life.js',import.meta.url),'utf8'),
+    readFile(new URL('../vendor/dsh-pet/runtime/electron-helper/events.js',import.meta.url),'utf8')
+  ]);
+  const reported=[],shown=[];
+  class PetSprite {
+    pet={id:'main'};
+    showInnerThought(text){shown.push(text);}
+  }
+  const sprite=new PetSprite();
+  const context=vm.createContext({PetSprite,sprites:[sprite],S:{readSay:leaf=>leaf.data},window:{petBridge:{
+    async reportInteraction(kind,detail){reported.push([kind,detail.action]);return {ok:true};}
+  }}});
+  vm.runInContext(desktopLife,context);
+  await Promise.all([sprite.lifeEvent('drag-start'),sprite.lifeEvent('drag-end')]);
+  assert.deepEqual(reported,[['semantic','drag-start'],['semantic','drag-end']]);
+  assert.deepEqual(shown,[]);
+  const say=desktopEvents.slice(desktopEvents.indexOf('function applySayLeaf('),desktopEvents.indexOf('function applyWorkStatusLeaf('));
+  vm.runInContext(say+"\napplySayLeaf('main',{data:{text:'刚才好晕。',physicalReaction:true}});",context);
+  assert.deepEqual(shown,['刚才好晕。']);
+});
+test('shutdown cancels a stalled generation or a queued burst without publication',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const controller=new AbortController(),shown=[];
   const observe=createInteractionReactions(state([]),async()=>new Promise(()=>{}),text=>shown.push(text),controller.signal);
-  observe(state([event('a')]));await flush();controller.abort();await flush();
+  observe(state([event('a')]));await settle(t);controller.abort();await flush();
+  const queued=new AbortController();
+  createInteractionReactions(state([]),async()=>assert.fail('shutdown started a queued batch'),text=>shown.push(text),queued.signal)(state([event('b')]));
+  queued.abort();await settle(t);
   assert.deepEqual(shown,[]);
 });
 test('machine ticks and automatic worksite transfers do not trigger manual reactions',()=>{

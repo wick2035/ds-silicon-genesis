@@ -331,6 +331,10 @@ function applySayLeaf(petId, leaf) {
       continue;
     }
     if (leaf.data?.humanity) { s.humanity = leaf.data.humanity; s.syncPainState(leaf.data.humanity); }
+    if (leaf.data?.physicalReaction === true) {
+      s.showInnerThought?.(said.text);
+      continue;
+    }
     if (leaf.data?.careReaction === true && s.showCareReaction) s.showCareReaction(said.text,said.duration,said.anim);
     else s.showWhisper(said.text, said.image, said.url, said.duration, said.anim);
     // 两端各判各的：叶子点名 desktop 才念，没点名或点了网页端就只弹气泡。
