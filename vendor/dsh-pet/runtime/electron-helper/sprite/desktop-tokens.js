@@ -1,6 +1,7 @@
 'use strict';
 (() => {
   const proto=PetSprite.prototype;
+  const crawlStrideMs=700,pickupReachMs=550;
   let nextSpaceWatch=0;
   const old=Object.fromEntries(['bindEvents','onPointerDown','onPointerMove','onPointerUp','onClick','fitWindow','reportWindow','dispose','executeBody','playIdle'].map(k=>[k,proto[k]]));
   const style=document.createElement('style');style.textContent=PET_TOKEN_CSS+`
@@ -9,8 +10,8 @@
     .pet-token-crawl img{position:absolute;left:6%;bottom:0;width:55%;height:100%;object-fit:contain;object-position:center bottom;transform-origin:55% 88%}
     .pet-stage.is-token-crawling .pet-token-crawl{display:block}
     .pet-stage.is-token-crawling .pet-video,.pet-stage.is-token-crawling .pet-pain,.pet-stage.is-token-crawling .pet-phone-art{visibility:hidden}
-    .pet-stage.is-token-crawling .pet-token-crawl img{animation:token-crawl-reach 1100ms ease-in-out infinite}
-    .pet-stage.is-token-picking .pet-token-crawl img{animation:token-pick-reach 900ms ease-in-out both}
+    .pet-stage.is-token-crawling .pet-token-crawl img{animation:token-crawl-reach ${crawlStrideMs}ms ease-in-out infinite}
+    .pet-stage.is-token-picking .pet-token-crawl img{animation:token-pick-reach ${pickupReachMs}ms ease-in-out both}
     @keyframes token-crawl-reach{0%,100%{transform:translateY(0) rotate(-1deg)}45%{transform:translate(3px,-2px) rotate(1deg)}70%{transform:translateY(1px) rotate(0)}}
     @keyframes token-pick-reach{0%,100%{transform:rotate(0)}50%{transform:translate(7px,3px) rotate(3deg) scaleX(1.03)}}
     @media(prefers-reduced-motion:reduce){.pet-stage.is-token-crawling .pet-token-crawl img{animation:none}}
@@ -67,7 +68,10 @@
       this.tokenScene.sample(...this.tokenPointer);
     }
   };
-  proto.pollTokenSoon=function(){for(const delay of [200,600,1200])setTimeout(()=>{if(!this.ac.signal.aborted)void this.pollBody();},delay);};
+  proto.pollTokenSoon=function(){
+    this.tokenPollTimers?.forEach(clearTimeout);
+    this.tokenPollTimers=[0,200,600,1200].map(delay=>setTimeout(()=>{if(!this.ac.signal.aborted)void this.pollBody();},delay));
+  };
   proto.onPointerUp=function(e){
     this.stopTokenSpaceWatch();
     if(!this.tokenGrab)return old.onPointerUp.call(this,e);
@@ -92,7 +96,8 @@
       this.painStage.classList.add('is-token-crawling');this.painStage.classList.toggle('is-token-picking',c.index===1);
       await post('playing');
       const from={...this.pos},target={x:c.coin.x*VIEW.w-this.halfW,y:c.coin.y*VIEW.h-this.height};
-      const distance=Math.abs(target.x-from.x),settle=Math.abs(target.y-from.y)>4?600:0,duration=c.index===0?settle+Math.max(1800,Math.min(13400,distance/55*1000)):1000;
+      const distance=Math.abs(target.x-from.x),settle=Math.abs(target.y-from.y)>4?280:0;
+      const duration=c.index===0?settle+Math.max(280,Math.min(8000,distance/100*1000)):pickupReachMs;
       await new Promise((resolve,reject)=>{
         this.cancelBody=()=>reject(Error('爸爸抓住了身体或改变了动作'));
         timer=setTimeout(()=>reject(Error('爬行被打断，松手后继续捡')),duration+3000);let start;
@@ -101,7 +106,7 @@
           start??=now;const progress=Math.min(1,(now-start)/duration);
           if(c.index===0){const elapsed=now-start;
             if(elapsed<settle){const p=1-Math.pow(1-elapsed/settle,3);this.sendBounds(from.x,from.y+(target.y-from.y)*p);}
-            else{const travel=(elapsed-settle)/(duration-settle),strides=(duration-settle)/1100,step=travel*strides,part=step%1,eased=(Math.floor(step)+(part<.72?(1-Math.cos(part/.72*Math.PI))/2:1))/strides,p=Math.min(1,eased);this.sendBounds(from.x+(target.x-from.x)*p,target.y);}
+            else{const travel=(elapsed-settle)/(duration-settle),strides=Math.ceil((duration-settle)/crawlStrideMs),step=travel*strides,part=step%1,eased=(Math.floor(step)+(part<.72?(1-Math.cos(part/.72*Math.PI))/2:1))/strides,p=Math.min(1,eased);this.sendBounds(from.x+(target.x-from.x)*p,target.y);}
           }
           if(progress>=1){if(c.index===0)this.sendBounds(target.x,target.y);resolve();return;}
           frame=requestAnimationFrame(move);
@@ -126,16 +131,24 @@
       await new Promise((resolve,reject)=>{
         this.cancelBody=()=>{this.stopMove();reject(Error('爸爸抓住了身体或改变了动作'));};
         timer=setTimeout(()=>reject(Error('拾取动作播放超时，可重试')),22000);
-        this.switchTo(asset,true);
+        this.switchTo(asset,c.index===1);
         const watch=()=>{
-          if(this.ac.signal.aborted||this.sleeping||this.bodyProtected||this.dragState.active||this.tokenScene?.dragging){this.cancelBody();return;}
+          if(this.ac.signal.aborted||this.sleeping||this.frozen||this.bodyProtected||this.dragState.active||this.tokenScene?.dragging){this.cancelBody();return;}
           const video=this.front===0?this.videoA:this.videoB;
           if(!played&&this.anim===asset&&!this.pending&&video.readyState>=2&&!video.paused){
             played=true;front=video;void post('playing').catch(()=>{});
-            if(c.index===0){this.facing=c.coin.x*VIEW.w<this.pos.x+this.halfW?'left':'right';this.moveToCenter(c.coin.x,(c.coin.y*VIEW.h-this.height+this.halfH)/VIEW.h,'line',Math.min(6000,Math.max(300,video.duration*600)));}
-            ended=()=>resolve();video.addEventListener('ended',ended,{once:true});
+            if(c.index===0){
+              const x=c.coin.x*VIEW.w,y=c.coin.y*VIEW.h-this.height+this.halfH;
+              const distance=Math.hypot(x-this.pos.x-this.halfW,y-this.pos.y-this.halfH);
+              this.facing=x<this.pos.x+this.halfW?'left':'right';
+              this.moveToCenter(c.coin.x,y/VIEW.h,'line',Math.max(120,distance/620*1000));
+            }else{
+              video.playbackRate=1.5;
+              ended=()=>resolve();video.addEventListener('ended',ended,{once:true});
+            }
           }
           if(played&&(video!==front||this.anim!==asset)){reject(Error('拾取动作被打断'));return;}
+          if(played&&c.index===0&&this.posFollow==null){resolve();return;}
           frame=requestAnimationFrame(watch);
         };frame=requestAnimationFrame(watch);
       });
@@ -156,5 +169,5 @@
     const next={x:0,y:0,width:VIEW.w,height:VIEW.h,offsetX:fit.x+fit.offsetX,offsetY:fit.y+fit.offsetY};this.tokenOrigin={x:0,y:0};this.applyWinOffset(next.offsetX,next.offsetY);return next;
   };
   proto.reportWindow=function(fit){old.reportWindow.call(this,fit);this.tokenScene?.paint();if(this.inputRegionElements)this.syncInputRegions();};
-  proto.dispose=function(...args){clearTimeout(this.tokenClickTimer);this.stopTokenSpaceWatch();this.unsubscribeTokenSpace?.();this.tokenScene?.dispose();return old.dispose.apply(this,args);};
+  proto.dispose=function(...args){clearTimeout(this.tokenClickTimer);this.tokenPollTimers?.forEach(clearTimeout);this.stopTokenSpaceWatch();this.unsubscribeTokenSpace?.();this.tokenScene?.dispose();return old.dispose.apply(this,args);};
 })();

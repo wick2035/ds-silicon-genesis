@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {writeChatEnvelope,ChatArchiveReader} from '../dist/storage/chat-write.js';
+import {PostgresKernelStore} from '../dist/storage/postgres.js';
 import {recoverBodyObservations} from '../dist/storage/impact-journal.js';
 
 import {OutboxDispatcher,UnitOfWork} from '../dist/storage/uow.js';
 import {CanonicalQQ} from '../dist/host/qq-canonical.js';
 import {CanonicalQQGateway} from '../dist/host/qq-gateway.js';
 import {CanonicalActionLifecycle} from '../dist/host/action-lifecycle.js';
+import {createHelperTokens} from '../dist/host/helper-tokens.js';
+import {projectOutcome} from '../dist/host/outcome-projector.js';
 import {createLifeApi} from '../dist/host/life-api.js';
 import {createInitialState} from '../dist/kernel/index.js';
 
@@ -28,6 +31,35 @@ async function withTempArchive(check){
     await check(db);
   }finally{await client.end();}
 }
+
+test('the desktop sees a pickup refund and removes the coin in the same committed revision',{skip:!config},()=>withTempArchive(async db=>{
+  const coin={id:'coin-1',status:'floor',surface:'desktop',value:100,x:.4,y:.8};
+  const initial={petId:'main',version:0,legacy:{tokens:{coins:[coin],dropped:100,recovered:0},wallet:{balance:900}},humanity:{},life:{events:[]}};
+  await db.query('INSERT INTO silicon_genesis.life_state(pet_id,version,payload) VALUES ($1,0,$2)',['main',initial]);
+  const archive=new ChatArchiveReader();
+  const store=new PostgresKernelStore(db,undefined,undefined,undefined,db,archive);
+  const {snapshot}=createHelperTokens(store);
+  assert.equal((await snapshot('main')).balance,900);
+
+  // Old chat overlays replaced whole legacy fields.
+  await db.query('UPDATE silicon_genesis.life_state_base SET chat_patch=$1 WHERE pet_id=$2',[
+    {version:1,legacy:{wallet:{balance:950}},life:{},events:[],turns:{}},'main']);
+  assert.equal((await snapshot('main')).balance,950);
+
+  const before=await archive.read(db,'main'),after=structuredClone(before);
+  const intent={id:'pickup-1',type:'token.pickup',payload:{parameters:{coinId:coin.id}}};
+  projectOutcome(after,intent,{status:'completed',evidence:{kind:intent.type,actionId:intent.id,coinId:coin.id,confirmed:true,played:true,surface:'desktop',x:coin.x,y:coin.y}},new Date().toISOString(),'receipt');
+  after.version++;
+  await writeChatEnvelope(db,before,after,archive);
+  // The renderer can read the new revision without expanding the full archive view.
+  await db.query('DROP VIEW silicon_genesis.life_state');
+  const scene=await snapshot('main');
+  assert.equal(scene.version,2);
+  assert.equal(scene.balance,1050);
+  assert.equal(scene.recovered,100);
+  assert.deepEqual(scene.coins,[]);
+  assert.deepEqual(scene.settledIds,[coin.id]);
+}));
 
 test('chat deltas survive rereads, roll back atomically and fold into a normal write',{skip:!config},()=>withTempArchive(async db=>{
     let expected={version:0,petId:'main',legacy:{usage:{count:0},other:42,chatTurns:{old:{status:'completed'}}},humanity:{},life:{events:[],memories:[],invalidSources:{}}};

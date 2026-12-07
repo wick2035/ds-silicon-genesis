@@ -34,8 +34,8 @@ test('immediate pickup respects hold, restraint, pause and real receipt',async()
   let state={petId:'main',version:0,legacy:{tokens:{coins:[{...coin}]}},life:{actions:[],constraints:{paused:false,capabilities:[{name:'token.pickup',enabled:true}]}}};
   let human={restrained:false,helperReady:true,sleeping:false},held=true,dispatches=0;
   const reader={loadEnvelope:async()=>structuredClone({...state,humanity:human})},gate={run:async(_id,fn)=>fn()};
-  const uow={apply:async(_id,version,fn)=>{assert.equal(version,state.version);const draft=structuredClone(state);fn(draft);draft.version++;state=draft;}};
-  const actions={queue:async(_id,id)=>{state.life.actions.find(a=>a.id===id).status='PENDING';}};
+  const uow={apply:async(_id,version,fn)=>{assert.equal(version,state.version);const draft=structuredClone(state);const queued=fn(draft);assert.equal(queued.intents[0].id,draft.life.actions.at(-1).id);draft.version++;state=draft;}};
+  const actions={queueDraft:(draft,id)=>{draft.life.actions.find(a=>a.id===id).status='PENDING';return {intents:[{id}]};}};
   const dispatcher={dispatch:async id=>{dispatches++;state.life.actions.find(a=>a.id===id).status='COMPLETED';return {status:'completed'};}};
   const activity=createDeterministicLife({get:async()=>human},reader,async()=>{},gate,uow,actions,dispatcher,async()=>{},()=>held),signal=new AbortController().signal;
   assert.equal(await activity.pickup('main',signal),false);assert.equal(dispatches,0);
@@ -43,4 +43,16 @@ test('immediate pickup respects hold, restraint, pause and real receipt',async()
   human.restrained=false;state.life.constraints.paused=true;assert.equal(await activity.pickup('main',signal),false);
   state.life.constraints.paused=false;assert.equal(await activity.pickup('main',signal),true);assert.equal(dispatches,1);
   assert.equal(state.life.actions[0].parameters.coinId,coin.id);
+  state.life.actions[0].status='PENDING';
+  assert.equal(await activity.pickup('main',signal),true);assert.equal(dispatches,2);
+  assert.equal(state.life.actions.length,1);
+});
+
+test('a coin moved between the animation and settlement can be retried immediately',()=>{
+  const state={legacy:{tokens:{coins:[{...coin,x:.7}]}}};
+  const intent={id:'pickup-1',type:'token.pickup',payload:{parameters:{coinId:coin.id}}};
+  const receipt={status:'completed',evidence:{coinId:coin.id,x:coin.x,y:coin.y}};
+  const result=new CanonicalActionLifecycle().validateReceipt(state,intent,receipt);
+  assert.equal(result.status,'cancelled');
+  assert.equal(state.legacy.tokens.coins[0].status,'floor');
 });

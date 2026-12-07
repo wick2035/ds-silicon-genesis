@@ -5,6 +5,7 @@ import {TrustedDesktopBridge} from './domain-executors.js';
 import type {DesktopActionKind} from './domain-executors.js';
 
 type Reader={loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>;
+  loadTokenScene?(petId:string):Promise<Pick<CanonicalEnvelope,'version'|'legacy'>|null>;
   loadWorksiteCommand?(petId:string):Promise<Record<string,any>|null>};
 type Command={actionId:string;petId:string;kind:DesktopActionKind;parameters:Record<string,unknown>};
 type Pending={command:Command;timer:ReturnType<typeof setTimeout>;startedAt?:number;intensity?:number;stage?:number;coin?:{id:string;x:number;y:number};world?:Record<string,any>;startX?:number;cancelling?:boolean};
@@ -30,23 +31,24 @@ export function createDesktopCommandChannel(store:Reader,sourceCapability:object
   const bridge=new TrustedDesktopBridge(async(command,signal)=>{
     if(signal.aborted || pending.has(command.petId))throw Error('桌宠正在执行其他行动');
     const labor=command.kind==='labor.step';
+    const pickup=command.kind==='token.pickup';
     const world=labor?await loadWorksiteCommand(command.petId):undefined;
-    const envelope=labor?undefined:await store.loadEnvelope(command.petId);
-    const legacy=envelope?.legacy as Record<string,any>|undefined;
+    const envelope=labor||pickup?undefined:await store.loadEnvelope(command.petId);
+    const tokenScene=pickup?await (store.loadTokenScene?store.loadTokenScene(command.petId):store.loadEnvelope(command.petId)):undefined;
     if(signal.aborted || pending.has(command.petId))throw Error('桌宠正在执行其他行动');
-    if(!labor&&!legacy)throw Error('桌宠状态不可用');
+    if(!labor&&!pickup&&!envelope)throw Error('桌宠状态不可用');
+    let coin:Pending['coin'];
     if(labor) {
       const p=command.parameters;
       if(!world || world.id!==p.commandId || world.labor?.id!==p.contractId || !Number.isSafeInteger(world.index) || !['desktop','web'].includes(world.surface))throw Error('桌宠工作命令已变化');
-    } else if(command.kind==='token.pickup') {
-      const coin=legacy?.tokens?.coins?.find((c:any)=>c.id===command.parameters.coinId && c.status==='floor' && c.surface==='desktop');
+    } else if(pickup) {
+      coin=(tokenScene?.legacy as Record<string,any>)?.tokens?.coins?.find((c:any)=>c.id===command.parameters.coinId && c.status==='floor' && c.surface==='desktop');
       if(!coin || !Number.isFinite(coin.x) || !Number.isFinite(coin.y))throw Error('桌面碎片不可用');
     } else if(command.kind==='service.eat-rice') {
       const id=command.parameters.itemId,bowl=envelope&&findRiceBowl(envelope,id);
       if(typeof id!=='string' || !bowl || !['available','reserved'].includes(bowl.status))throw Error('食物不在可食用库存中');
     }
     const timer=setTimeout(()=>pending.delete(command.petId),70000);
-    const coin=command.kind==='token.pickup'?legacy?.tokens.coins.find((c:any)=>c.id===command.parameters.coinId):undefined;
     pending.set(command.petId,{command,timer,...(world?{world:structuredClone(world),intensity:world.labor?.leg==='deliver'?1.5:1}:{}),...(coin?{stage:0,coin:{id:coin.id,x:coin.x,y:coin.y}}:{})});
     signal.addEventListener('abort',()=>{const item=pending.get(command.petId);if(item?.command.actionId===command.actionId){clearTimeout(item.timer);pending.delete(command.petId);}},{once:true});
     if(world?.surface==='web')notifyWorksite(command.petId);

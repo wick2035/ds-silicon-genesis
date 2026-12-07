@@ -139,6 +139,25 @@ app.whenReady().then(async () => {
   assert.equal(state.legacy.tokens.recovered,0);
   assert.equal(state.life.memories.filter(m=>m.content.includes('爸爸抢走了')).length,1);
 
+  // Walking reports arrival without waiting for a full loop of the walk clip.
+  await render(`(async () => {
+    sprite.ac = new AbortController();
+    sprite.tokenScene.canPickUp = () => true;
+    sprite.stopMove = sprite.playIdle = () => {};
+    sprite.front = 0;
+    sprite.videoA = Object.assign(new EventTarget(), {readyState: 4, paused: false, duration: 20});
+    sprite.switchTo = name => { sprite.anim = name; };
+    sprite.moveToCenter = (x,y) => {
+      sprite.posFollow = requestAnimationFrame(() => {
+        sprite.pos = {x:x*VIEW.w-sprite.halfW,y:y*VIEW.h-sprite.halfH};
+        sprite.posFollow = null;
+      });
+    };
+    await sprite.executeBody({source:'tokens',id:'approach',actionId:'approach',coinId:'remaining',index:0,
+      steps:[{action:'walk'}],coin:{x:.55,y:.85}},{walk:['walking']});
+  })()`);
+  assert.deepEqual(receipts.slice(-2).map(r=>[r.status,r.x,r.y]),[['playing',undefined,undefined],['completed',.55,.85]]);
+
   await render('sprite.onPointerDown({ button: 0, screenX: 400, screenY: 300 })');
   await until(() => watch);
   watch.sender.send('pet:token-space', watch.id, false);

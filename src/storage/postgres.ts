@@ -29,7 +29,23 @@ export class PostgresKernelStore implements KernelStore {
   // These read-only projections are safe on a separate connection and avoid
   // transferring the archive on every scene refresh and animation receipt.
   async loadTokenScene(petId:string):Promise<Pick<CanonicalEnvelope,'version'|'legacy'>|null> {
-    const {rows}=await this.reads.query(`
+    // Rebuild only the two wallet subtrees. Expanding the life_state view here
+    // replays the entire archive, including conversation and memory arrays.
+    const {rows}=await this.reads.query(this.archive?`
+        SELECT COALESCE(chat_patch->>'version',version::text) AS version,
+          CASE
+            WHEN chat_patch#>'{delta,fields,legacy,fields,tokens}' IS NOT NULL THEN
+              silicon_genesis.apply_archive_delta(payload#>'{legacy,tokens}',chat_patch#>'{delta,fields,legacy,fields,tokens}')
+            WHEN (chat_patch->'legacy') ? 'tokens' THEN chat_patch#>'{legacy,tokens}'
+            ELSE payload#>'{legacy,tokens}'
+          END AS tokens,
+          CASE
+            WHEN chat_patch#>'{delta,fields,legacy,fields,wallet}' IS NOT NULL THEN
+              silicon_genesis.apply_archive_delta(payload#>'{legacy,wallet}',chat_patch#>'{delta,fields,legacy,fields,wallet}')->'balance'
+            WHEN (chat_patch->'legacy') ? 'wallet' THEN chat_patch#>'{legacy,wallet,balance}'
+            ELSE payload#>'{legacy,wallet,balance}'
+          END AS balance
+        FROM silicon_genesis.life_state_base WHERE pet_id=$1`:`
       SELECT version::text, payload#>'{legacy,tokens}' AS tokens, payload#>'{legacy,wallet,balance}' AS balance
       FROM silicon_genesis.life_state WHERE pet_id=$1`,[petId]);
     const row=rows[0];

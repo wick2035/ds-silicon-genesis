@@ -178,8 +178,10 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
     if(intent.type==='token.pickup'&&receipt.status==='completed'){
       const {coinId}=intent.payload.parameters as {coinId:string};
       const coin=(draft.legacy as Record<string,any>).tokens?.coins?.find((c:any)=>c.id===coinId);
-      if(coin?.status==='collected'||coin?.status==='recovered')
-        return {status:'cancelled',evidence:{...receipt.evidence,reason:'这片饭钱已被收走'}};
+      if(!coin||coin.status!=='floor')return {status:'cancelled',evidence:{...receipt.evidence,reason:'这片饭钱已被收走'}};
+      const {x,y}=receipt.evidence;
+      if(typeof x==='number'&&typeof y==='number'&&Math.hypot(x-coin.x,y-coin.y)>.045)
+        return {status:'cancelled',evidence:{...receipt.evidence,reason:'碎片位置已变化，可以重新拾取'}};
     }
     if(intent.type==='farm.buy-seeds'&&receipt.status==='completed'){
       try{validateSeedOrder(draft,intent.payload.parameters as Record<string,unknown>,intent.id);}

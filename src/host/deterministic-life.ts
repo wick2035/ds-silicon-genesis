@@ -19,27 +19,32 @@ import {randomUUID} from 'node:crypto';
  * New purchases, meals and cooking belong to comprehensive cognition. */
 export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader:{loadEnvelope(id:string):Promise<CanonicalEnvelope|null>},service:(id:string,input:Record<string,unknown>,origin?:'user'|'autonomous')=>Promise<unknown>,
   gate:PetGate,uow:UnitOfWork,actions:ActionCoordinator,dispatcher:OutboxDispatcher,refreshBudget:(petId:string)=>Promise<void>,tokenHeld:(petId:string)=>boolean=()=>false, reviewingWork:(state:CanonicalEnvelope)=>boolean=()=>false) {
+  const pickingUp=new Set<string>();
   // A release can start pickup immediately, independently of the minute wakeup.
   async function pickup(petId:string,signal:AbortSignal):Promise<boolean> {
-    if(signal.aborted)return false;
-    const human=await humanity.get(petId);
-    if(signal.aborted || human.restrained || human.helperReady!==true || human.sleeping)return false;
-    return gate.run(petId,async()=>{
-      let current=await reader.loadEnvelope(petId);
+    if(signal.aborted||pickingUp.has(petId))return false;
+    pickingUp.add(petId);
+    try{return await gate.run(petId,async()=>{
+      const current=await reader.loadEnvelope(petId);
       if(!current || signal.aborted || current.life.constraints.paused || tokenHeld(petId))return false;
       const freshHuman=current.humanity as Record<string,any>;
-      if(signal.aborted || freshHuman.restrained || freshHuman.helperReady!==true || freshHuman.sleeping || tokenHeld(petId))return false;
+      if(freshHuman.restrained || freshHuman.helperReady!==true || freshHuman.sleeping)return false;
       const legacy=current.legacy as Record<string,any>;
+      if(farmVisit(current) || legacy.worksite?.inside || !current.life.constraints.capabilities.some(c=>c.name==='token.pickup' && c.enabled))return false;
+      const existing=current.life.actions.find(a=>a.actionType==='token.pickup' && ['PENDING','DISPATCHED'].includes(a.status));
+      if(existing)return existing.status==='PENDING' && (await dispatcher.dispatch(existing.id)).status==='completed';
       const coin=legacy.tokens?.coins?.find((c:any)=>c.status==='floor' && c.surface==='desktop');
       // A lost animation receipt never credits the wallet. A coin still marked
       // floor can receive a new pickup, settled once by its ID in the ledger.
-      if(farmVisit(current) || legacy.worksite?.inside || !coin || !current.life.constraints.capabilities.some(c=>c.name==='token.pickup' && c.enabled) || current.life.actions.some(a=>a.actionType==='token.pickup' && ['PENDING','DISPATCHED'].includes(a.status)))return false;
+      if(!coin)return false;
       const id='token-pickup:'+randomUUID(),at=new Date().toISOString();
-      await uow.apply(petId,current.version,draft=>{draft.life.actions.push({id,petId,actionType:'token.pickup',parameters:{coinId:coin.id},priority:40,interruptPolicy:'safe-point',requiredCapabilities:['token.pickup'],expectedStateVersion:draft.version,sourceIds:[],status:'PROPOSED',createdAt:at,updatedAt:at});return {};});
-      current=await reader.loadEnvelope(petId);if(!current || signal.aborted)return false;
-      await actions.queue(petId,id,current.version);if(signal.aborted)return false;
+      await uow.apply(petId,current.version,draft=>{
+        draft.life.actions.push({id,petId,actionType:'token.pickup',parameters:{coinId:coin.id},priority:40,interruptPolicy:'safe-point',requiredCapabilities:['token.pickup'],expectedStateVersion:draft.version,sourceIds:[],status:'PROPOSED',createdAt:at,updatedAt:at});
+        return actions.queueDraft(draft,id);
+      });
+      if(signal.aborted)return false;
       return (await dispatcher.dispatch(id)).status==='completed';
-    });
+    });}finally{pickingUp.delete(petId);}
   }
   async function run(petId:string,signal:AbortSignal,{allowAutonomous}:{allowAutonomous:boolean}) {
     if(signal.aborted)return;
