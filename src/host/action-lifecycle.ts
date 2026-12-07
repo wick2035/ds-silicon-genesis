@@ -145,7 +145,7 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
         if(command.id!==action.parameters.commandId || command.labor?.id!==contract?.id || command.status!=='queued' || !Number.isFinite(command.expires) || command.expires<=this.clock().valueOf() || contract?.status!=='working' || !contract.workPermit || contract.done>=contract.trips)throw Error('搬砖任务或步骤已变化');
       }
       if(action.actionType.startsWith('care.') && action.actionType!=='care.water' && !(draft.legacy as Record<string,any>).manualServiceRequests?.[action.id])throw Error('照料须由用户手动发起');
-      if(action.actionType==='care.water'){
+      if(action.actionType==='care.water' && !(draft.legacy as Record<string,any>).manualServiceRequests?.[action.id]){
         const now=this.clock().valueOf();
         const cooldown=draft.humanity.cooldowns as {water?:number}|undefined;
         if((cooldown?.water??0)>now)throw Error('刚喝过水，请稍等一会儿');

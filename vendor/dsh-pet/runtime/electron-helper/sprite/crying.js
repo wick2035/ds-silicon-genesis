@@ -46,7 +46,7 @@ Object.assign(PetSprite.prototype, {
   },
 
   showPainReaction(speed, duration) {
-    if (!this.painStage || this.sleeping || document.hidden) return;
+    if (!this.painStage || this.priorityCare || this.sleeping || document.hidden) return;
     this.painStage.classList.add('is-crying');
     this.painStage.dataset.bodyPhase = 'startled';
     this.bodyProtected = true;
@@ -65,8 +65,7 @@ Object.assign(PetSprite.prototype, {
   },
 
   syncPainState(state) {
-    // A care animation can proceed while an existing injury remains recorded.
-    // A new impact still interrupts it through showPainReaction.
+    // Keep the recorded injury while the care animation owns the visible body.
     if (this.careVisual) return;
     if (this.sleeping) { this.stopPainReaction(); return; }
     if (!state.body) {

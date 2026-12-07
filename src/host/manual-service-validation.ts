@@ -13,8 +13,10 @@ export function validateManualService(draft:CanonicalEnvelope,state:LifeState,pr
   }
   if(!['service.sweet','service.buy-rice','care.feed','care.water','care.pet','care.play','care.soothe','care.accompany','service.eat-rice','body.sleep','body.wake','learning.observe','image.observe'].includes(proposal.actionType) || marker?.kind!==proposal.actionType || proposal.sourceIds.length!==expected.length || !expected.every((id,i)=>proposal.sourceIds[i]===id) || !event || event.source!=='user' || event.actorId!=='dad' || (event.payload as any)?.kind!==proposal.actionType || event.type!=='service.requested' || (event.payload as any)?.actionId!==proposal.id) throw Error('手动服务来源无效');
   // Existing installations already grant physical parent care via care.feed.
-  // Derive the new water action's capability for this validated request only.
+  // Derive older installations' care capabilities for this validated request only.
   const parentCare=state.constraints.capabilities.find(c=>c.name==='care.feed'&&c.enabled);
   const capabilities=['care.water','care.pet','care.play','care.soothe','care.accompany'].includes(proposal.actionType) && parentCare && !state.constraints.capabilities.some(c=>c.name===proposal.actionType) ? [...state.constraints.capabilities,{...parentCare,name:proposal.actionType}] : state.constraints.capabilities;
-  validateProposal({...state,constraints:{...state.constraints,paused:false,capabilities}},proposal);
+  const manualCare=proposal.actionType.startsWith('care.');
+  validateProposal({...state,constraints:{...state.constraints,paused:false,
+    capabilities:manualCare?capabilities.map(c=>c.name===proposal.actionType?{...c,physical:false}:c):capabilities}},proposal);
 }

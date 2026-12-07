@@ -118,12 +118,12 @@ export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, r
     return;
   }
   // Parent-provided meals do not spend the pet's simulated wallet.
-  if(intent.type==='care.feed'){assert(e.played===true && e.itemId==='parent','投喂动画未完成');const result=actHumanity(human,'feed',at);assert(result.ok,result.message||'当前不能投喂');draft.humanity=result.state;draft.life.events.push({eventId:'care-feed:'+intent.id,petId:draft.petId,type:'social.care',source:'executor',actorId:'dad',...operator,occurredAt,receivedAt:occurredAt,causationId:sourceEventId,evidenceLevel:'observed',payload:{action:'feed'}});rebuildRelationships(draft.life);return;}
+  if(intent.type==='care.feed'){assert(e.played===true && e.itemId==='parent','投喂动画未完成');const result=actHumanity(human,'feed',at,{manualCare:'complete'});assert(result.ok,result.message||'当前不能投喂');draft.humanity=result.state;draft.life.events.push({eventId:'care-feed:'+intent.id,petId:draft.petId,type:'social.care',source:'executor',actorId:'dad',...operator,occurredAt,receivedAt:occurredAt,causationId:sourceEventId,evidenceLevel:'observed',payload:{action:'feed'}});rebuildRelationships(draft.life);return;}
   if(['care.water','care.pet','care.play','care.soothe','care.accompany'].includes(intent.type)){
     const action=intent.type.slice(5);
     assert(e.played===true && e.itemId===action,'照料动画未完成');
     const selfInitiated=action==='water'&&!pet.manualServiceRequests?.[intent.id];
-    const result=actHumanity(human,action,at,{selfInitiated});
+    const result=actHumanity(human,action,at,{selfInitiated,manualCare:selfInitiated?'':'complete'});
     assert(result.ok,result.message||'当前不能照料');
     draft.humanity=result.state;
     draft.life.events.push({eventId:'care-'+action+':'+intent.id,petId:draft.petId,type:'social.care',source:'executor',

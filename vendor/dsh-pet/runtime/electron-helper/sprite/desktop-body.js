@@ -13,11 +13,22 @@
   proto.showCareReaction=function(text,duration=12000,anim=false){this.careBubbleUntil=Date.now()+duration;this.renderingInnerThought=true;const play=anim===true&&!this.sleeping&&!this.bodyExecuting&&!this.bodyProtected&&!this.phoneUsing&&!this.dragState?.active&&!this.playback&&this.animations?.events?.whisper?.length>0;try{return this.showWhisper(text,undefined,undefined,duration,play);}finally{this.renderingInnerThought=false;}};
   proto.playIdle=function(...args){if(this.bodyProtected || this.bodyExecuting || this.phoneUsing)return;if(this.playAngerPose()||this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
   proto.switchTo=function(name,...args){
+    if(this.priorityCare)return;
     if(this.bodyProtected&&name!=='工作状态-垂头叹气冒汗')return;
     if(this.phoneUsing&&!this.bodyProtected&&name!==phonePose)return;
     if(name!==this.activeAngerPose)this.activeAngerPose=null;
     for(const video of [this.videoA,this.videoB])if(video){video.defaultPlaybackRate=this.affectIdleRate||1;video.playbackRate=this.affectIdleRate||1;}
     return old.switchTo.call(this,name,...args);
+  };
+  proto.requestCare=async function(action){
+    const response=await fetch(BASE+'/humanity/care?pet='+encodeURIComponent(this.pet.id),{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,requestId:crypto.randomUUID()}),
+      signal:AbortSignal.any([this.ac.signal,AbortSignal.timeout(120000)]),
+    });
+    const result=await response.json();
+    if(!response.ok||!result.ok||result.pending)throw Error(result.message||'照料还未确认完成');
+    if(result.state){this.humanity=result.state;this.syncPainState(result.state);}
+    return result;
   };
   proto.switchAffectPose=function(name,once,pace){this.affectIdleRate=pace;try{return this.switchTo(name,once);}finally{this.affectIdleRate=null;}};
   proto.playAngerPose=function(){
@@ -74,6 +85,7 @@
     if(changed||now-(this.lastAffectPose||0)>=18000)this.playAffectIdle();
   };
   proto.syncPhoneBody=function(world){
+    if(this.priorityCare)return;
     const on=world.activity?.kind==='phone'&&!world.sleeping&&world.body?.mobility===1&&!this.sleeping&&!this.frozen&&!this.dragState.active;
     if(on&&!this.phoneArt){const img=document.createElement('img');img.className='pet-phone-art';img.alt='大肥鱼坐下来，双手拿着手机认真看';img.src=BASE+'/humanity/phone.png';img.onload=()=>this.painStage?.classList.add('has-phone-art');this.painStage?.append(img);this.phoneArt=img;}
     if(this.phoneUsing===on)return;
@@ -117,17 +129,30 @@
       ? window.petBridge.reportActionReceipt({id:c.id,actionId:c.actionId,itemId:c.itemId,index:c.index,surface:'desktop',status:status==='failed'?'interrupted':status,...extra})
       : fetch(BASE+'/humanity/companion/world?pet='+encodeURIComponent(this.pet.id),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'receipt',id:c.id,index:c.index,surface:'desktop',status,...extra}),signal:AbortSignal.any([this.ac.signal,AbortSignal.timeout(5000)])}).catch(()=>{});
     if(c.source==='silicon-walk' && !await window.petBridge.canStartIdleMotion().catch(()=>false)){await post('interrupted');return;}
-    const gentleCare=c.source==='silicon-eat'&&['eat','drink','pet','soothe','accompany'].includes(step.action);
-    if(this.sleeping||this.frozen||(this.bodyProtected&&!gentleCare)||this.phoneUsing||this.dragState.active){await post('interrupted',{reason:'睡眠、恢复、学习或爸爸正在互动'});return;}
+    const priorityCare=c.priorityCare===true;
+    const gentleCare=priorityCare||c.source==='silicon-eat'&&['eat','drink','pet','soothe','accompany'].includes(step.action);
+    if(!priorityCare&&(this.sleeping||this.frozen||(this.bodyProtected&&!gentleCare)||this.phoneUsing||this.dragState.active)){await post('interrupted',{reason:'睡眠、恢复、学习或爸爸正在互动'});return;}
     this.bodyExecuting=true;this.bodyCommandId=c.id;this.careVisual=gentleCare;
+    this.priorityCare=priorityCare;
+    if(priorityCare){
+      this.stopThrow();this.stopDragFollow();
+      this.phoneUsing=false;this.painStage?.classList.remove('is-using-phone');
+      this.painStage?.classList.add('is-playing-care');
+      this.riceProp?.classList.add('is-playing-care');
+    }
     if(gentleCare){this.bodyProtected=false;this.painStage?.classList.remove('is-crying');this.paintSoft?.();}
     this.stopMove();
     if(step.action==='beg')this.showRiceProp?.('bowl');
     const from={...this.pos};let cancelled=false,played=false,videoEnded=false,terminal,video,frame,timer,inputTimer,inputCheck=false,inputActive=true;
+    const markEnded=()=>{videoEnded=true;};
     const deliver=async(status,extra={})=>{terminal={status,extra};for(let attempt=0;attempt<3;attempt++){try{await post(status,extra);return;}catch(error){if(attempt===2){console.warn('[进食回执]',error.message);return;}await new Promise(resolve=>setTimeout(resolve,250*(attempt+1)));}}};
+    const abortPlayback=()=>{cancelled=true;this.stopMove();failPlayback?.(Error('爸爸的互动或新动作打断了这次尝试'));};
+    let failPlayback;
     try{
       const done=new Promise((resolve,reject)=>{
-        this.cancelBody=()=>{cancelled=true;this.stopMove();reject(Error('爸爸的互动或新动作打断了这次尝试'));};
+        failPlayback=reject;
+        this.cancelBody=priorityCare?null:abortPlayback;
+        this.ac.signal.addEventListener('abort',abortPlayback,{once:true});
         // System input anywhere on the computer ends autonomous play, including
         // typing in another window. Check throughout the action, not just before it.
         if(c.source==='silicon-walk')inputTimer=setInterval(async()=>{
@@ -136,12 +161,14 @@
           finally{inputCheck=false;}
         },500);
         timer=setTimeout(()=>reject(Error('动作素材播放超时')),22000);
-        this.switchTo(asset,true);
+        const careVideo=priorityCare&&(this.front===0?this.videoB:this.videoA);
+        if(priorityCare)old.switchTo.call(this,asset,true);
+        else this.switchTo(asset,true);
         const watch=()=>{
-          if(this.ac.signal.aborted||this.sleeping||this.bodyProtected||this.dragState.active||this.frozen){this.cancelBody();return;}
+          if(this.ac.signal.aborted||!priorityCare&&(this.sleeping||this.bodyProtected||this.dragState.active||this.frozen)){abortPlayback();return;}
           const front=this.front===0?this.videoA:this.videoB;
-          if(this.anim===asset && !this.pending && front.readyState>=2 && !front.paused){
-            if(!played){played=true;video=front;front.playbackRate=Math.max(.55,Math.min(1.12,c.affect?.pace||1));void post('playing').catch(()=>{});
+          if(this.anim===asset && !this.pending && (!priorityCare||front===careVideo) && front.readyState>=2 && (!front.paused||priorityCare&&front.ended)){
+            if(!played){played=true;video=front;front.playbackRate=priorityCare?1:Math.max(.55,Math.min(1.12,c.affect?.pace||1));void post('playing').catch(()=>{});
               if(['walk','run','approach'].includes(step.action)){
                 const screen=S.screenOfBox(this.throwSpaceOf(),this.pos.x,this.pos.y),area=AREAS[screen]||AREAS[0];
                 let x=step.target==='left'?area.x+area.width*.22:step.target==='right'||step.target==='edge'?area.x+area.width*.78:area.x+area.width*.5;
@@ -149,7 +176,8 @@
                 this.facing=x<this.pos.x+this.halfW?'left':'right';
                 this.moveToCenter(x/VIEW.w,(this.pos.y+this.halfH)/VIEW.h,'line',Math.min(6500,Math.max(1600,front.duration*600))/front.playbackRate);
               }
-              front.addEventListener('ended',()=>{videoEnded=true;},{once:true});
+              if(front.ended)markEnded();
+              else front.addEventListener('ended',markEnded,{once:true});
             }
           }
           if(videoEnded && (!['walk','run','approach'].includes(step.action) || this.posFollow===null)){resolve();return;}
@@ -160,7 +188,22 @@
       await done;
       await deliver('completed',{played,distance:Math.hypot(this.pos.x-from.x,this.pos.y-from.y)});
     }catch(e){if(!terminal)await deliver(cancelled?'interrupted':'failed',{reason:e.message});}
-    finally{inputActive=false;clearTimeout(timer);clearInterval(inputTimer);cancelAnimationFrame(frame);if(video)video.playbackRate=1;this.bodyExecuting=false;this.cancelBody=null;this.careVisual=false;if(gentleCare&&this.humanity)this.syncPainState(this.humanity);this.paintSoft?.();if(!this.ac.signal.aborted&&!this.bodyProtected&&!this.sleeping)this.playIdle();}
+    finally{
+      inputActive=false;clearTimeout(timer);clearInterval(inputTimer);cancelAnimationFrame(frame);
+      this.ac.signal.removeEventListener('abort',abortPlayback);
+      if(video){video.playbackRate=1;video.removeEventListener?.('ended',markEnded);}
+      this.bodyExecuting=false;this.cancelBody=null;this.careVisual=false;this.priorityCare=false;
+      if(priorityCare){this.painStage?.classList.remove('is-playing-care');this.riceProp?.classList.remove('is-playing-care');}
+      if(!this.ac.signal.aborted){
+        if(priorityCare&&this.affectWorld)this.syncPhoneBody(this.affectWorld);
+        if(gentleCare&&this.humanity)this.syncPainState(this.humanity);
+        this.paintSoft?.();
+        const sleepAsset=priorityCare&&this.sleepSet?.[this.sleepPhase];
+        if(sleepAsset&&this.sleeping)this.switchTo(sleepAsset,this.sleepPhase!=='loop');
+        else if(!this.bodyProtected&&!this.sleeping)this.playIdle();
+        if(this.deferredCareSleep){const state=this.deferredCareSleep;this.deferredCareSleep=null;this.setSleep(state);}
+      }
+    }
   };
   proto.dispose=function(...args){this.cancelBody?.();return old.dispose.apply(this,args);};
 })();

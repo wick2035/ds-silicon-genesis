@@ -24,7 +24,7 @@
   proto.showWhisper=function(value,...args){originalWhisper.call(this,value,...args);if(typeof value==='string' && /白饭|白米饭|大米饭|添饭|碗|盆|干饭|饭钱|口粮/.test(value) && !this.sleeping){const basin=/盆/.test(value) || /再|不给|空|饿/.test(value)&&Math.random()<.35;this.showRiceProp(basin?'basin':'bowl');}};
   proto.showRiceImpact=function(x,y){const effect=document.createElement('span');effect.className='rice-hit-spark';effect.style.left=x+'px';effect.style.top=y+'px';effect.setAttribute('aria-hidden','true');for(let i=0;i<6;i++){const ray=document.createElement('i');ray.style.setProperty('--a',i*60+'deg');effect.append(ray);}document.body.append(effect);setTimeout(()=>effect.remove(),450);this.painStage?.classList.remove('rice-knocked');void this.painStage?.offsetWidth;this.painStage?.classList.add('rice-knocked');clearTimeout(this.knockVisualTimer);this.knockVisualTimer=setTimeout(()=>this.painStage?.classList.remove('rice-knocked'),450);};
   proto.showRiceProp=function(kind='bowl'){
-    if(this.riceDragging || this.riceFlying || this.disposedRice)return;
+    if(this.riceDragging || this.riceFlying || this.riceFeeding || this.priorityCare || this.disposedRice)return;
     this.riceKind=kind;this.stopMove();
     if(!this.riceProp){const b=document.createElement('button');b.type='button';b.className='pet-rice-prop';const img=document.createElement('img');img.alt='';img.draggable=false;const label=document.createElement('span');label.className='pet-rice-feed-label';label.textContent='点一下喂饭';b.append(img,label);b.addEventListener('pointerdown',e=>this.grabRiceProp(e));b.addEventListener('pointermove',e=>this.dragRiceProp(e));b.addEventListener('pointerup',e=>this.releaseRiceProp(e));b.addEventListener('pointercancel',()=>this.cancelRiceDrag());b.addEventListener('lostpointercapture',()=>{if(this.riceDragging)this.cancelRiceDrag();});b.addEventListener('click',e=>{e.stopPropagation();if(e.detail===0)void this.feedRice();});b.addEventListener('keydown',e=>{if(e.key==='Escape')this.hideRiceProp();});this.riceProp=b;document.body.append(b);}
     const prop=this.riceProp;prop.hidden=false;prop.classList.remove('is-dented','is-broken');prop.dataset.kind=kind;prop.setAttribute('aria-label',kind==='basin'?'点击喂饭，拖动讨饭盆':'点击喂饭，拖动讨饭碗');prop.title='点击喂饭 · 拖动拿走 · Esc 收起';prop.firstChild.src=BASE+'/humanity/'+kind+'.png';this.riceAttached=true;this.riceHead=false;this.updateRiceAnchor();
@@ -37,22 +37,19 @@
   proto.hideRiceProp=function(){if(this.riceProp)this.riceProp.hidden=true;this.riceAttached=false;this.painStage?.classList.remove('is-begging-rice');this.syncInputBusy();};
   proto.grabRiceProp=function(e){if(e.button!==0)return;e.preventDefault();e.stopPropagation();this.stopThrow();this.stopMove();clearTimeout(this.riceHeadTimer);cancelAnimationFrame(this.riceFrame);this.riceFlying=false;this.riceAttached=false;this.painStage?.classList.remove('is-begging-rice');this.riceDragging=true;const r=this.riceProp.getBoundingClientRect();this.riceGrip={x:e.clientX-r.left,y:e.clientY-r.top};this.riceTrail=[{x:e.clientX,y:e.clientY,t:performance.now()}];this.ricePress={x:e.clientX,y:e.clientY};this.riceMoved=false;this.riceDragIgnoreOverlap=physics.hits(this.riceShape(),this.hit.getBoundingClientRect());this.riceDragArmed=!this.riceDragIgnoreOverlap;this.riceProp.setPointerCapture(e.pointerId);this.riceProp.classList.add('is-grabbed');this.syncInputBusy();};
   proto.feedRice=async function(){
-    if(this.riceFeeding||this.bodyExecuting||this.sleeping||this.frozen||this.bodyProtected||this.dragState.active)return;
-    this.riceFeeding=true;this.bodyExecuting=true;this.riceProp?.setAttribute('aria-busy','true');this.stopMove();
-    let frame,timer,video,played=false,ended;
+    if(this.riceFeeding)return false;
+    this.riceFeeding=true;this.riceProp?.setAttribute('aria-busy','true');
     try{
-      await new Promise((resolve,reject)=>{
-        this.cancelBody=()=>reject(Error('喂饭动作被打断'));timer=setTimeout(()=>reject(Error('喂饭动画未完成')),22000);
-        this.switchTo('吃白饭',true);
-        const watch=()=>{if(this.ac.signal.aborted||this.sleeping||this.frozen||this.bodyProtected||this.dragState.active){this.cancelBody();return;}
-          const front=this.front===0?this.videoA:this.videoB;
-          if(this.anim==='吃白饭'&&!this.pending&&front.readyState>=2&&!front.paused&&!played){played=true;video=front;ended=()=>resolve();front.addEventListener('ended',ended,{once:true});}
-          if(played&&(front!==video||this.anim!=='吃白饭')){reject(Error('喂饭动作被打断'));return;}frame=requestAnimationFrame(watch);
-        };frame=requestAnimationFrame(watch);
-      });
-      const r=await this.postRiceEvent({action:'feed',played:true});if(!r.ok)throw Error(r.message||'喂饭状态未保存');this.hideRiceProp();return true;
-    }catch(e){originalWhisper.call(this,'喂饭没有完成：'+e.message);return false;}
-    finally{clearTimeout(timer);cancelAnimationFrame(frame);if(video&&ended)video.removeEventListener('ended',ended);this.cancelBody=null;this.riceFeeding=false;this.bodyExecuting=false;this.riceProp?.removeAttribute('aria-busy');if(!this.sleeping&&!this.ac.signal.aborted)this.playIdle();}
+      await this.requestCare('feed');
+      this.hideRiceProp();
+      return true;
+    }catch(error){
+      if(!this.ac.signal.aborted)this.showCareReaction(error.message);
+      return false;
+    }finally{
+      this.riceFeeding=false;
+      this.riceProp?.removeAttribute('aria-busy');
+    }
   };
   proto.riceShape=function(){const r=this.riceProp.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,r:Math.hypot(r.width,r.height)/2};};
   proto.riceImpact=function(s,speed,origin){this.playRiceTap(this.riceKind==='basin');this.showRiceImpact(s.x,s.y);this.showPainReaction(this.riceKind==='basin'?1400:850);void this.postRiceEvent({action:'utensil',kind:this.riceKind,origin,speed:Math.min(2500,Math.max(1,speed))}).catch(()=>{});if(this.riceKind==='basin')this.riceProp.classList.add('is-dented');else this.breakRiceBowl();};

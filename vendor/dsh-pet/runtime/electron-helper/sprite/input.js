@@ -110,7 +110,7 @@ Object.assign(PetSprite.prototype, {
 
   onPointerMove(e) {
     const d = this.dragState;
-    if (!d.active) return;
+    if (!d.active || this.priorityCare) return;
     // 阈值判定用屏幕坐标增量（clientX 会随窗口移动变化，屏幕坐标稳定）；÷scale 进 CSS 系
     const dx = toLocal(e.screenX) - d.sx;
     const dy = toLocal(e.screenY) - d.sy;
@@ -388,30 +388,10 @@ Object.assign(PetSprite.prototype, {
     }
     this.stopThrow(); // 点击飞行中的宠物 = 收手停住（再播点击回应）
     this.stopMove();
-    // 睡觉：点一下就是叫醒。挤压与音效照常（手感与平时一致），但不播点击回应动画——
-    // 叫醒的表现由 /wake 写回的 sleep 叶子驱动（end 播一遍，播完回随机链）。
-    // 这里直接压当前前台那一帧：平时靠 pendingSquash 等新动画就位，这条路没有换源。
-    if (this.sleeping) {
-      playClickSound();
-      const front = this.front === 0 ? this.videoA : this.videoB;
-      if (front) this.startSquash(front);
-      this.postSleepAction('wake');
-      // 入睡过渡里被点：这次入睡作废，按普通点击播回应动画——「起来」那段不再播。
-      // 先本地清状态：等叶子回来时 setSleep 会因「本来没睡」直接返回，不会插一段 end。
-      if (this.sleepPhase === 'start') {
-        this.sleeping = false;
-        this.sleepSet = null;
-        this.sleepPhase = null;
-        if (this.animations.clicks.length) this.playOnce(S.pick(this.animations.clicks));
-      }
-      return;
-    }
-    window.petBridge.reportInteraction('pet').catch((e) => console.warn('[dsh-pet] 摸头状态未同步', e));
-    // 点击音效与浏览器同位置：放在「按下已触发积分」的早退之后、点击动画判断之前
     playClickSound();
-    if (!this.animations.clicks.length) return;
-    this.pendingSquash = true; // 等新点击动画切到前台后 Q 弹（压新首帧，与浏览器一致）
-    this.playOnce(S.pick(this.animations.clicks));
+    void this.requestCare('pet').catch(error=>{
+      if(!this.ac.signal.aborted)this.showCareReaction(error.message);
+    });
   },
 
   // 右键菜单（统一自绘组件：树与渲染都来自 shared-core 的同一份 menu 模块）

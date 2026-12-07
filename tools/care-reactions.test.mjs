@@ -100,7 +100,7 @@ test('喝水必须播放对应动作，完成回执后才增加水分',async()=>
 
 test('喝水中断不会改变水分，手动来源才能使用已有照料权限',async()=>{
   const now=Date.now(),human=createHumanity(now);human.stats.hydration=20;
-  const state={petId:'main',version:1,body:{sleeping:false,restrained:false,injured:false,pain:0,stamina:80},goals:[],events:[{eventId:'manual',type:'service.requested',source:'user',actorId:'dad',payload:{kind:'care.water',actionId:'drink'}}],invalidSources:{},constraints:{paused:false,permissions:[],capabilities:[{name:'care.feed',enabled:true,physical:true,bodyLimits:{allowInjured:true,minStamina:-1,maxPain:101}}]}};
+  const state={petId:'main',version:1,body:{sleeping:true,restrained:true,injured:true,pain:100,stamina:0},goals:[],events:[{eventId:'manual',type:'service.requested',source:'user',actorId:'dad',payload:{kind:'care.water',actionId:'drink'}}],invalidSources:{},constraints:{paused:true,permissions:[],capabilities:[{name:'care.feed',enabled:true,physical:true}]}};
   const draft={petId:'main',legacy:{manualServiceRequests:{drink:{kind:'care.water',sourceId:'manual'}}},humanity:human,life:{events:state.events,relationships:[],invalidSources:{}}};
   const proposal={id:'drink',petId:'main',actionType:'care.water',expectedStateVersion:1,priority:60,interruptPolicy:'safe-point',parameters:{},requiredCapabilities:['care.water'],sourceIds:['manual']};
   assert.doesNotThrow(()=>validateManualService(draft,state,proposal));
@@ -110,13 +110,16 @@ test('喝水中断不会改变水分，手动来源才能使用已有照料权�
 });
 
 test('手动照料动作各自使用对应的桌面动作',async()=>{
-  const channel=createDesktopCommandChannel({loadEnvelope:async()=>({legacy:{}})},{});
+  const channel=createDesktopCommandChannel({loadEnvelope:async()=>({legacy:{manualServiceRequests:{'care-water':{}}}})},{});
   for(const [care,expected] of [['feed','eat'],['water','drink'],['pet','pet'],['play','play'],['soothe','soothe'],['accompany','accompany']]){
     const id='care-'+care,intent={id,type:'care.'+care,payload:{petId:'main',actionId:id,parameters:{}}};
     const pending=channel.bridge.execute('main',intent,new AbortController().signal);await new Promise(setImmediate);
     const visual=channel.view('main');assert.equal(visual.steps[0].action,expected);
-    await channel.receipt({petId:'main',id,actionId:id,itemId:care==='feed'?'parent':care,index:0,surface:'desktop',status:'interrupted'});
-    assert.equal((await pending).status,'cancelled');
+    assert.equal(visual.priorityCare,true);
+    channel.cancelPet('main','碰撞');
+    assert.equal(channel.view('main').id,id);
+    await channel.receipt({petId:'main',id,actionId:id,itemId:care==='feed'?'parent':care,index:0,surface:'desktop',status:'completed',played:true});
+    assert.equal((await pending).status,'completed');
   }
   channel.close();
 });

@@ -102,6 +102,7 @@ Object.assign(PetSprite.prototype, {
 
   /** 抛掷驱动：重力 + 边缘反弹 + 落地摩擦，落定后写入 customPos */
   startThrow(px, py, vx, vy, origin = 'unknown') {
+    if (this.priorityCare) return;
     this.stopDragFollow();
     this.stopMove();
     // 边界 = 工作区并集：空洞是墙，屏缝不是墙（跨屏弹跳照旧）。confineToScreen 开启时改为锁定
@@ -195,6 +196,7 @@ Object.assign(PetSprite.prototype, {
    * 归一化空间是工作区并集的外接矩形，落点会被夹到 AREAS 并集（空洞不可达）。
    */
   moveToCenter(rx, ry, mode, duration) {
+    if (this.priorityCare) return;
     if (this.dragState.active) return; // 用户交互优先
     this.stopThrow(); // 先显式接管：停掉飞行与走路（stopMove 顺带停掉上一次的位置跟随）
     this.stopMove();

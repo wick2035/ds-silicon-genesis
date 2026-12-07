@@ -63,8 +63,8 @@ Object.assign(PetSprite.prototype, {
     const onReady = () => {
       el.removeEventListener('loadeddata', onReady);
       window.clearTimeout(loadTimer);
+      if (this.pending?.gen !== gen) return;
       el.onerror = null;
-      if (this.pending && this.pending.gen !== gen) return;
       const old = this.front === 0 ? this.videoA : this.videoB;
       el.classList.add('is-front');
       if (old && old !== el) {
@@ -143,7 +143,7 @@ Object.assign(PetSprite.prototype, {
       // 停住正在播的那一段：宿主停不掉一段视频，完全静止只能由渲染端执行；只堵随机链入口不够，
       // 那个入口要等动画播完才被调用。
       this.stopMove();
-      if (el) el.pause();
+      if (el && !this.priorityCare) el.pause();
       // 播放回执：冻结打断了正在播的第三方点播 → 如实回 cancelled，而不是让它一直挂着 playing
       // （挂 wait=ended 的调用方会白等一个 timeout）。解冻走的是回 idle/恢复档位，不会把它接回来。
       // 先清 this.playback 再上报，免得后续换源又当成「被顶掉」再报一次。
@@ -200,6 +200,7 @@ Object.assign(PetSprite.prototype, {
    */
   setSleep(state) {
     if (!state) return;
+    if (this.priorityCare) { this.deferredCareSleep = state; return; }
     const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;
     if (!state.sleeping) {
       // 没在睡：醒来是幂等的空操作（重复叶子、老宿主，或叫醒一个本来醒着的宠物）
@@ -292,6 +293,7 @@ Object.assign(PetSprite.prototype, {
   },
 
   handleEnded() {
+    if (this.priorityCare) return;
     // 播放回执：前台视频真的播完了 → 如实回 ended。放在拖拽守卫之前——「播完了」是既成事实，
     // 拖拽守卫管的是动画链怎么推进，不该影响回执的准确性。
     if (this.playback) {

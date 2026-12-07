@@ -24,7 +24,7 @@
   };
   proto.chooseSoft=async function(id,choice){
     if(this.softChoosing)return;this.softChoosing=true;this.paintSoft();
-    try{if(choice==='feed'&&!await this.feedRice())throw Error('喂饭没有完成');if(choice==='pet'){const care=await window.petBridge.reportInteraction('pet',{});if(!care.ok)throw Error('摸头没有保存');}const r=await fetch(BASE+'/humanity/companion/soft?pet='+encodeURIComponent(this.pet.id),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'choose',id,choice}),signal:AbortSignal.any([this.ac.signal,AbortSignal.timeout(60000)])});const d=await r.json();if(!r.ok||!d.ok)throw Error(d.message||'这次互动没有完成');this.softView=d.soft;if(d.reaction?.ok===false)this.showInnerThought('互动已经记下，刚才的话没说出来');}
+    try{if(choice==='feed'&&!await this.feedRice())throw Error('喂饭没有完成');if(choice==='pet')await this.requestCare('pet');const r=await fetch(BASE+'/humanity/companion/soft?pet='+encodeURIComponent(this.pet.id),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'choose',id,choice}),signal:AbortSignal.any([this.ac.signal,AbortSignal.timeout(60000)])});const d=await r.json();if(!r.ok||!d.ok)throw Error(d.message||'这次互动没有完成');this.softView=d.soft;if(d.reaction?.ok===false)this.showInnerThought('互动已经记下，刚才的话没说出来');}
     catch(e){if(!this.ac.signal.aborted){console.warn('[大肥鱼小脾气]',e.message);this.showInnerThought('刚才没接上，过一会儿再试试');}}
     finally{this.softChoosing=false;this.paintSoft();}
   };

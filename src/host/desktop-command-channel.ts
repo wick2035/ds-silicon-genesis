@@ -8,7 +8,7 @@ type Reader={loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>;
   loadTokenScene?(petId:string):Promise<Pick<CanonicalEnvelope,'version'|'legacy'>|null>;
   loadWorksiteCommand?(petId:string):Promise<Record<string,any>|null>};
 type Command={actionId:string;petId:string;kind:DesktopActionKind;parameters:Record<string,unknown>};
-type Pending={command:Command;timer:ReturnType<typeof setTimeout>;startedAt?:number;intensity?:number;stage?:number;coin?:{id:string;x:number;y:number};world?:Record<string,any>;startX?:number;cancelling?:boolean};
+type Pending={command:Command;timer:ReturnType<typeof setTimeout>;priorityCare:boolean;startedAt?:number;intensity?:number;stage?:number;coin?:{id:string;x:number;y:number};world?:Record<string,any>;startX?:number;cancelling?:boolean};
 const sceneX=(x:unknown):x is number=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1;
 
 /** Matches completed animation observations from the helper main process to the
@@ -49,7 +49,8 @@ export function createDesktopCommandChannel(store:Reader,sourceCapability:object
       if(typeof id!=='string' || !bowl || !['available','reserved'].includes(bowl.status))throw Error('食物不在可食用库存中');
     }
     const timer=setTimeout(()=>pending.delete(command.petId),70000);
-    pending.set(command.petId,{command,timer,...(world?{world:structuredClone(world),intensity:world.labor?.leg==='deliver'?1.5:1}:{}),...(coin?{stage:0,coin:{id:coin.id,x:coin.x,y:coin.y}}:{})});
+    const priorityCare=command.kind.startsWith('care.') && (command.kind!=='care.water' || !!(envelope?.legacy as Record<string,any>)?.manualServiceRequests?.[command.actionId]);
+    pending.set(command.petId,{command,timer,priorityCare,...(world?{world:structuredClone(world),intensity:world.labor?.leg==='deliver'?1.5:1}:{}),...(coin?{stage:0,coin:{id:coin.id,x:coin.x,y:coin.y}}:{})});
     signal.addEventListener('abort',()=>{const item=pending.get(command.petId);if(item?.command.actionId===command.actionId){clearTimeout(item.timer);pending.delete(command.petId);}},{once:true});
     if(world?.surface==='web')notifyWorksite(command.petId);
   },sourceCapability,65000);
@@ -64,21 +65,22 @@ export function createDesktopCommandChannel(store:Reader,sourceCapability:object
     },
     observation(petId:string) {const item=pending.get(petId);return item?.startedAt===undefined?undefined:{actionId:item.command.actionId,kind:item.command.kind,startedAt:item.startedAt};},
     view(petId:string) {
-      const c=pending.get(petId)?.command;
-      if(!c)return undefined;
+      const item=pending.get(petId);
+      if(!item)return undefined;
+      const c=item.command;
       if(c.kind==='body.activity')return {id:c.actionId,actionId:c.actionId,index:0,surface:'desktop',status:'queued',source:'silicon-walk',expires:Date.now()+30000,steps:[{action:c.parameters.activity,...(c.parameters.target?{target:c.parameters.target}:{})}]};
       if(c.kind==='labor.step'){
-        const item=pending.get(petId)!;
         if(item.cancelling)return undefined;
         const world=structuredClone(item.world)!;
         if(item.startX!==undefined)world.status='running';
         return world;
       }
       if(c.kind==='body.sleep'||c.kind==='body.wake')return {id:c.actionId,actionId:c.actionId,index:0,surface:'desktop',status:'queued',source:'silicon-rest',restKind:c.kind==='body.sleep'?'sleep':'wake',expires:Date.now()+30000,steps:[{action:'rest'}]};
-      if(c.kind==='token.pickup'){const item=pending.get(petId)!;return {id:c.actionId,actionId:c.actionId,coinId:item.coin!.id,index:item.stage,surface:'desktop',status:'queued',source:'tokens',expires:Date.now()+30000,steps:[{action:'walk'},{action:'pickup'}],coin:item.coin,locomotion:'walk'};}
+      if(c.kind==='token.pickup')return {id:c.actionId,actionId:c.actionId,coinId:item.coin!.id,index:item.stage,surface:'desktop',status:'queued',source:'tokens',expires:Date.now()+30000,steps:[{action:'walk'},{action:'pickup'}],coin:item.coin,locomotion:'walk'};
       if(c.kind!=='service.eat-rice' && !c.kind.startsWith('care.'))return undefined;
       const care=c.kind.slice(5),itemId=c.kind==='service.eat-rice'?c.parameters.itemId:care==='feed'?'parent':care;
-      return {id:c.actionId,actionId:c.actionId,itemId,index:0,surface:'desktop',status:'queued',source:'silicon-eat',expires:Date.now()+30000,steps:[{action:c.kind==='service.eat-rice'||care==='feed'?'eat':care==='water'?'drink':care}]};
+      return {id:c.actionId,actionId:c.actionId,itemId,index:0,surface:'desktop',status:'queued',source:'silicon-eat',expires:Date.now()+30000,
+        ...(item.priorityCare?{priorityCare:true}:{}),steps:[{action:c.kind==='service.eat-rice'||care==='feed'?'eat':care==='water'?'drink':care}]};
     },
     async receipt(value:any) {
       const item=pending.get(value?.petId), c=item?.command;
@@ -153,6 +155,7 @@ export function createDesktopCommandChannel(store:Reader,sourceCapability:object
     },
     cancelPet(petId:string, reason='桌面活动被中断',canReportMotion=true){
       const item=pending.get(petId);if(!item)return;
+      if(item.priorityCare&&canReportMotion)return;
       const {actionId,kind}=item.command;
       if(kind==='labor.step'&&item.startX!==undefined){
         if(!canReportMotion){forget(item);bridge.interruptPet(petId,sourceCapability);return;}
@@ -168,6 +171,12 @@ export function createDesktopCommandChannel(store:Reader,sourceCapability:object
         try{bridge.accept({petId,actionId,kind,status:'interrupted',effortSeconds,intensity:item.intensity},sourceCapability);}
         catch{bridge.interruptPet(petId,sourceCapability);}
       }else bridge.accept({petId,actionId,kind,status:'interrupted',reason},sourceCapability);
+    },
+    yieldToCare(petId:string){
+      const item=pending.get(petId);
+      if(!item||item.priorityCare)return false;
+      this.cancelPet(petId,'为爸爸的照顾让出桌面角色');
+      return true;
     },
     cancelToken(petId:string,coinId?:string){
       const item=pending.get(petId);

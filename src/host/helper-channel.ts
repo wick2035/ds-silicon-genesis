@@ -113,7 +113,7 @@ export function createHelperChannel(humanity:CanonicalHumanityAdapter, desktop:T
       if(sourceEpoch!==epoch || !event || !allowed.has(event.petId))throw Error('桌宠通道不匹配');
       if(event.kind==='closed') {
         if(epochs.get(event.petId)!==event.epoch) return;
-        idle?.clear();commands.cancelPet(event.petId);observers.get(event.petId)?.close(sourceCapability);observers.delete(event.petId);epochs.delete(event.petId);
+        idle?.clear();commands.cancelPet(event.petId,undefined,false);observers.get(event.petId)?.close(sourceCapability);observers.delete(event.petId);epochs.delete(event.petId);
         await humanity.observeRestraint(event.petId,{requestId:`helper:${event.epoch}:${event.eventId}`,helperReady:false,restrained:true,observedAt:event.observedAt},observerAuthority);
         return;
       }

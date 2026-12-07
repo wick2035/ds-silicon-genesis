@@ -329,17 +329,19 @@ const HUMAN_ACTIONS = {
   wake: { text: '唔……醒啦，饭好了吗', stats: {}, emotions: {}, label: '结束了小憩', cooldown: 10000 },
 };
 
-export function actHumanity(input, action, now = Date.now(), { selfInitiated = false } = {}) {
+export function actHumanity(input, action, now = Date.now(), { selfInitiated = false, manualCare = '' } = {}) {
   const s = advanceHumanity(input, now), spec = Object.hasOwn(HUMAN_ACTIONS, action) ? HUMAN_ACTIONS[action] : undefined;
   const fail = (reason, message) => ({ ok: false, reason, message, state: describeHumanity(s, now) });
   if (!spec) return fail('bad-request', '没有这种照料方式');
-  if ((s.cooldowns[action] || 0) > now) return fail('cooldown', '让它慢慢感受一下，过一会儿再来');
-  if (action === 'feed' && s.stats.satiety > 90) return fail('full', '已经吃饱啦，留着下一顿');
-  if (action === 'water' && s.stats.hydration > 92) return fail('full', '刚喝够水，先放旁边吧');
-  if (['play', 'explore'].includes(action) && (s.stats.stamina < 25 || s.stats.energy < 25 || s.stats.pain > 35)) return fail('tired', '它现在需要休息和照料');
-  if (['play', 'explore'].includes(action) && injuryPosture(s, now).mobility === 0) return fail('recovering', '还在护着身体，先陪它缓一缓');
-  const hungryAndAwake = action === 'feed' && !s.sleeping && s.stats.satiety <= 30;
-  if (describeHumanity(s, now).resting && !hungryAndAwake && !['rest', 'soothe', 'wake'].includes(action)) return fail('resting', s.sleeping && action === 'feed' ? '正在睡觉，请先叫醒再投喂' : '正在休息，先让它歇一会儿');
+  if (!manualCare && (s.cooldowns[action] || 0) > now) return fail('cooldown', '让它慢慢感受一下，过一会儿再来');
+  if (manualCare !== 'complete' && action === 'feed' && s.stats.satiety > 90) return fail('full', '已经吃饱啦，留着下一顿');
+  if (!manualCare) {
+    if (action === 'water' && s.stats.hydration > 92) return fail('full', '刚喝够水，先放旁边吧');
+    if (['play', 'explore'].includes(action) && (s.stats.stamina < 25 || s.stats.energy < 25 || s.stats.pain > 35)) return fail('tired', '它现在需要休息和照料');
+    if (['play', 'explore'].includes(action) && injuryPosture(s, now).mobility === 0) return fail('recovering', '还在护着身体，先陪它缓一缓');
+    const hungryAndAwake = action === 'feed' && !s.sleeping && s.stats.satiety <= 30;
+    if (describeHumanity(s, now).resting && !hungryAndAwake && !['rest', 'soothe', 'wake'].includes(action)) return fail('resting', s.sleeping && action === 'feed' ? '正在睡觉，请先叫醒再投喂' : '正在休息，先让它歇一会儿');
+  }
   const beforeEmotions = { ...s.emotions }, gradual = {};
   for (const [k, v] of Object.entries(spec.stats)) {
     if (v < 0 && ['stamina', 'energy', 'satiety'].includes(k)) s.stats[k] = humanClamp(s.stats[k] + v);

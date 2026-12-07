@@ -198,7 +198,7 @@ export async function main():Promise<void> {
     executors.set('image.observe',createImageObserver(store,budget,model));
     const actions=new ActionCoordinator(unitOfWork,projectBody);
     const curiosity=createCuriosityPlanner(model,(id,generate)=>budget.runAs(id,'interactive',generate,'探索提问'));
-    const service=createLegacyServiceActions(store,lease,unitOfWork,actions,dispatcher,curiosity);
+    const service=createLegacyServiceActions(store,lease,unitOfWork,actions,dispatcher,curiosity,id=>commandChannel.yieldToCare(id));
     const speech=createEmbodiedSpeech({loadEnvelope:farm.settle},lease,unitOfWork,actions,dispatcher,async(id)=>worksite.act(id,'resume-work',undefined,undefined,'scheduler'),
       id=>worksite.act(id,'leave-voluntary'),id=>worksite.act(id,'request-entry'),id=>worksite.act(id,'stop-work'),farm.requestEntry);
     for(const [type,execute] of createAutonomousWorkExecutors(store,{
@@ -438,7 +438,7 @@ export async function main():Promise<void> {
       }
     }
     let closing=false;
-    const close=async()=>{if(closing)return;closing=true;worksiteWake=()=>{};qq?.stop();model?.dispose();bili?.close();tokens.close();commandChannel.cancelPet(petId);
+    const close=async()=>{if(closing)return;closing=true;worksiteWake=()=>{};qq?.stop();model?.dispose();bili?.close();tokens.close();commandChannel.cancelPet(petId,undefined,false);
       // Keep the writer lease alive until an interrupted helper receipt has
       // actually committed; otherwise a normal restart turns it into UNKNOWN.
       const schedulerResult=await Promise.allSettled([scheduler!.stop()]);

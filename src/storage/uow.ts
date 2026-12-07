@@ -175,7 +175,8 @@ export class OutboxDispatcher {
       await client.query("UPDATE silicon_genesis.outbox SET state='cancelled',receipt=$2::jsonb,updated_at=now() WHERE action_id=$1",[actionId,JSON.stringify(receipt)]);await client.query('COMMIT');this.notify(draft);
     }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}});
   }
-  private readonly active = new Map<string,{controller:AbortController;policy:string;done:Promise<void>;finish:()=>void}>();
+  private readonly active = new Map<string,{controller:AbortController;policy:string;done:Promise<void>;priority:boolean}>();
+  private readonly priorityWaiting = new Map<string,Set<Promise<void>>>();
   private readonly listeners=new Set<(draft:CanonicalEnvelope)=>void>();
   onCommit(listener:(draft:CanonicalEnvelope)=>void):()=>void {this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
   private notify(draft:CanonicalEnvelope):void {for(const listener of this.listeners)try{listener(structuredClone(draft));}catch{/* feedback cannot undo a committed transaction */}}
@@ -257,7 +258,7 @@ export class OutboxDispatcher {
     return count;
   }
 
-  async dispatch(actionId: string, archive=this.archive): Promise<ExecutionReceipt> {
+  async dispatch(actionId: string, archive=this.archive, yieldToCare?:(petId:string)=>boolean): Promise<ExecutionReceipt> {
     const lookup = await this.pool.connect();
     let petId: string;
     try {
@@ -265,7 +266,18 @@ export class OutboxDispatcher {
       if (result.rows.length !== 1) throw new Error('行动不存在');
       petId = result.rows[0].pet_id;
     } finally { lookup.release(); }
-    return this.gate.run(petId, () => this.dispatchOwned(petId, actionId,archive));
+    if(!yieldToCare)return this.gate.run(petId,()=>this.dispatchOwned(petId,actionId,archive));
+    const waiting=this.priorityWaiting.get(petId)??new Set<Promise<void>>();
+    let finish!:()=>void;
+    const done=new Promise<void>(resolve=>{finish=resolve;});
+    waiting.add(done);
+    this.priorityWaiting.set(petId,waiting);
+    try{return await this.gate.run(petId,()=>this.dispatchOwned(petId,actionId,archive,yieldToCare));}
+    finally{
+      waiting.delete(done);
+      if(!waiting.size)this.priorityWaiting.delete(petId);
+      finish();
+    }
   }
 
   private async readForDispatch(client:Client,petId:string,archive?:ChatArchiveReader):Promise<CanonicalEnvelope> {
@@ -286,10 +298,14 @@ export class OutboxDispatcher {
       [draft.petId,draft.version,JSON.stringify(draft)]);
   }
 
-  private async dispatchOwned(petId: string, actionId: string, archive?:ChatArchiveReader): Promise<ExecutionReceipt> {
-    while(this.active.has(petId)) {
-      const running=this.active.get(petId)!;
-      await (this.gate.waitOutside ? this.gate.waitOutside(()=>running.done) : running.done);
+  private async dispatchOwned(petId: string, actionId: string, archive?:ChatArchiveReader,yieldToCare?:(petId:string)=>boolean): Promise<ExecutionReceipt> {
+    while(true) {
+      const running=this.active.get(petId);
+      const waiting=yieldToCare?undefined:this.priorityWaiting.get(petId)?.values().next().value;
+      const completion=waiting??running?.done;
+      if(!completion)break;
+      if(yieldToCare&&running&&!running.priority&&!yieldToCare(petId))this.interrupt(petId);
+      await (this.gate.waitOutside ? this.gate.waitOutside(()=>completion) : completion);
       if(this.gate.signal.aborted)throw new Error('写入租约已失去');
     }
     const persist=async(client:Client,previous:CanonicalEnvelope,draft:CanonicalEnvelope)=>{
@@ -328,7 +344,7 @@ export class OutboxDispatcher {
     const cancel=()=>controller.abort(this.gate.signal.reason);
     this.gate.signal.addEventListener('abort',cancel,{once:true});
     let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve;});
-    this.active.set(petId,{controller,policy,done,finish});
+    this.active.set(petId,{controller,policy,done,priority:!!yieldToCare});
     try {
       if (this.gate.signal.aborted) throw new Error('写入租约不可用');
       const execute=()=>this.executors.get(intent.type)!(petId, intent, controller.signal);
@@ -339,7 +355,7 @@ export class OutboxDispatcher {
       if (!receipt || !['completed','failed','cancelled','unknown'].includes(receipt.status) || !receipt.evidence || typeof receipt.evidence !== 'object') throw new Error('执行回执无效');
     } catch {
       receipt = {status:'unknown', evidence:{reason:'执行结果无法确认，须先对账'}};
-    } finally {this.gate.signal.removeEventListener('abort',cancel);const running=this.active.get(petId);this.active.delete(petId);running?.finish();}
+    } finally {this.gate.signal.removeEventListener('abort',cancel);this.active.delete(petId);finish();}
     // Once the ownership lease is lost, do not perform any more writes from
     // this process; the next owner will reconcile the durable dispatched row.
     if (this.gate.signal.aborted) throw new Error('写入租约已失去，行动结果须由新实例对账');

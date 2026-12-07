@@ -17,7 +17,8 @@ for(const kind of ['body.sleep','body.wake','care.feed','care.water'])test(`trus
   const result=channel.bridge.execute('main',{id:'action',type:kind,payload:{petId:'main',actionId:'action',parameters:{}}},new AbortController().signal);
   await new Promise(setImmediate);
   assert.ok(channel.view('main'));
-  channel.cancelPet('main','爸爸按住了身体');
+  if(kind==='care.feed')channel.cancelPet('main','桌面角色已断开',false);
+  else channel.cancelPet('main','爸爸按住了身体');
   assert.equal((await result).status,'cancelled');
   assert.equal(channel.view('main'),undefined);
  }finally{channel.close();}

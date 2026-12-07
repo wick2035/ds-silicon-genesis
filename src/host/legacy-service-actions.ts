@@ -9,7 +9,7 @@ import type {ActionCoordinator} from './action-coordinator.js';
 
 /** Manual requests are persisted before dispatch; a repeat key never replays a
  * dispatched or unknown operation. Actual success requires a trusted receipt. */
-export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promise<CanonicalEnvelope|null>},gate:PetGate,uow:UnitOfWork,actions:ActionCoordinator,dispatcher:OutboxDispatcher,planCuriosity?:CuriosityPlanner) {
+export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promise<CanonicalEnvelope|null>},gate:PetGate,uow:UnitOfWork,actions:ActionCoordinator,dispatcher:OutboxDispatcher,planCuriosity?:CuriosityPlanner,yieldToCare?:(petId:string)=>boolean) {
   const planning=new Map<string,Promise<Curiosity|null>>();
   return async(petId:string,input:Record<string,unknown>,origin:'user'|'autonomous'='user',requestSourceId?:string)=>{
     const key=input.key,command=input.command;
@@ -21,7 +21,8 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
     if(curiosity && (origin!=='user'||input.wishId!==undefined||input.ability!==undefined))throw Error('好奇探索请求无效');
     const kind=curiosity?'learning.observe':command.trim()==='/甜食'?'service.sweet':['/休息','/打盹'].includes(command.trim())?'body.sleep':command.trim()==='/醒来'?'body.wake':careCommands[command.trim()]??(/^\/冰箱\s+(?:我要|给我|买|取)?(?:一碗)?(?:大白饭|白饭|白米饭|米饭)[。！!]?$/u.test(command.trim().replace(/\s+/g,' '))?'service.buy-rice':/^\/吃(?:\s+(?:大白饭|白饭|白米饭|米饭))?$/u.test(command.trim())?'service.eat-rice':phone?(input.ability==='image'?'image.observe':'learning.observe'):null);
     if(!kind)throw Error('没有这个生活服务');
-    if(kind.startsWith('care.')&&origin!=='user')throw Error('照料须由用户手动发起');
+    const manualCare=kind.startsWith('care.');
+    if(manualCare&&origin!=='user')throw Error('照料须由用户手动发起');
     return gate.run(petId,async()=>{
       let state=await store.loadEnvelope(petId);if(!state||gate.signal.aborted)throw Error('生命状态不可用');
       const wish=typeof input.wishId==='string'?(state.legacy as any).wishes?.find((w:any)=>w.id===input.wishId):undefined;
@@ -44,9 +45,9 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
         if(!action && (!topic||!stillCurious(state.life,topic)))return {key,command,ok:true,status:'idle',message:'最近还没有新的问题想查。'};
       }
       if(action && (action.actionType!==kind || (action.parameters as any).legacyCommand!==command || (action.parameters as any).wishId!==input.wishId))throw Error('服务请求编号冲突');
-      if(kind.startsWith('care.') && (!action || action.status==='PROPOSED')) {
-        const result=actHumanity(state.humanity,kind.slice(5),Date.now());
-        if(!result.ok)throw Error(result.reason==='cooldown'?'刚照料过，请稍等一会儿再试':result.message||'当前不能照料');
+      if(kind==='care.feed' && (!action || action.status==='PROPOSED')) {
+        const result=actHumanity(state.humanity,'feed',Date.now(),{manualCare:'request'});
+        if(!result.ok)throw Error(result.message||'当前不能照料');
       }
       if(!action){
         if(input.wishId!==undefined && (!wish || wish.status!=='pending' || wish.topic!==phone?.[1].trim() || wish.ability!==input.ability || !['search','fetch','bili','image'].includes(wish.ability)))throw Error('念想或能力已变化');
@@ -68,14 +69,14 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
               ...(source?{causationId:source.eventId}:{}),occurredAt:now,receivedAt:now,evidenceLevel:'observed',
               payload:{actionId:id,kind,...(topic?{sourceIds:[topic.sourceId]}:{})}});
           }
-          draft.life.actions.push({id,petId,actionType:kind,parameters,priority:60,interruptPolicy:'safe-point',requiredCapabilities:[kind],expectedStateVersion:draft.version,sourceIds:origin==='user'?(topic?[sourceId,topic.sourceId]:[sourceId]):[],status:'PROPOSED',createdAt:now,updatedAt:now});
+          draft.life.actions.push({id,petId,actionType:kind,parameters,priority:manualCare?100:60,interruptPolicy:manualCare?'noninterruptible':'safe-point',requiredCapabilities:[kind],expectedStateVersion:draft.version,sourceIds:origin==='user'?(topic?[sourceId,topic.sourceId]:[sourceId]):[],status:'PROPOSED',createdAt:now,updatedAt:now});
           return actions.queueDraft(draft,id);});
         action=state.life.actions.find(a=>a.id===id);
       }
       if(!action)throw Error('服务状态不可用');
       if(action.status==='PENDING'||action.status==='PROPOSED'){
         if(action.status==='PROPOSED')await actions.queue(petId,id,state.version);
-        await dispatcher.dispatch(id);
+        await dispatcher.dispatch(id,undefined,manualCare?yieldToCare:undefined);
         state=await store.loadEnvelope(petId);
         action=state?.life.actions.find(a=>a.id===id);
       }
