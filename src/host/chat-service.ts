@@ -12,6 +12,7 @@ import {extractThought} from './thought-expression.js';
 import {checkSimulatedSpending,settleSimulatedSpending} from './simulated-spending.js';
 import { createHash } from 'node:crypto';
 import { redactDadNames } from '../../vendor/pet-plugins/behavior/memory-privacy.mjs';
+import { reactConversationAnger } from '../../vendor/dsh-pet/src/host/humanity.mjs';
 import { rebuildRelationships } from '../kernel/index.js';
 import { conversationContext, groundWorksiteReply, worksiteFacts } from './conversation-context.js';
 import { groundActionReply } from './reply-grounding.js';
@@ -115,6 +116,11 @@ export class CanonicalChat {
       const anchor=draft.life.events.find(e=>e.eventId===anchorId);
       const actor=input.channel==='desktop'?'dad':anchor?.actorId;
       const groupId=input.channel==='qq-group'?(anchor?.payload as Record<string,unknown>|undefined)?.groupId:undefined;
+      const qqMessage=input.channel==='qq-c2c'&&anchor?.source==='qq'&&anchor.type==='social.message'&&anchor.actorId==='dad'
+        ? anchor.payload as {scene?:string;text?:string}|undefined : undefined;
+      const privateText=input.channel==='desktop'?text:qqMessage?.scene==='c2c'?qqMessage.text:undefined;
+      if(typeof privateText==='string'&&!privateText.startsWith('/'))
+        draft.humanity=reactConversationAnger(draft.humanity,privateText,Date.parse(now));
       draft.life.events.push({eventId:userId,petId:input.petId,type:'conversation.user',source:input.channel,...(actor&&!(input.channel==='qq-group'&&(input.sourceEventIds?.length??0)>1)?{actorId:actor}:{}),occurredAt:now,receivedAt:now,evidenceLevel:'observed',payload:{text,channel:input.channel,...(input.sourceEventIds?.length?{sourceIds:[...input.sourceEventIds]}:{}),...(typeof groupId==='string'?{groupId}:{}),...(input.channel==='qq-group' && (input.sourceEventIds?.length??0)>1?{groupBatch:true}:{})},...(input.sourceEventIds?.length?{causationId:input.sourceEventIds[0]}:{})});
       const memoryMatch=/^(?:请)?(?:记住|记得)[:：，,\s]*(.{1,1000})$/us.exec(text);
       if(memoryMatch && actor==='dad') {const content=memoryMatch[1].trim();if(content){const memoryId='chat-memory:'+id;draft.life.memories.push({id:memoryId,kind:'semantic',content,sourceIds:[userId],evidenceLevel:'reported',valid:true,createdAt:now});if(/(?:我会|我答应|我承诺|我保证)/u.test(content))draft.life.commitments.push({id:'chat-commitment:'+id,description:content,status:'open',sourceIds:[userId]});}}

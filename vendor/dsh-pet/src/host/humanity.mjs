@@ -9,6 +9,12 @@ export const HUMAN_STATS = { stamina: '体力', energy: '精力', satiety: '饱�
 const humanClamp = (n) => Math.max(0, Math.min(100, Number.isFinite(n) ? n : 0));
 const humanHour = (ts) => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', hourCycle: 'h23' }).format(new Date(ts)));
 const humanNight = (ts) => { const h = humanHour(ts); return h >= 23 || h < 7 || (h >= 12 && h < 14); };
+const angerCeiling = 90;
+
+function addAnger(emotions, amount) {
+  const headroom = Math.max(0, angerCeiling - emotions.anger);
+  emotions.anger = humanClamp(emotions.anger + amount * headroom / angerCeiling);
+}
 
 // Saved injury time and pain govern the body, independently of a speech bubble.
 export function injuryPosture(s, now = Date.now()) {
@@ -134,6 +140,54 @@ export function sensitivityCue(detail) {
   return null;
 }
 
+const reportedSpeech = /^(?:据说|听说|我听(?:说|到|见)|转述|引用|(?:请)?记住|例如|比如|假设|要是有人|如果有人|故事里|(?:他|她|爸爸|那只猫|对方|群友|有人|别人)(?:刚才|之前|曾经|以前|没(?:有)?)?(?:说|骂|问|转述|威胁)|我(?:刚才|之前|以前)?(?:说过|曾说|转述))/u;
+const disavowedHostility = [
+  /(?:不会|不是要|并非要|没有要|没想过|没打算|不打算|不想|不舍得|不能|别|不要|没有|不|没)(?:再|真的|去)?(?:打|揍|踹|摔|扔|骂|收拾|欺负|折磨|让你|叫你)/u,
+  /(?:不会|不想|不再|没想|没有|绝不)(?:再)?把(?:你|大肥鱼)/u,
+  /(?:你|大肥鱼)(?:真|根本|才|一点也)?(?:不|没|并非|一点都不)(?:是|那么|这么)?(?:没用|废物|垃圾|蠢|笨)/u,
+  /(?:不是|并非|没有|没)(?:在)?(?:说|骂|指)(?:你|大肥鱼)/u,
+];
+const directThreats = [
+  /(?:让|叫)(?:你|大肥鱼)(?![的家爸妈爷奶哥姐弟妹朋同])(?:(?!不再|不疼|不痛|没疼|舒服|好受|减轻|缓解|止痛).){0,18}(?:疼|痛不欲生|挨揍|挨打|受罪|生不如死)/u,
+  /(?:疼|痛)死你(?![的爸妈])|你(?![的家爸妈爷奶哥姐弟妹朋同]).{0,14}被我(?:打|揍|踹|折磨)|(?:敢|再)告状.{0,12}(?:下场|收拾|挨打)/u,
+  /(?:我.{0,10}|就|^)(?:打|揍|踹|摔|扔|收拾|折磨)(?:死|伤|残|趴|哭)?(?:你|大肥鱼)(?![的家爸妈爷奶哥姐弟妹朋同个通]|电话|一下招呼)/u,
+  /把(?:你|大肥鱼)(?:打|揍|踹|摔|折磨)(?:死|残|伤|趴|哭|一顿|到.{0,8}(?:哭|疼))/u,
+];
+const directInsults = [
+  /(?:你|大肥鱼)(?:就|也|真|可|太|是|个|这|只|条|的|简直|根本|不过|一){0,9}(?:没用|废物|垃圾|恶心|蠢[货鱼蛋]|蠢死了|笨死了|傻[逼子]|贱[货鱼])/u,
+  /(?:讨厌你|丢掉你|羞辱你)(?![的家爸妈爷奶哥姐弟妹朋同])|不要你(?:了|啦|$)|^(?:(?:你)?给我滚(?:开|远点)?|滚开|滚远点|废物|蠢货|傻逼)$/u,
+];
+const apology = /^(?:(?:我|爸爸|真的|真心|向你|跟你|给你|刚才|那我|先说一句|为刚才.{0,12}向你)\s*)*(?:对不起|抱歉|道歉|我错了)(?:$|[呀啊了啦哦\s]|刚才|不该|伤到|让你|以后|我[会不])/u;
+
+function conversationAnger(text) {
+  const spoken = text.normalize('NFKC')
+    .replace(/“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"\n]*"|'[^'\n]*'|`[^`]*`/gu, '\n')
+    .replace(/^\s*>[^\n]*/gmu, '');
+  if (/^\s*(?:开个玩笑|开玩笑|只是逗你|逗你玩|闹着玩)|(?:开玩笑的|逗你玩的|闹着玩的)[\s。.!！?？~～]*$/u.test(spoken)) return 0;
+  let insult = false, apologized = false;
+  for (const sentence of spoken.split(/[。.!?;；\n]/u)) {
+    if (reportedSpeech.test(sentence.trim())) continue;
+    for (const piece of sentence.split(/[,，]/u)) {
+      const clause = piece.trim();
+      if (!clause || reportedSpeech.test(clause)) continue;
+      if (apology.test(clause)) apologized = true;
+      if (disavowedHostility.some(pattern => pattern.test(clause))) continue;
+      if (directThreats.some(pattern => pattern.test(clause))) return 26;
+      if (directInsults.some(pattern => pattern.test(clause))) insult = true;
+    }
+  }
+  return insult ? 14 : apologized ? -8 : 0;
+}
+
+export function reactConversationAnger(input, text, now = Date.now()) {
+  const change = conversationAnger(text);
+  if (!change || !input.stats || !input.emotions) return input;
+  const state = advanceHumanity(input, now);
+  if (change > 0) addAnger(state.emotions, change);
+  else state.emotions.anger = humanClamp(state.emotions.anger + change);
+  return state;
+}
+
 export function socialPrompt(s, now = Date.now()) {
   const duration = ms => ms < 3600000 ? `${Math.floor(ms / 60000)}分钟` : ms < 86400000 ? `${Math.floor(ms / 3600000)}小时` : `${Math.floor(ms / 86400000)}天${Math.floor(ms % 86400000 / 3600000)}小时`;
   const gap = Number.isFinite(s.lastInteraction) ? Math.max(0, now - s.lastInteraction) : null;
@@ -196,7 +250,9 @@ export function advanceHumanity(input, now = Date.now()) {
     const decay = Math.exp(-h / 1.3);
     for (const k of Object.keys(s.emotions)) {
       const pulse = (s.responses || []).reduce((sum, r) => sum + (r.kind === 'pulse' ? (r.emotions?.[k] || 0) * responseLevel(r, end) : 0), 0);
-      s.emotions[k] = humanClamp(target[k] + (s.emotions[k] - pulse - target[k]) * decay + pulse);
+      const aboveBaseline = s.emotions[k] - pulse - target[k];
+      const retention = k === 'anger' && aboveBaseline > 0 ? Math.pow(.5, h * 6) : decay;
+      s.emotions[k] = humanClamp(target[k] + aboveBaseline * retention + pulse);
     }
     if (s.satisfaction) for (const k of Object.keys(s.satisfaction)) s.satisfaction[k] *= Math.exp(-h / 1.5);
     if (s.sensitivity) s.sensitivity.hurt = humanClamp(s.sensitivity.hurt * Math.exp(-h / .75));
@@ -293,7 +349,7 @@ export function reactHumanity(input, event, now = Date.now(), detail = '') {
   if (!['sleep', 'wake', 'chat'].includes(event) && (s.cooldowns['event-' + event] || 0) > now) return s;
   const b = s.stats, e = s.emotions;
   const beforeEmotions = { ...e };
-  let memory;
+  let memory, anger = 0;
   if (event === 'chat') {
     const text = String(detail).slice(0, 2000);
     b.energy -= .6; b.affection += .15; humanContact(s, now);
@@ -318,7 +374,9 @@ export function reactHumanity(input, event, now = Date.now(), detail = '') {
     const speed = event === 'utensil' ? Math.min(2500, Math.max(0, Number(detail?.speed) || 0)) : 0;
     const strength = event === 'knock' ? 3 + count * .75 : Math.max(.5, Math.min(13, speed / 160 * (detail.kind === 'basin' ? 1.35 : .7)));
     addResponse(s, now, 'pulse', { stats: { pain: strength, stress: strength * .7 } }, 3, 150); b.comfort -= strength * .7; b.security -= 1; b.stamina -= 1;
-    e.sadness += strength; e.fear += strength * .45; e.anger += 2;
+    e.sadness += strength; e.fear += strength * .45;
+    if (event === 'knock') anger = 10 + count;
+    else e.anger += 2;
     const origin = event === 'knock' ? 'user-knock' : detail.origin === 'user-drag' ? 'user-drag' : detail.origin === 'user-throw' ? 'user-throw' : 'unknown';
     const prop = detail?.kind === 'basin' ? '盆' : '碗';
     memory = event === 'knock' ? '爸爸快速连点敲了我的脑袋，疼得缩起尾巴' : origin === 'user-drag' ? `爸爸拖动的${prop}碰到了我，有点疼` : origin === 'user-throw' ? `爸爸扔出的${prop}碰到了我，有点疼` : `被${prop}碰到了，想缓一会儿`;
@@ -332,10 +390,16 @@ export function reactHumanity(input, event, now = Date.now(), detail = '') {
     const severity = Math.max(0, Math.min(1, (detail.speed - 200) / 1875));
     addResponse(s, now, 'pulse', { stats: { pain: 9 + 70 * severity ** 1.25, stress: 4 + 14 * severity } }, 3, 250);
     b.stamina -= 2 * strength; b.comfort -= 3 * strength;
-    e.fear += 4 * strength; e.sadness += 5 * strength; e.anger += strength;
+    e.fear += 4 * strength; e.sadness += 5 * strength;
     const place = { left: '屏幕左边', right: '屏幕右边', ceiling: '屏幕上沿', floor: '屏幕底边' }[detail.edge];
     const origin = detail.origin === 'user-throw' ? 'user-throw' : 'unknown';
-    if (origin === 'user-throw') { b.security -= 2 * strength; e.anger += 1.5 * strength; }
+    if (origin === 'user-throw') b.security -= 2 * strength;
+    if (origin === 'user-throw' && detail.speed >= 550) {
+      if ((s.cooldowns['anger-throw'] || 0) <= now) {
+        anger = 10 + 14 * Math.min(1, (detail.speed - 550) / 1525);
+        s.cooldowns['anger-throw'] = now + 1200;
+      }
+    } else e.anger += origin === 'user-throw' ? 2.5 * strength : strength;
     memory = origin === 'user-throw' ? '爸爸把我甩出去后撞到' + place + '，疼得哭了' : '撞到' + place + '，疼得哭了，起因不清楚';
     s.lastThought = origin === 'user-throw' ? '爸爸，你把我扔出去撞疼了……让我缓缓' : detail.speed >= 1200 ? '呜哇——嗷！撞疼了……呜呜呜' : '呜呜……撞疼了，让我缓一会儿';
     s.cryingUntil = now + Math.min(14000, 4750 + detail.speed * 2.25);
@@ -345,6 +409,7 @@ export function reactHumanity(input, event, now = Date.now(), detail = '') {
   else if (event === 'wake') { s.sleeping = false; s.restingUntil = 0; s.awakeUntil = now + 30 * 60000; memory = '伸了伸尾巴，醒来了'; }
   else return s;
   easeEmotions(s, beforeEmotions, now);
+  if (anger) addAnger(e, anger);
   s.cooldowns['event-' + event] = now + (event === 'collision' ? 80 : event === 'knock' ? 450 : event === 'utensil' ? 800 : event === 'impact' ? 10000 : event === 'chat' ? 3000 : 1000);
   for (const k of Object.keys(b)) b[k] = humanClamp(b[k]);
   for (const k of Object.keys(e)) e[k] = humanClamp(e[k]);
