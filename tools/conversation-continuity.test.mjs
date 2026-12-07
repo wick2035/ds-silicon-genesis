@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {privateConversationHistory,recentPrivateActivity,privateConversationThread,groupPrivateContinuity,historicalMemory} from '../dist/host/conversation-history.js';
 import {createLegacyResponses} from '../dist/host/legacy-responses.js';
 import {CanonicalChat} from '../dist/host/chat-service.js';
+import {CanonicalMemoryRetrieval} from '../dist/host/memory-retrieval.js';
 import {CompanionStore} from '../vendor/pet-plugins/behavior/core.mjs';
 
 const event=(id,type,text,seconds,extra={})=>({eventId:id,type,source:'desktop',occurredAt:new Date(Date.UTC(2026,10,15,9,7,seconds)).toISOString(),payload:{text},...extra});
@@ -99,6 +100,39 @@ test('ordinary chat includes interaction reactions as its own prior speech',asyn
   const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
   assert.equal(await chat.turn({petId:'main',requestId:'continuity',channel:'desktop',actorId:'dad',text:'你到底吃没吃？'},f.gate.signal),'吃完啦，还想吃而已。');
   assert.equal(calls,1);
+});
+
+test('private chat verifies a quoted post, carries it into an authorship follow-up, and keeps the current topic in recall',async()=>{
+  const f=fixture();
+  const post='本鱼给自己取名叫饭团，因为本鱼又白又软又圆，还最馋白饭。';
+  const priorPost='本鱼在稻田看见了小苗。';
+  f.state.life.events.push(event('chat-user:naming','conversation.user','现在告诉我',-20),
+    event('chat-assistant:naming','conversation.assistant','那本鱼就叫“饭团”吧——既有白饭，又圆滚滚一团。',-18,{causationId:'chat-user:naming'}),
+    event('moment:naming','self.moment',post,-10,{source:'model',payload:{text:post,context:'和爸爸聊了一会儿',sourceIds:['chat-assistant:naming','memo:naming']}}),
+    event('moment:prior','self.moment',priorPost,-11,{source:'model',payload:{text:priorPost,context:'在稻田干了活',sourceIds:['prop']}}));
+  f.state.life.memories.push({id:'memo:naming',kind:'episodic',content:'她想起取名字',sourceIds:['chat-assistant:naming'],valid:true,createdAt:f.state.life.events[0].occurredAt});
+  const prompts=[],queries=[];
+  const retrieval=new CanonicalMemoryRetrieval({});
+  const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{embodiedTools:true,async *stream(o){
+    prompts.push(o.system);yield {type:'text',text:'我知道啦。'};
+  }}};
+  const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async(_id,query,state,signal)=>{
+    queries.push(query);return retrieval.searchSnapshot({...state,petId:'main'},query,8,{signal});
+  });
+  const send=(requestId,text)=>chat.turn({petId:'main',requestId,channel:'desktop',actorId:'dad',text},f.gate.signal);
+  await send('nickname','大肥肥肥鱼饭团饭团 哦鲸鲸！！！');
+  assert.equal(queries[0],'大肥肥肥鱼饭团饭团 哦鲸鲸！！！');
+  assert.match(prompts[0],/有记录的历史称呼：.*那本鱼就叫“饭团”吧/);
+  await send('quote',`关于你这条说说「${post}」，\n你写得真好`);
+  assert.match(prompts[1],/本轮引用说说：\{"author":"大肥鱼","publishedAt":.*?又白又软又圆/);
+  assert.ok(f.state.life.events.at(-1).payload.sourceIds.includes('moment:naming'));
+  assert.ok(f.state.life.events.at(-1).payload.sourceIds.includes('memo:naming'));
+  assert.ok(privateConversationHistory(f.state.life).some(e=>e.eventId===f.state.life.events.at(-1).eventId));
+  await send('quote-follow-up','你自己写的');
+  assert.match(prompts[2],/上一轮引用说说：.*又白又软又圆/);
+  assert.doesNotMatch(prompts[2].split('上一轮引用说说：')[1],/小苗/);
+  await send('unverified-quote','关于你这条说说「别人的文案」，\n是你写的吗');
+  assert.match(prompts[3],/本轮引用说说：这段引文没有匹配到唯一有效的发布记录/);
 });
 
 test('group context keeps speech attribution and delivery while source IDs remain in the stored turn',async()=>{

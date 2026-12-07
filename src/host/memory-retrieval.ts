@@ -1,7 +1,7 @@
 import type {Memory,LifeState,CognitiveWorkspace} from '../kernel/types.js';
 import type {Queryable} from '../storage/postgres.js';
 import {speechSources} from '../kernel/speech-provenance.js';
-import {lexicalRecall,recallDocuments,recalledMemory,recallTerms,type RecallDocument} from './memory-associations.js';
+import {lexicalRecall,matchingSelfNaming,recallDocuments,recalledMemory,recallTerms,type RecallDocument} from './memory-associations.js';
 import type {LocalReranker} from './local-reranker.js';
 import type {MemoryIndex} from './memory-index.js';
 import type {MemoryEmbedding} from './memory-embedding.js';
@@ -32,7 +32,9 @@ export class CanonicalMemoryRetrieval {
     const measure=async<T>(name:string,work:()=>Promise<T>)=>{const started=performance.now();try{return await abortable(work(),signal);}finally{if(options.diagnostics)options.diagnostics.stages['recall.'+name]=performance.now()-started;}};
     const finish=(ranked:RecallDocument[])=>{
       const episode=asksAboutForcedWork(query)?docs.filter(d=>d.memory?.id.startsWith('worksite-episode:')).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0]:undefined;
-      return (episode?[episode,...ranked.filter(d=>d.id!==episode.id&&!d.sourceIds.some(id=>episode.sourceIds.includes(id)))]:ranked).slice(0,limit).map(recalledMemory);
+      const evidence=[...(episode?[episode]:[]),...matchingSelfNaming(docs,query)];
+      const sources=new Set(evidence.flatMap(d=>d.sourceIds));
+      return [...evidence,...ranked.filter(d=>!d.sourceIds.some(id=>sources.has(id))&&!evidence.some(primary=>primary.id===d.id))].slice(0,limit).map(recalledMemory);
     };
     const pipeline=async()=>{
       const [semantic,ids]=await Promise.all([

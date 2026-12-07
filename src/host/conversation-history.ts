@@ -2,15 +2,17 @@ import {isOwnerPrivateConversation} from './chat-identity.js';
 import {speechSources} from '../kernel/speech-provenance.js';
 import type {LifeState,Memory} from '../kernel/types.js';
 
-type RecordState=Pick<LifeState,'events'|'invalidSources'>;
+type RecordState=Pick<LifeState,'events'|'invalidSources'> & Partial<Pick<LifeState,'memories'>>;
 
 /** Speech from every private surface shares one timeline. Group speech stays private to its group. */
 export function privateConversationHistory(state:RecordState, excludeIds:string[]=[],limit=20) {
   const excluded=new Set(excludeIds), byId=new Map(state.events.map(e=>[e.eventId,e]));
+  const memories=new Set(state.memories?.filter(m=>m.valid).map(m=>m.id));
   const live=(id:string)=>byId.has(id)&&!Object.hasOwn(state.invalidSources,id);
+  const liveSource=(id:string)=>live(id)||memories.has(id)&&!Object.hasOwn(state.invalidSources,id);
   const events=state.events.filter(e=>isOwnerPrivateConversation(e)&&!excluded.has(e.eventId)&&live(e.eventId)&&
     (!e.causationId||live(e.causationId))&&
-    (!(e.payload as any)?.sourceIds||((e.payload as any).sourceIds as string[]).every(live))&&
+    (!(e.payload as any)?.sourceIds||((e.payload as any).sourceIds as string[]).every(liveSource))&&
     (e.type!=='conversation.user'||!e.actorId||e.actorId==='dad')&&
     typeof (e.payload as any)?.text==='string'&&(e.payload as any).text.trim()&&!(e.payload as any).silent);
   // Removing an incorrect reply must not erase the user's already-answered

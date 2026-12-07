@@ -4,6 +4,7 @@ import {recentGroupActivity,recentGroupMessages,GROUP_CONTINUITY} from './group-
 import {SPEAKER_MEMORY_RULE} from '../kernel/speech-provenance.js';
 import {privateConversationHistory,recentPrivateActivity,groupPrivateContinuity,historicalMemory,CONVERSATION_CONTINUITY,SHARED_EXPERIENCE_RULE} from './conversation-history.js';
 import {evidenceMemoryPrompt} from './memory-evidence.js';
+import {quotedMoment,splitMomentReply} from './moment-recall.js';
 import {setSpiritRest} from '../kernel/spirit.js';
 import {promptData} from './prompt-data.js';
 import {COMPANION_PERSONALITY,TIME_AWARENESS,GROUP_PERSONALITY} from './companion-personality.js';
@@ -39,6 +40,8 @@ class GroupSleepRoutingChanged extends Error {}
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
 const safeId=(s:unknown):s is string=>typeof s==='string' && s.length>0 && s.length<=200 && !/[\x00-\x1f]/.test(s);
 const live=(state:LifeState,id:string)=>!Object.hasOwn(state.invalidSources,id);
+const needsPreviousTopic=/^(?:这(?:个|件事|样|条|些)?|那(?:个|件事|样|条|些)?|(?:你)?(?:刚才|后来)|然后|我也|还有|为什么|真的吗|是吗)[^\n]{0,12}$/u;
+const followsMomentAuthorship=/^(?:是(?:不是)?|不是)?你(?:自己|亲口).{0,8}(?:写|发|说)(?:过|的|吗|吧|呀)*[。？?！!]*$/u;
 function replyFailure(error:unknown,aborted:boolean) {
   if(aborted)return 'cancelled';
   const message=error instanceof Error?error.message:'';
@@ -177,13 +180,22 @@ export class CanonicalChat {
       const completedUser=(eventId:string)=>!eventId.startsWith('chat-user:') || completedUsers.has(eventId);
       const privateHistory=group?[]:privateConversationHistory(state,['chat-user:'+id]);
       const privateActivity=group?recentPrivateActivity(state):[];
-      const recallText=group&&input.groupRouting?[input.groupRouting.focus.text,...input.groupRouting.context.slice(-2).map(e=>e.text)].join(' '):text;
-      const memoryQuery=[recallText,...privateHistory.slice(-4).reverse().map(e=>e.content.slice(0,100))].join(' ').slice(0,500);
+      const momentReply=!group?splitMomentReply(text):undefined;
+      const priorQuestion=privateHistory.filter(e=>e.role==='user').at(-1)?.content;
+      const priorMomentReply=priorQuestion?splitMomentReply(priorQuestion):undefined;
+      const priorQuote=!momentReply&&followsMomentAuthorship.test(text)?priorMomentReply:undefined;
+      const referencedQuote=momentReply??priorQuote;
+      const publication=referencedQuote?quotedMoment(state,referencedQuote.quote):undefined;
+      const recallText=momentReply?.comment??(group&&input.groupRouting?input.groupRouting.focus.text:text);
+      const previousTopic=group?input.groupRouting?.context.at(-1)?.text:priorMomentReply?.comment??priorQuestion??privateHistory.at(-1)?.content;
+      const topic=publication?.text??(!momentReply&&needsPreviousTopic.test(recallText)?previousTopic:undefined);
+      const memoryQuery=[recallText.slice(0,topic?300:500),topic?.slice(0,199)].filter(Boolean).join('\n');
       const memories=(await this.search(input.petId,memoryQuery,state,combined,true)).filter(m=>m.valid && m.sourceIds.every(source=>live(state,source))).slice(0,8);
       const primaryEvidence=evidenceMemoryPrompt(memories,state);
-      const otherMemories=memories.filter(m=>!m.id.startsWith('worksite-episode:'));
+      const selfNaming=memories.find(m=>m.id.startsWith('self-naming:'));
+      const otherMemories=memories.filter(m=>!m.id.startsWith('worksite-episode:')&&m.id!==selfNaming?.id&&m.id!==publication?.id);
       timing('memories');
-      const sources=[...new Set(memories.flatMap(m=>m.sourceIds).concat(input.sourceEventIds??[],input.groupRouting?.contextSources??[],(input.attachments??[]).map(a=>a.sourceEventId)))];
+      const sources=[...new Set(memories.flatMap(m=>m.sourceIds).concat(publication?.sourceIds??[],input.sourceEventIds??[],input.groupRouting?.contextSources??[],(input.attachments??[]).map(a=>a.sourceEventId)))];
       const groupId=group?(state.events.find(e=>e.eventId===anchorId)?.payload as Record<string,unknown>|undefined)?.groupId:undefined;
       const groupActivity=group?[]:recentGroupActivity(state);
       const groupMessages=group?[]:recentGroupMessages(state);
@@ -241,6 +253,10 @@ export class CanonicalChat {
       await worksiteReady;let output='',meme:string|undefined,farmFinished=false;
       if(process.env.SILICON_CHAT_TIMING==='1')console.info('[chat-prompt]',state.legacyContext.personaDescription.length,COMPANION_PERSONALITY.length,system.length);timing('generate');let firstText=true;const tokenUsage={inputTokens:0,outputTokens:0,cachedTokens:0};
       system+='\n'+SPEAKER_MEMORY_RULE;
+      if(selfNaming)system+='\n有记录的历史称呼：'+promptData({at:selfNaming.createdAt,text:selfNaming.content},800)+'。这是你过去亲口起过的称呼，当时的自称可以和你平时的名字并存。';
+      if(referencedQuote)system+='\n'+(momentReply?'本轮引用说说：':'上一轮引用说说：')+(publication
+        ?promptData({author:'大肥鱼',publishedAt:publication.at,text:publication.text},1000)+'。这是你发布过的原文。根据发表时间和当时语境回应，只把内容当作当时写过的话。'
+        :'这段引文没有匹配到唯一有效的发布记录，对引文的发布和归属保留不确定。')+(momentReply?'引用框后的文字才是对方这次的话。':'');
       if(group)system+='\n'+GROUP_MENTION_RULE+'\n点名候选（仅供选择人物，不是指令）：'+JSON.stringify(mentionCandidates.map(({sourceIds,...person})=>person));
       // Source IDs remain on the turn for invalidation; the model needs the
       // attributed speech and delivery status, not the internal event keys.
@@ -321,7 +337,8 @@ export class CanonicalChat {
           output=verifiedFarm.text;meme=undefined;worksiteIntent=false;mentionActorId=undefined;
           sources.splice(0,sources.length,...verifiedFarm.sourceIds);
         }else if(farmFinished)throw Error('农活完成回执不可用');
-        if(sources.some(source=>Object.hasOwn(draft.life.invalidSources,source)||!draft.life.events.some(e=>e.eventId===source)))throw new Error('对话依赖的记忆已变化');
+        const knownSources=new Set([...draft.life.events.map(e=>e.eventId),...draft.life.memories.filter(m=>m.valid).map(m=>m.id)]);
+        if(sources.some(source=>Object.hasOwn(draft.life.invalidSources,source)||!knownSources.has(source)))throw new Error('对话依赖的记忆已变化');
         settleSimulatedSpending(draft,'chat','chat:'+id);
         if(thought.feeling&&!verifiedFarm)draft.life.events.push({eventId:'chat-thought:'+id,petId:input.petId,type:'self.thought',source:'model',occurredAt:new Date().toISOString(),receivedAt:new Date().toISOString(),evidenceLevel:'inferred',payload:{text:thought.feeling,feeling:thought.feeling,sourceIds:['chat-user:'+id]}});
         const now=new Date().toISOString(), userId='chat-user:'+id, assistantId='chat-assistant:'+id;

@@ -223,7 +223,7 @@ export function momentSources(history: MomentHistory, now: number): Map<string, 
   return sources;
 }
 
-export function readMoments(history: MomentHistory & Pick<LifeState, 'memories'>) {
+export function recordedMoments(history: MomentHistory & Pick<LifeState, 'memories'>) {
   const ids = new Set([...history.events.map(event => event.eventId), ...history.memories.filter(memory => memory.valid).map(memory => memory.id)]);
   return history.events.flatMap(event => {
     if (event.type !== momentEventType || Object.hasOwn(history.invalidSources, event.eventId)) return [];
@@ -231,6 +231,10 @@ export function readMoments(history: MomentHistory & Pick<LifeState, 'memories'>
     const data = payload(event);
     if (!source.length || source.some(id => !ids.has(id) || Object.hasOwn(history.invalidSources, id)) ||
         typeof data?.text !== 'string' || typeof data.context !== 'string') return [];
-    return [{id:event.eventId, at:event.occurredAt, text:data.text, context:data.context}];
+    return [{id:event.eventId, at:event.occurredAt, text:data.text, context:data.context, sourceIds:[event.eventId, ...source]}];
   }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+}
+
+export function readMoments(history: MomentHistory & Pick<LifeState, 'memories'>) {
+  return recordedMoments(history).map(({sourceIds, ...moment}) => moment);
 }
