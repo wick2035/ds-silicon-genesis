@@ -7,11 +7,11 @@ INSERT INTO silicon_genesis.schema_version(version) VALUES (1) ON CONFLICT DO NO
 -- Preserve the physical row and all existing FK targets on a v1 upgrade.
 DO $$
 BEGIN
+  IF NOT pg_try_advisory_xact_lock(hashtextextended('silicon_genesis:writer',0)) THEN
+    RAISE EXCEPTION '应用正在使用存档，请退出后再更新存储';
+  END IF;
   IF to_regclass('silicon_genesis.life_state_base') IS NULL
      AND to_regclass('silicon_genesis.life_state') IS NOT NULL THEN
-    IF NOT pg_try_advisory_xact_lock(hashtextextended('silicon_genesis:writer',0)) THEN
-      RAISE EXCEPTION '应用正在使用存档，请退出后再更新聊天存储';
-    END IF;
     IF EXISTS (SELECT 1 FROM pg_class WHERE oid='silicon_genesis.life_state'::regclass
       AND (relrowsecurity OR relacl IS NOT NULL)) THEN
       RAISE EXCEPTION '存档有自定义访问控制，需要在升级时同步这些权限';
@@ -30,12 +30,48 @@ CREATE TABLE IF NOT EXISTS silicon_genesis.life_state_base (
   CHECK (jsonb_typeof(payload->'humanity') = 'object'),
   CHECK (jsonb_typeof(payload->'life') = 'object')
 );
--- The archive stays in its existing TOAST value across chat-only writes.
--- A regular full-state writer folds the short overlay back into the archive.
+-- Keep fast-changing fields in a bounded overlay and retain prior chat overlays.
 ALTER TABLE silicon_genesis.life_state_base ADD COLUMN IF NOT EXISTS chat_patch jsonb;
+ALTER TABLE silicon_genesis.life_state_base ADD COLUMN IF NOT EXISTS base_generation uuid;
+
+CREATE OR REPLACE FUNCTION silicon_genesis.mark_life_base_write() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.base_generation := gen_random_uuid();
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS life_base_write ON silicon_genesis.life_state_base;
+CREATE TRIGGER life_base_write BEFORE INSERT OR UPDATE OF payload ON silicon_genesis.life_state_base
+FOR EACH ROW EXECUTE FUNCTION silicon_genesis.mark_life_base_write();
+
+CREATE OR REPLACE FUNCTION silicon_genesis.apply_archive_delta(source jsonb, delta jsonb) RETURNS jsonb
+LANGUAGE plpgsql IMMUTABLE AS $$
+DECLARE
+  result jsonb;
+BEGIN
+  IF delta ? 'set' THEN
+    RETURN delta->'set';
+  ELSIF delta ? 'items' THEN
+    SELECT COALESCE(jsonb_agg(
+      CASE WHEN (delta->'items') ? slot.n::text
+        THEN silicon_genesis.apply_archive_delta(item.value, delta->'items'->slot.n::text)
+        ELSE item.value END ORDER BY slot.n), '[]'::jsonb)
+    INTO result
+    FROM generate_series(0, (delta->>'length')::int-1) AS slot(n)
+    LEFT JOIN jsonb_array_elements(source) WITH ORDINALITY AS item(value,ord) ON item.ord=slot.n+1;
+    RETURN result;
+  END IF;
+  SELECT COALESCE(jsonb_object_agg(key, silicon_genesis.apply_archive_delta(source->key, patch)), '{}'::jsonb)
+  INTO result FROM jsonb_each(delta->'fields') AS changes(key,patch);
+  RETURN (source - ARRAY(SELECT jsonb_array_elements_text(delta->'remove'))) || result;
+END $$;
+
 CREATE OR REPLACE VIEW silicon_genesis.life_state AS
 SELECT pet_id, COALESCE((chat_patch->>'version')::bigint,version) AS version,
-  CASE WHEN chat_patch IS NULL THEN payload ELSE
+  CASE WHEN chat_patch IS NULL THEN payload
+  WHEN chat_patch ? 'delta' THEN silicon_genesis.apply_archive_delta(payload,chat_patch->'delta')
+    || jsonb_build_object('version',chat_patch->'version')
+  ELSE
     payload || jsonb_build_object('version',chat_patch->'version',
       'legacy',(payload->'legacy') || (chat_patch->'legacy') ||
         CASE WHEN chat_patch->'turns'='{}'::jsonb THEN '{}'::jsonb ELSE jsonb_build_object(
@@ -69,6 +105,7 @@ DROP TRIGGER IF EXISTS life_state_write ON silicon_genesis.life_state;
 CREATE TRIGGER life_state_write INSTEAD OF INSERT OR UPDATE OR DELETE ON silicon_genesis.life_state
 FOR EACH ROW EXECUTE FUNCTION silicon_genesis.write_life_state();
 INSERT INTO silicon_genesis.schema_version(version) VALUES (5) ON CONFLICT DO NOTHING;
+INSERT INTO silicon_genesis.schema_version(version) VALUES (6) ON CONFLICT DO NOTHING;
 -- Immutable migration material. It is deliberately not interpreted as a new
 -- active state until the legacy stores have an audited mapping and cutover.
 CREATE TABLE IF NOT EXISTS silicon_genesis.legacy_import (

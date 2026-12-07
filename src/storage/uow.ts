@@ -6,7 +6,7 @@ import type { ActionReceipt } from '../kernel/types.js';
 
 export interface Client extends Queryable { release(): void }
 export type BodyObservationDraft=Omit<CanonicalEnvelope,'life'> & {life:Pick<CanonicalEnvelope['life'],'events'|'spirit'|'constraints'>};
-type EnvelopeWriter=(db:Queryable,previous:CanonicalEnvelope,next:CanonicalEnvelope)=>Promise<void>;
+type EnvelopeWriter=(db:Queryable,previous:CanonicalEnvelope,next:CanonicalEnvelope,archive?:ChatArchiveReader)=>Promise<void>;
 type BodyChange={change:(draft:BodyObservationDraft)=>void;committed?:()=>void;resolve:()=>void;reject:(reason:unknown)=>void};
 export interface Pool { connect(): Promise<Client> }
 export interface OutboxIntent { id: string; type: string; payload: Record<string, unknown> }
@@ -49,19 +49,24 @@ export class UnitOfWork {
       try {
         await client.query('BEGIN');
         try {
-          const {rows}=await client.query(`SELECT s.version::text, p."petId", p.humanity,
+          const current=this.archive?await this.archive.read(client,petId,true):undefined;
+          const row=this.archive?(current&&{
+            petId:current.petId,version:current.version,embedded_version:current.version,humanity:current.humanity,
+            legacy:{usage:current.legacy.usage??null,config:current.legacy.config??null},
+            life:{spirit:current.life.spirit??null,constraints:current.life.constraints,events:[]}
+          }):(await client.query(`SELECT s.version::text, p."petId", p.humanity,
             jsonb_build_object('usage',p.legacy->'usage','config',p.legacy->'config') AS legacy,
             jsonb_build_object('spirit',p.life->'spirit','constraints',p.life->'constraints','events','[]'::jsonb) AS life,
             p.version AS embedded_version
             FROM silicon_genesis.life_state s, LATERAL jsonb_to_record(s.payload)
               AS p("petId" text,version bigint,humanity jsonb,legacy jsonb,life jsonb)
-            WHERE s.pet_id=$1 FOR UPDATE OF s`,[petId]);
-          const row=rows[0],version=Number(row?.version);
+            WHERE s.pet_id=$1 FOR UPDATE OF s`,[petId])).rows[0];
+          const version=Number(row?.version);
           if(row?.petId!==petId||!Number.isSafeInteger(version)||Number(row.embedded_version)!==version)throw Error('生命状态信封不一致');
           // Clicks and grip/release messages can arrive while the row is being
           // read. Apply them in their observed order using one archive update.
           this.bodyBatches.delete(petId);
-          let draft:BodyObservationDraft={petId,version,legacy:row.legacy,humanity:row.humanity,life:row.life};
+          let draft:BodyObservationDraft=structuredClone({petId,version,legacy:row.legacy,humanity:row.humanity,life:row.life});
           const accepted:BodyChange[]=[];
           for(const item of batch){
             const next=batch.length===1?draft:structuredClone(draft);
@@ -76,11 +81,11 @@ export class UnitOfWork {
               [petId,version,JSON.stringify(patch)]);
             await client.query('COMMIT');
             // Both input and charge are durable. Start the cloud request while
-            // the same exclusive writer folds them into the large archive.
+            // the same exclusive writer updates the canonical state.
             try{
               for(const item of accepted)item.committed?.();
               await client.query('BEGIN');
-              await writeObservation(client,petId,version,patch);
+              await writeObservation(client,petId,version,patch,this.archive);
               await client.query('DELETE FROM silicon_genesis.pending_body_observation WHERE pet_id=$1',[petId]);
               await client.query('COMMIT');
             }catch(error){
@@ -88,13 +93,14 @@ export class UnitOfWork {
               throw error;
             }
           }else{
-            await writeObservation(client,petId,version,patch);
+            await writeObservation(client,petId,version,patch,this.archive);
             await client.query('COMMIT');
           }
         }catch(error){await client.query('ROLLBACK');throw error;}
         if(this.listeners.size){
-          const {rows}=await client.query('SELECT payload FROM silicon_genesis.life_state WHERE pet_id=$1',[petId]);
-          for(const listener of this.listeners)try{listener(structuredClone(rows[0].payload));}catch{/* committed */}
+          const committed=this.archive?await this.archive.read(client,petId):
+            (await client.query('SELECT payload FROM silicon_genesis.life_state WHERE pet_id=$1',[petId])).rows[0]?.payload;
+          if(committed)for(const listener of this.listeners)try{listener(structuredClone(committed));}catch{/* committed */}
         }
       }finally{client.release();}
     });
@@ -121,12 +127,8 @@ export class UnitOfWork {
       if (draft.petId !== petId || draft.version !== expectedVersion) throw new Error('领域操作不得修改身份或版本');
       if (Object.hasOwn(draft.life, 'body') || Object.hasOwn(draft.life, 'emotions')) throw new Error('身体状态只能由身体域保存');
       draft.version++;
-      if(writeChanges&&this.archive){
-        await writeChanges(client,previous,draft);
-      }else if(this.archive){
-        // A full commit also collapses any pending chat overlay.
-        await client.query('UPDATE silicon_genesis.life_state_base SET version=$2,payload=$3::jsonb,chat_patch=NULL,updated_at=now() WHERE pet_id=$1',
-          [petId,draft.version,JSON.stringify(draft)]);
+      if(this.archive){
+        await (writeChanges??writeChatEnvelope)(client,previous,draft,this.archive);
       }else{
         await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1', [petId,draft.version,JSON.stringify(draft)]);
       }
@@ -137,7 +139,6 @@ export class UnitOfWork {
           VALUES($1,$2,$3,$4::jsonb,'pending')`, [intent.id,petId,intent.type,JSON.stringify(intent.payload)]);
       }
       await client.query('COMMIT');
-      if(this.archive&&!writeChanges)this.archive.remember(draft);
       for(const listener of this.listeners)try{listener(structuredClone(draft));}catch{/* visual observers cannot undo a committed transaction */}
       return draft;
     } catch (error) { await client.query('ROLLBACK'); throw error; }
@@ -162,13 +163,13 @@ export class OutboxDispatcher {
   hasExecutor(actionType:string):boolean { return this.executors.has(actionType); }
   async cancelUnavailable(petId:string,actionId:string):Promise<void> {
     await this.gate.run(petId,async()=>{const client=await this.pool.connect();try{
-      await client.query('BEGIN');const s=await client.query('SELECT version::text,payload FROM silicon_genesis.life_state WHERE pet_id=$1 FOR UPDATE',[petId]);
+      await client.query('BEGIN');const previous=await this.readForDispatch(client,petId,this.archive);
       const rows=await client.query('SELECT action_id,action_type,payload,state FROM silicon_genesis.outbox WHERE action_id=$1 AND pet_id=$2 FOR UPDATE',[actionId,petId]);const row=rows.rows[0];
-      if(!row||row.state!=='pending'||this.executors.has(row.action_type)||s.rows.length!==1)throw Error('待执行状态已变化');
-      const draft=structuredClone(s.rows[0].payload) as CanonicalEnvelope;if(draft.petId!==petId||draft.version!==Number(s.rows[0].version))throw Error('生命状态不一致');
+      if(!row||row.state!=='pending'||this.executors.has(row.action_type))throw Error('待执行状态已变化');
+      const draft=structuredClone(previous);
       const intent={id:row.action_id,type:row.action_type,payload:row.payload},receipt:ExecutionReceipt={status:'cancelled',evidence:{reason:'行动执行器不可用'}};
       this.lifecycle.complete(draft,intent,receipt);draft.version++;
-      await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1',[petId,draft.version,JSON.stringify(draft)]);
+      await this.writeDispatch(client,previous,draft,this.archive);
       await client.query("UPDATE silicon_genesis.outbox SET state='cancelled',receipt=$2::jsonb,updated_at=now() WHERE action_id=$1",[actionId,JSON.stringify(receipt)]);await client.query('COMMIT');this.notify(draft);
     }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}});
   }
@@ -179,7 +180,8 @@ export class OutboxDispatcher {
   constructor(private readonly pool: Pool,
     private readonly executors: ReadonlyMap<string, (petId: string, intent: OutboxIntent, signal: AbortSignal) => Promise<ExecutionReceipt>>,
     private readonly gate: PetGate, private readonly lifecycle: ActionLifecycle,
-    private readonly reconcilers: ReadonlyMap<string, (petId: string, intent: OutboxIntent, signal: AbortSignal) => Promise<ActionReceipt | null>>) {}
+    private readonly reconcilers: ReadonlyMap<string, (petId: string, intent: OutboxIntent, signal: AbortSignal) => Promise<ActionReceipt | null>>,
+    private readonly archive?:ChatArchiveReader) {}
 
   /** Called after an authenticated pause/revocation request has been checked,
    * before it waits on the per-pet gate. Only interruptible work is aborted;
@@ -208,14 +210,13 @@ export class OutboxDispatcher {
       const client = await this.pool.connect();
       try {
         await client.query('BEGIN');
-        const state = await client.query('SELECT version::text,payload FROM silicon_genesis.life_state WHERE pet_id=$1 FOR UPDATE', [petId]);
+        const previous=await this.readForDispatch(client,petId,this.archive);
         const current = await client.query('SELECT state FROM silicon_genesis.outbox WHERE action_id=$1 AND pet_id=$2 FOR UPDATE', [actionId,petId]);
-        if (state.rows.length !== 1 || current.rows[0]?.state !== 'unknown') throw new Error('行动状态已变化');
-        const draft = structuredClone(state.rows[0].payload) as CanonicalEnvelope;
-        if (draft.petId !== petId || draft.version !== Number(state.rows[0].version)) throw new Error('生命状态信封不一致');
+        if (current.rows[0]?.state !== 'unknown') throw new Error('行动状态已变化');
+        const draft=structuredClone(previous);
         this.lifecycle.reconcile(draft,intent,receipt);
         draft.version++;
-        await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1', [petId,draft.version,JSON.stringify(draft)]);
+        await this.writeDispatch(client,previous,draft,this.archive);
         await client.query('UPDATE silicon_genesis.outbox SET state=$2,receipt=$3::jsonb,updated_at=now() WHERE action_id=$1', [actionId,receipt.status.toLowerCase(),JSON.stringify(receipt)]);
         await client.query('COMMIT');
         this.notify(draft);
@@ -237,17 +238,15 @@ export class OutboxDispatcher {
       const client = await this.pool.connect();
       try {
         await client.query('BEGIN');
-        const state = await client.query('SELECT version::text,payload FROM silicon_genesis.life_state WHERE pet_id=$1 FOR UPDATE', [row.pet_id]);
+        const previous=await this.readForDispatch(client,row.pet_id,this.archive);
         const action = await client.query('SELECT action_id,action_type,payload,state FROM silicon_genesis.outbox WHERE action_id=$1 AND pet_id=$2 FOR UPDATE', [row.action_id,row.pet_id]);
         if (!action.rows.length || action.rows[0].state !== 'dispatched') { await client.query('ROLLBACK'); return; }
-        if (state.rows.length !== 1) throw new Error('生命状态不存在');
-        const draft = structuredClone(state.rows[0].payload) as CanonicalEnvelope;
-        if (draft.petId !== row.pet_id || draft.version !== Number(state.rows[0].version)) throw new Error('生命状态信封不一致');
+        const draft=structuredClone(previous);
         const intent = {id:action.rows[0].action_id,type:action.rows[0].action_type,payload:action.rows[0].payload};
         const receipt: ExecutionReceipt = {status:'unknown',evidence:{reason:'进程退出时执行结果未确认，须先对账'}};
         this.lifecycle.complete(draft,intent,receipt);
         draft.version++;
-        await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1', [row.pet_id,draft.version,JSON.stringify(draft)]);
+        await this.writeDispatch(client,previous,draft,this.archive);
         await client.query("UPDATE silicon_genesis.outbox SET state='unknown',receipt=$2::jsonb,updated_at=now() WHERE action_id=$1", [row.action_id,JSON.stringify(receipt)]);
         await client.query('COMMIT'); this.notify(draft); count++;
       } catch (error) { await client.query('ROLLBACK'); throw error; }
@@ -256,7 +255,7 @@ export class OutboxDispatcher {
     return count;
   }
 
-  async dispatch(actionId: string, archive?:ChatArchiveReader): Promise<ExecutionReceipt> {
+  async dispatch(actionId: string, archive=this.archive): Promise<ExecutionReceipt> {
     const lookup = await this.pool.connect();
     let petId: string;
     try {
@@ -279,6 +278,12 @@ export class OutboxDispatcher {
     return current;
   }
 
+  private async writeDispatch(client:Client,previous:CanonicalEnvelope,draft:CanonicalEnvelope,archive?:ChatArchiveReader){
+    if(archive)await writeChatEnvelope(client,previous,draft,archive);
+    else await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1',
+      [draft.petId,draft.version,JSON.stringify(draft)]);
+  }
+
   private async dispatchOwned(petId: string, actionId: string, archive?:ChatArchiveReader): Promise<ExecutionReceipt> {
     while(this.active.has(petId)) {
       const running=this.active.get(petId)!;
@@ -287,8 +292,7 @@ export class OutboxDispatcher {
     }
     const persist=async(client:Client,previous:CanonicalEnvelope,draft:CanonicalEnvelope)=>{
       draft.version++;
-      if(archive)await writeChatEnvelope(client,previous,draft);
-      else await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1',[petId,draft.version,JSON.stringify(draft)]);
+      await this.writeDispatch(client,previous,draft,archive);
     };
     const client = await this.pool.connect();
     let intent: OutboxIntent, policy='noninterruptible';

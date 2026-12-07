@@ -1,0 +1,54 @@
+/** A change against the stored JSON snapshot. Array entries use zero-based indices. */
+export type ArchiveDelta =
+  | {set:unknown}
+  | {fields:Record<string,ArchiveDelta>; remove?:string[]}
+  | {items:Record<string,ArchiveDelta>; length:number};
+
+export function archiveDelta(before:unknown,after:unknown):ArchiveDelta|undefined {
+  if (before===after) return;
+  if (Array.isArray(before)&&Array.isArray(after)) {
+    const items:Record<string,ArchiveDelta>={};
+    for (let index=0;index<after.length;index++) {
+      const change=archiveDelta(index<before.length?before[index]??null:undefined,after[index]??null);
+      if (change) items[index]=change;
+    }
+    if (before.length!==after.length||Object.keys(items).length) return {items,length:after.length};
+    return;
+  }
+  if (isRecord(before)&&isRecord(after)) {
+    const entries:[string,ArchiveDelta][]=[];
+    for (const key of Object.keys(after)) {
+      if (after[key]===undefined) continue;
+      const change=archiveDelta(Object.hasOwn(before,key)?before[key]:undefined,after[key]);
+      if (change) entries.push([key,change]);
+    }
+    const remove=Object.keys(before).filter(key=>before[key]!==undefined&&
+      (!Object.hasOwn(after,key)||after[key]===undefined));
+    if (entries.length||remove.length) return {fields:Object.fromEntries(entries),...(remove.length?{remove}:{})};
+    return;
+  }
+  return {set:after};
+}
+
+export function applyArchiveDelta(before:unknown,change:ArchiveDelta):unknown {
+  if ('set' in change) return change.set;
+  if ('items' in change) {
+    const result=(before as unknown[]).slice(0,change.length);
+    for (const [key,item] of Object.entries(change.items)) {
+      const index=Number(key);
+      result[index]=applyArchiveDelta(result[index],item);
+    }
+    return result;
+  }
+  const result={...before as Record<string,unknown>};
+  for (const key of change.remove??[]) delete result[key];
+  for (const [key,item] of Object.entries(change.fields)) {
+    const previous=Object.hasOwn(result,key)?result[key]:undefined;
+    Object.defineProperty(result,key,{value:applyArchiveDelta(previous,item),enumerable:true,writable:true,configurable:true});
+  }
+  return result;
+}
+
+function isRecord(value:unknown):value is Record<string,unknown> {
+  return value!==null&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype;
+}

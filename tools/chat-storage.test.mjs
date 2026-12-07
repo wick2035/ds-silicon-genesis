@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {writeChatEnvelope,ChatArchiveReader} from '../dist/storage/chat-write.js';
+import {recoverBodyObservations} from '../dist/storage/impact-journal.js';
 
 import {OutboxDispatcher,UnitOfWork} from '../dist/storage/uow.js';
 import {CanonicalQQ} from '../dist/host/qq-canonical.js';
@@ -55,6 +56,62 @@ test('chat deltas survive rereads, roll back atomically and fold into a normal w
     assert.deepEqual(await reader.read(db,'main'),expected);
     await db.query('DELETE FROM silicon_genesis.life_state WHERE pet_id=$1',['main']);
     assert.equal(await reader.read(db,'main'),null);
+}));
+
+test('normal commits and recovery store small deltas over a legacy chat overlay',{skip:!config},()=>withTempArchive(async db=>{
+  const {petId,version,body,emotions,...life}=createInitialState('main',new Date().toISOString());
+  const initial={petId,version,life,legacy:{archive:'old'.repeat(200000),settings:{keep:true,remove:true}},humanity:{}};
+  await db.query('INSERT INTO silicon_genesis.life_state(pet_id,version,payload) VALUES ($1,0,$2)',[petId,initial]);
+  await db.query('UPDATE silicon_genesis.life_state_base SET chat_patch=$1 WHERE pet_id=$2',[
+    {version:1,legacy:{chat:'old format'},life:{},events:[{type:'old.event'}],turns:{}},petId]);
+  await db.query('CREATE TEMP TABLE pending_body_observation(pet_id text PRIMARY KEY,base_version bigint,patch jsonb)');
+  const pool={connect:async()=>({...db,release(){}})},gate={run:(_id,fn)=>fn()};
+  const archive=new ChatArchiveReader(),uow=new UnitOfWork(pool,gate,archive);
+  const base=async()=>(await db.query('SELECT version,base_generation,pg_column_size(chat_patch) AS patch_bytes FROM silicon_genesis.life_state_base')).rows[0];
+  const view=async()=>(await db.query('SELECT payload FROM silicon_genesis.life_state')).rows[0].payload;
+  const original=await base();
+  const current=await uow.apply(petId,1,draft=>{
+    delete draft.legacy.settings.remove;
+    draft.legacy.settings.keep=null;
+    draft.life.events[0]={type:'replaced'};
+    return {};
+  });
+  assert.equal(current.legacy.chat,'old format');
+  assert.deepEqual(await view(),current);
+  const observed={type:'observed'};
+  await db.query('INSERT INTO silicon_genesis.pending_body_observation VALUES ($1,$2,$3)',[
+    petId,current.version,{humanity:{gripped:true},legacy:{},life:{},events:[observed]}]);
+  await db.query('BEGIN');
+  await recoverBodyObservations(db,archive);
+  await db.query('COMMIT');
+  const recovered={...current,version:current.version+1,humanity:{gripped:true},
+    life:{...current.life,events:[...current.life.events,observed]}};
+  assert.deepEqual(await view(),recovered);
+  assert.deepEqual(await new ChatArchiveReader().read(db,petId),recovered);
+  assert.equal((await db.query('SELECT * FROM silicon_genesis.pending_body_observation')).rowCount,0);
+  const patched=await base();
+  assert.equal(patched.version,original.version);
+  assert.equal(patched.base_generation,original.base_generation);
+  assert.ok(patched.patch_bytes<2048);
+
+  // A sufficiently large change compacts the overlay. A cached read inside a
+  // failed transaction must not be reused by a retry at the same version.
+  await db.query('BEGIN');
+  const rolledBack={...recovered,version:recovered.version+1,legacy:{...recovered.legacy,large:'a'.repeat(270000)}};
+  assert.equal(await archive.write(db,recovered.version,rolledBack),true);
+  assert.deepEqual(await archive.read(db,petId),rolledBack);
+  await db.query('ROLLBACK');
+  assert.deepEqual(await view(),recovered);
+  const compacted=await uow.apply(petId,recovered.version,draft=>{
+    draft.legacy.large='b'.repeat(270000);
+    draft.life.events.length=1;
+    return {};
+  });
+  assert.deepEqual(await view(),compacted);
+  assert.deepEqual(await archive.read(db,petId),compacted);
+  assert.equal((await base()).patch_bytes,null);
+  assert.notEqual((await base()).base_generation,original.base_generation);
+  assert.equal(await archive.write(db,recovered.version,rolledBack),false);
 }));
 
 test('QQ reply, outbox and timeline agree across an intervening write and a platform refusal',{skip:!config},()=>withTempArchive(async db=>{

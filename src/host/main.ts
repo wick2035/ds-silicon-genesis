@@ -178,7 +178,7 @@ export async function main():Promise<void> {
     const reconcileRice=localRiceReconciler(store);
     const localRiceActions=['service.buy-rice','service.cook-rice','farm.buy-seeds'];
     const reconcileMeal=mealReconciler(store,receiptJournal);
-    const dispatcher=new OutboxDispatcher(lease,executors,lease,new CanonicalActionLifecycle(projectBody),new Map([...localRiceActions.map(kind=>[kind,reconcileRice] as const),['service.eat-rice',reconcileMeal]]));
+    const dispatcher=new OutboxDispatcher(lease,executors,lease,new CanonicalActionLifecycle(projectBody),new Map([...localRiceActions.map(kind=>[kind,reconcileRice] as const),['service.eat-rice',reconcileMeal]]),archive);
     recoverMeal=async value=>{
       const entry=typeof value?.petId==='string'&&typeof value?.actionId==='string'?receiptJournal.read(value.petId,value.actionId):null;
       if(!entry||entry.receipt.itemId!==value.itemId||entry.receipt.status!==value.status)return false;

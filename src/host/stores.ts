@@ -17,12 +17,16 @@ export async function openLifeStores(pool: Pool & Queryable, body: BodyProjectio
       throw new Error('新版尚未完成独立导入');
     const layout=await lease.query("SELECT to_regclass('silicon_genesis.life_state_base') IS NOT NULL AS available");
     const archive=layout.rows[0]?.available?new ChatArchiveReader():undefined;
+    if(archive){
+      const schema=await lease.query('SELECT 1 FROM silicon_genesis.schema_version WHERE version=6');
+      if(schema.rows.length===0)throw Error('存档存储需要升级，请先运行 tools/database.mjs schema');
+    }
     const journal=await lease.query("SELECT to_regclass('silicon_genesis.pending_body_observation') AS present");
     if(!journal.rows[0]?.present)await lease.query(await readFile(new URL('../../src/storage/impact-journal.sql',import.meta.url),'utf8'));
     const client=await lease.connect();
     try{
       await client.query('BEGIN');
-      await recoverBodyObservations(client);
+      await recoverBodyObservations(client,archive);
       await client.query('COMMIT');
     }catch(error){await client.query('ROLLBACK');throw error;}
     finally{client.release();}

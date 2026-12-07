@@ -137,6 +137,7 @@ export class PostgresKernelStore implements KernelStore {
         next.version !== expectedVersion + 1 || !next.legacy || !next.humanity || !next.life ||
         Object.hasOwn(next.life, 'body') || Object.hasOwn(next.life, 'emotions') || Object.hasOwn(next.life, 'legacyContext'))
       throw new Error('生命状态信封或版本无效');
+    if(this.archive)return this.archive.write(this.db,expectedVersion,next);
     const result = await this.db.query(
       `UPDATE silicon_genesis.life_state SET version=$3, payload=$4::jsonb, updated_at=now()
        WHERE pet_id=$1 AND version=$2 RETURNING pet_id`,
