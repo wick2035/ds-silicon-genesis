@@ -7,6 +7,14 @@
  */
 'use strict';
 
+const PET_HOLD_MS = 350;
+
+function isOverPetHead(sprite, event) {
+  const {left, top, width, height} = sprite.hit.getBoundingClientRect();
+  const x = event.clientX - left, y = event.clientY - top;
+  return x >= width * .2 && x <= width * .8 && y >= 0 && y <= height * .4;
+}
+
 Object.assign(PetSprite.prototype, {
   onPointerDown(e) {
     // 只认左键：右键进入拖拽判定会与右键菜单打架
@@ -27,6 +35,10 @@ Object.assign(PetSprite.prototype, {
     }
     // 抓取速度日志：stopThrow 之前读，否则飞行速度就没了；静止时记录 0
     const grabState = this.throwState;
+    this.petGestureReady = false;
+    const petPress = !grabState && !this.sleeping && !this.priorityCare &&
+      !isOpenShortcut(e) && isOverPetHead(this, e)
+      ? {id:e.pointerId, at:performance.now()} : null;
     console.log(
       '[dsh-pet] ' +
         new Date().toTimeString().slice(0, 8) +
@@ -106,6 +118,7 @@ Object.assign(PetSprite.prototype, {
     this.dragState.sling = sling;
     this.dragState.anchorX = this.pos.x + this.halfW;
     this.dragState.anchorY = this.pos.y + this.halfH;
+    this.dragState.petPress = petPress;
   },
 
   onPointerMove(e) {
@@ -142,6 +155,11 @@ Object.assign(PetSprite.prototype, {
     this.hit.classList.remove('dragging');
     this.stopDragFollow(); // 弹簧跟随立即停（位置定格在实时 this.pos）
     this.syncInputBusy(); // 拖拽结束：交还给常规判定（幂等，非拖拽时多调一次不发 IPC）
+    const press = d.petPress;
+    this.petGestureReady = Boolean(press && !wasDragging && e?.type === 'pointerup' &&
+      e.pointerId === press.id && !this.sleeping && !this.priorityCare && !isOpenShortcut(e) &&
+      performance.now() - press.at >= PET_HOLD_MS && isOverPetHead(this, e) &&
+      Math.hypot(toLocal(e.screenX) - d.sx, toLocal(e.screenY) - d.sy) < S.DRAG_THRESHOLD);
     // 提示复位：点击/拖拽期间收起，指针仍在命中区内就恢复。用 hitRect 而不是 getBoundingClientRect
     // ——命中区是窗口坐标里的权威几何，与 onMouseMove 同源。必须留在 syncInputBusy() 之后：
     // 源码守卫只扫本函数开头 400 字符找上报调用，插到前面会把上报挤出窗口。
@@ -370,9 +388,11 @@ Object.assign(PetSprite.prototype, {
 
   onClick(e) {
     const d = this.dragState;
+    const petGesture = this.petGestureReady;
+    this.petGestureReady = false;
     if (d.active || d.dragging || this.justDragged) return;
     // Ctrl（macOS 为 Cmd）+ 左键 = 呼出 DSH：与菜单首项同一动作，只是快捷键——
-    // 不播点击动画、也不参与积分，避免「摸一下宠物」变成「开窗口」。
+    // 不播点击动画、也不参与积分。
     if (isOpenShortcut(e)) {
       this.stopThrow();
       this.stopMove();
@@ -386,12 +406,14 @@ Object.assign(PetSprite.prototype, {
       this.stopMove();
       return;
     }
-    this.stopThrow(); // 点击飞行中的宠物 = 收手停住（再播点击回应）
+    this.stopThrow();
     this.stopMove();
+    if (!petGesture || this.petCarePending) return;
+    this.petCarePending = true;
     playClickSound();
     void this.requestCare('pet').catch(error=>{
       if(!this.ac.signal.aborted)this.showCareReaction(error.message);
-    });
+    }).finally(()=>{this.petCarePending=false;});
   },
 
   // 右键菜单（统一自绘组件：树与渲染都来自 shared-core 的同一份 menu 模块）

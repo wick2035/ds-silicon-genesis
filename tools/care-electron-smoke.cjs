@@ -80,7 +80,7 @@ app.whenReady().then(async()=>{
   `);
 
   for(const [index,kind] of ['bowl','basin','pet'].entries()){
-    await render(kind==='pet'?"sprite.onClick({})":`{
+    await render(kind==='pet'?"void sprite.requestCare('pet')":`{
       sprite.showRiceProp(${JSON.stringify(kind)});
       const prop=sprite.riceProp;
       prop.setPointerCapture=()=>{};

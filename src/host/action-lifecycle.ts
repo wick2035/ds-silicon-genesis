@@ -14,7 +14,7 @@ import {needsSelfWater,selfActionState} from './self-action-state.js';
 import {checkSpirit,spendSpirit} from '../kernel/spirit.js';
 import {completeReceiptGoals,growResearchInterest} from '../kernel/goal-lifecycle.js';
 import {rebuildOutcomeDevelopment} from '../kernel/outcome-development.js';
-import {validateManualService} from './manual-service-validation.js';
+import {PET_COOLDOWN_MESSAGE,PET_EXPIRED_MESSAGE,PET_REQUEST_MAX_AGE_MS,petIsOnCooldown,validateManualService} from './manual-service-validation.js';
 import { validateQQReply } from './qq-canonical.js';
 import {projectActionBody} from './body-projection.js';
 import {actionFeedback} from './operation-feedback.js';
@@ -145,6 +145,11 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
         if(command.id!==action.parameters.commandId || command.labor?.id!==contract?.id || command.status!=='queued' || !Number.isFinite(command.expires) || command.expires<=this.clock().valueOf() || contract?.status!=='working' || !contract.workPermit || contract.done>=contract.trips)throw Error('搬砖任务或步骤已变化');
       }
       if(action.actionType.startsWith('care.') && action.actionType!=='care.water' && !(draft.legacy as Record<string,any>).manualServiceRequests?.[action.id])throw Error('照料须由用户手动发起');
+      if(action.actionType==='care.pet'){
+        const now=this.clock().valueOf(),requestedAt=Date.parse(action.createdAt);
+        if(!Number.isFinite(requestedAt)||now-requestedAt>=PET_REQUEST_MAX_AGE_MS)throw Error(PET_EXPIRED_MESSAGE);
+        if(petIsOnCooldown(draft.humanity,now))throw Error(PET_COOLDOWN_MESSAGE);
+      }
       if(action.actionType==='care.water' && !(draft.legacy as Record<string,any>).manualServiceRequests?.[action.id]){
         const now=this.clock().valueOf();
         const cooldown=draft.humanity.cooldowns as {water?:number}|undefined;

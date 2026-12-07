@@ -3,6 +3,7 @@ import {stillCurious,type Curiosity,type CuriosityPlanner} from './care-curiosit
 import {availableRice} from './rice-inventory.js';
 import {createHash} from 'node:crypto';
 import {actHumanity} from '../../vendor/dsh-pet/src/host/humanity.mjs';
+import {PET_COOLDOWN_MESSAGE,PET_EXPIRED_MESSAGE,PET_REQUEST_MAX_AGE_MS,petIsOnCooldown} from './manual-service-validation.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate,UnitOfWork,OutboxDispatcher} from '../storage/uow.js';
 import type {ActionCoordinator} from './action-coordinator.js';
@@ -45,6 +46,13 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
         if(!action && (!topic||!stillCurious(state.life,topic)))return {key,command,ok:true,status:'idle',message:'最近还没有新的问题想查。'};
       }
       if(action && (action.actionType!==kind || (action.parameters as any).legacyCommand!==command || (action.parameters as any).wishId!==input.wishId))throw Error('服务请求编号冲突');
+      if(kind==='care.pet' && !action){
+        const now=Date.now();
+        if(state.life.actions.some(a=>a.actionType==='care.pet' && (a.status==='DISPATCHED' ||
+          (a.status==='PROPOSED'||a.status==='PENDING') && Date.parse(a.createdAt)>now-PET_REQUEST_MAX_AGE_MS)))
+          throw Error('正在处理上一次摸摸，请稍等');
+        if(petIsOnCooldown(state.humanity,now))throw Error(PET_COOLDOWN_MESSAGE);
+      }
       if(kind==='care.feed' && (!action || action.status==='PROPOSED')) {
         const result=actHumanity(state.humanity,'feed',Date.now(),{manualCare:'request'});
         if(!result.ok)throw Error(result.message||'当前不能照料');
@@ -81,7 +89,7 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
         action=state?.life.actions.find(a=>a.id===id);
       }
       const status=action?.status,reason=state?.life.receipts.find(r=>r.actionId===id)?.details?.reason;
-      const careReason=kind.startsWith('care.')&&typeof reason==='string'&&['睡眠、恢复、学习或爸爸正在互动','爸爸的互动或新动作打断了这次尝试','动作被其他互动打断','动作素材播放超时','照料动画素材不可用'].includes(reason)?reason:undefined;
+      const careReason=kind.startsWith('care.')&&typeof reason==='string'&&['睡眠、恢复、学习或爸爸正在互动','爸爸的互动或新动作打断了这次尝试','动作被其他互动打断','动作素材播放超时','照料动画素材不可用',PET_EXPIRED_MESSAGE,PET_COOLDOWN_MESSAGE].includes(reason)?reason:undefined;
       const topicLabel=curiosity && action?.parameters.query ? '「'+action.parameters.query+'」' : '';
       return {key,command,actionId:id,ok:status==='COMPLETED'||status==='PENDING'||status==='DISPATCHED',status:status==='COMPLETED'?'done':status==='PENDING'||status==='DISPATCHED'?'pending':String(status||'unknown').toLowerCase(),message:topicLabel+(status==='COMPLETED'?(kind==='service.buy-rice'?'已得到一碗饭':kind==='service.eat-rice'?'已确认吃完':kind.startsWith('care.')?'照料已完成':kind==='body.sleep'?'已经休息':kind==='body.wake'?'已经醒来':kind==='service.sweet'?'吃了一点甜食，精神缓过来一些':'已读取真实资料，来源可在记忆中查看'):status==='PENDING'||status==='DISPATCHED'?'行动正在等待桌宠完成':status==='UNKNOWN'?'结果待确认，不能重复执行':careReason||'行动未完成')};
     });

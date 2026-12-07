@@ -16,6 +16,70 @@ import {CanonicalActionLifecycle} from '../dist/host/action-lifecycle.js';
 import {createLegacyServiceActions} from '../dist/host/legacy-service-actions.js';
 import {CanonicalHumanityAdapter} from '../dist/host/humanity-adapter.js';
 
+test('桌宠只把有效的头部长按记为摸摸，短点仍可组成敲击',async()=>{
+  const sources=await Promise.all(['input.js','rice-interaction.js'].map(name=>
+    readFile(new URL('../vendor/dsh-pet/runtime/electron-helper/sprite/'+name,import.meta.url),'utf8')));
+  let now=1000,requests=0,knocks=0;
+  class Sprite{
+    dragState={};pet={id:'main'};pos={x:0,y:0};winOffset={x:0,y:0};lastPressAt=-Infinity;
+    hitRect={x:0,y:0,w:100,h:100};halfW=50;halfH=50;
+    hit={classList:{add(){},remove(){}},setPointerCapture(){},
+      getBoundingClientRect:()=>({left:0,top:0,width:100,height:100})};
+    stopThrow(){this.throwState=null;} stopMove(){} stopDragFollow(){} setTip(){}
+    syncInputBusy=()=>{};
+    playRiceTap=()=>{};showRiceImpact=()=>{};showPainReaction=()=>{};
+    animations={drag:[]};
+    requestCare(action){assert.equal(action,'pet');requests++;return Promise.resolve();}
+  }
+  vm.runInNewContext(sources.join('\n'),{PetSprite:Sprite,window:{},console:{log(){}},
+    performance:{now:()=>now},toLocal:x=>x,isOpenShortcut:e=>e.ctrlKey,playClickSound(){},
+    S:{DRAG_THRESHOLD:5,SLINGSHOT_DOUBLE_MS:200,SCORE_MIN_SPEED:500}});
+  const sprite=new Sprite();
+  sprite.postRiceEvent=async({action})=>{assert.equal(action,'knock');knocks++;};
+  const input=async({hold=450,y=20,endX=50,type='pointerup',airborne=false}={})=>{
+    if(airborne)sprite.throwState={vx:10,vy:10};
+    const down={button:0,pointerId:1,clientX:50,screenX:50,clientY:y,screenY:y};
+    sprite.onPointerDown(down);
+    now+=hold;
+    sprite.onPointerUp({...down,type,clientX:endX,screenX:endX});
+    sprite.onClick(down);
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  await input({hold:65});now+=100;
+  await input({hold:65});now+=100;
+  await input({hold:65});
+  assert.equal(knocks,1);
+  assert.equal(requests,0);
+  now+=1000;
+  await input({y:80});await input({type:'pointercancel'});await input({airborne:true});await input({endX:60});
+  assert.equal(requests,0);
+  await input();
+  assert.equal(requests,1);
+  sprite.onClick({});
+  assert.equal(requests,1);
+});
+
+test('摸摸请求拒绝重复排队和冷却期请求，派发时取消旧请求',async()=>{
+  const now=Date.now(),humanity=createHumanity(now);
+  const life=createInitialState('main',new Date(now).toISOString());
+  const id='queued-pet',action={id,petId:'main',actionType:'care.pet',parameters:{legacyCommand:'/摸摸'},
+    status:'PENDING',createdAt:new Date(now).toISOString(),sourceIds:[]};
+  life.actions.push(action);
+  const state={petId:'main',version:1,life,humanity,legacy:{manualServiceRequests:{[id]:{kind:'care.pet'}}}};
+  const gate={signal:new AbortController().signal,run:async(_id,fn)=>fn()};
+  const service=createLegacyServiceActions({loadEnvelope:async()=>state},gate,
+    {apply:async()=>assert.fail('重复请求不应写入')},{},{});
+  await assert.rejects(service('main',{key:'second-touch',command:'/摸摸'}),/正在处理上一次/);
+  action.createdAt=new Date(now-60_000).toISOString();
+  humanity.cooldowns.pet=now+20_000;
+  await assert.rejects(service('main',{key:'cooldown-touch',command:'/摸摸'}),/刚摸过头/);
+  const lifecycle=new CanonicalActionLifecycle(projectBody,()=>new Date(now));
+  const intent={id,type:action.actionType,payload:{petId:'main',actionId:id,actionType:action.actionType,parameters:action.parameters}};
+  assert.deepEqual(lifecycle.prepare(state,intent),{allowed:false,reason:'摸摸请求已过期，请重新操作'});
+  assert.equal(action.status,'PENDING');
+});
+
 test('身体快照按当前时间恢复姿态，且不改写已保存状态',async()=>{
   const then=Date.parse('2026-11-14T06:05:41Z'),now=then+180000,human=createHumanity(then);
   human.injury={at:then,curlUntil:then+47000,guardUntil:then+108000};

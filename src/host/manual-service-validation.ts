@@ -1,6 +1,16 @@
 import {validateProposal} from '../kernel/index.js';
 import type {ActionProposal,LifeState} from '../kernel/types.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
+
+export const PET_REQUEST_MAX_AGE_MS = 15_000;
+export const PET_COOLDOWN_MESSAGE = '刚摸过头，请稍等一会儿';
+export const PET_EXPIRED_MESSAGE = '摸摸请求已过期，请重新操作';
+
+export function petIsOnCooldown(humanity:CanonicalEnvelope['humanity'], now:number):boolean {
+  const cooldowns=humanity.cooldowns as {pet?:number}|undefined;
+  return (cooldowns?.pet??0)>now;
+}
+
 /** The marker and event are created only by the authenticated host service. */
 export function validateManualService(draft:CanonicalEnvelope,state:LifeState,proposal:ActionProposal):void {
   const marker=(draft.legacy as Record<string,any>).manualServiceRequests?.[proposal.id];
