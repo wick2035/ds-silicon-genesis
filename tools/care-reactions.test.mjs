@@ -193,8 +193,80 @@ test('喝水请求经过排队、桌面播放和可信回执后才落账',async(
   }};
   const service=createLegacyServiceActions(store,gate,uow,actions,dispatcher);
   const result=await service('main',{key:'drink-request-123',command:'/喝水'});
-  assert.equal(result.status,'done');assert.equal(state.life.events.find(e=>e.type==='social.care').payload.action,'water');
+  assert.equal(result.status,'done');
+  const care=state.life.events.find(e=>e.type==='social.care');
+  assert.equal(care.actorId,'dad');assert.deepEqual(care.payload,{action:'water',selfInitiated:false});
   assert.equal(state.life.events.find(e=>e.type==='action.receipt').payload.feedback,'喝水已完成。');
   assert.ok(describeHumanity(state.humanity,Date.now()+25000).stats.hydration>20);
   channel.close();
+});
+
+test('口渴时自主播放喝水动画，完成后补水且不记作爸爸照料',async()=>{
+  const now=Date.now(),human=createHumanity(now);
+  Object.assign(human,{helperReady:true,restrained:false,lastInteraction:now-3600000});
+  const life=createInitialState('main',new Date(now).toISOString());
+  life.constraints.paused=false;
+  life.constraints.capabilities=[{name:'care.feed',enabled:true,physical:true,bodyLimits:{allowInjured:true,minStamina:-1,maxPain:101}}];
+  const state={petId:'main',version:0,humanity:human,legacy:{},life};
+  const gate={signal:new AbortController().signal,run:async(_id,fn)=>fn()};
+  const store={loadEnvelope:async()=>structuredClone(state)};
+  const intents=new Map();
+  const uow={apply:async(_id,version,fn)=>{
+    assert.equal(version,state.version);
+    const draft=structuredClone(state),result=fn(draft);
+    for(const intent of result.intents??[])intents.set(intent.id,intent);
+    Object.assign(state,draft,{version:version+1});
+  }};
+  const actions=new ActionCoordinator(uow,projectBody),lifecycle=new CanonicalActionLifecycle(projectBody);
+  const channel=createDesktopCommandChannel(store,{});
+  let interrupted=true;
+  const dispatcher={dispatch:async id=>{
+    const intent=intents.get(id);
+    assert.equal(lifecycle.prepare(state,intent).allowed,true);
+    const pending=channel.bridge.execute('main',intent,gate.signal);
+    await new Promise(setImmediate);
+    assert.equal(channel.view('main').steps[0].action,'drink');
+    assert.equal(state.humanity.stats.hydration,20);
+    await channel.receipt({petId:'main',id,actionId:id,itemId:'water',index:0,surface:'desktop',
+      status:interrupted?'interrupted':'completed',played:!interrupted});
+    lifecycle.complete(state,intent,await pending);
+  }};
+  const deterministic=createDeterministicLife({get:async()=>state.humanity},store,async()=>assert.fail('无需用户指令'),gate,uow,actions,dispatcher,async()=>{});
+  const run=(allowAutonomous=true)=>deterministic.run('main',gate.signal,{allowAutonomous});
+  try{
+    state.humanity.stats.hydration=30;
+    await run();
+    state.humanity.stats.hydration=20;
+    await run(false);
+    state.humanity.sleeping=true;
+    await run();
+    state.humanity.sleeping=false;
+    state.humanity.restrained=true;
+    await run();
+    state.humanity.restrained=false;
+    state.legacy.chatTurns={live:{status:'running',at:now}};
+    await run();
+    delete state.legacy.chatTurns;
+    state.life.constraints.capabilities.push({name:'care.water',enabled:false});
+    await run();
+    state.life.constraints.capabilities.pop();
+    assert.equal(intents.size,0);
+
+    await run();
+    assert.equal(state.life.actions.at(-1)?.status,'CANCELLED');
+    assert.equal(state.humanity.stats.hydration,20);
+    assert.equal(state.life.events.some(e=>e.type==='social.care'),false);
+
+    interrupted=false;
+    await run();
+    assert.equal(state.life.actions.at(-1).status,'COMPLETED');
+    const care=state.life.events.find(e=>e.type==='social.care');
+    assert.equal(care.actorId,undefined);
+    assert.deepEqual(care.payload,{action:'water',selfInitiated:true});
+    assert.equal(state.humanity.lastInteraction,human.lastInteraction);
+    assert.equal(state.life.relationships.length,0);
+    assert.ok(describeHumanity(state.humanity,Date.now()+25000).stats.hydration>20);
+    await run();
+    assert.equal(intents.size,2);
+  }finally{channel.close();}
 });

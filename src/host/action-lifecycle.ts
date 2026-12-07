@@ -4,13 +4,13 @@ import {validateSeedOrder,farmActionTarget,farmFacts,farmVisit,type FarmAction} 
 import {checkFarmBody,checkFarmReceipt} from './farm-scene.js';
 import {validateStartCooking} from './rice-cooker.js';
 import {hasForcedWork} from './forced-labor.js';
-import {hasActiveConversation} from './active-conversation.js';
+import {hasActiveConversation,hasRunningChat} from './active-conversation.js';
 import {settleGroupOpener} from './qq-group-proactive-policy.js';
 import {validateRicePurchase} from './rice-purchase.js';
 import {findRiceBowl,validateRiceMeal} from './rice-inventory.js';
 import {forcedLaborState} from './forced-labor.js';
 import {sweetPrice} from './spirit-activity.js';
-import {selfActionState} from './self-action-state.js';
+import {needsSelfWater,selfActionState} from './self-action-state.js';
 import {checkSpirit,spendSpirit} from '../kernel/spirit.js';
 import {completeReceiptGoals,growResearchInterest} from '../kernel/goal-lifecycle.js';
 import {rebuildOutcomeDevelopment} from '../kernel/outcome-development.js';
@@ -139,6 +139,12 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
         if(command.id!==action.parameters.commandId || command.labor?.id!==contract?.id || command.status!=='queued' || !Number.isFinite(command.expires) || command.expires<=this.clock().valueOf() || contract?.status!=='working' || !contract.workPermit || contract.done>=contract.trips)throw Error('搬砖任务或步骤已变化');
       }
       if(action.actionType.startsWith('care.') && action.actionType!=='care.water' && !(draft.legacy as Record<string,any>).manualServiceRequests?.[action.id])throw Error('照料须由用户手动发起');
+      if(action.actionType==='care.water'){
+        const now=this.clock().valueOf();
+        const cooldown=draft.humanity.cooldowns as {water?:number}|undefined;
+        if((cooldown?.water??0)>now)throw Error('刚喝过水，请稍等一会儿');
+        if(action.id.startsWith('auto-water:')&&(!needsSelfWater(draft.humanity,now)||hasRunningChat(draft,now)))throw Error('当前无需或不便主动喝水');
+      }
 
       if(action.actionType==='qq.send')validateQQReply(draft,state,proposal);
       else if((draft.legacy as Record<string,any>).manualServiceRequests?.[action.id])validateManualService(draft,state,proposal);

@@ -305,7 +305,7 @@ const HUMAN_ACTIONS = {
   wake: { text: '唔……醒啦，饭好了吗', stats: {}, emotions: {}, label: '结束了小憩', cooldown: 10000 },
 };
 
-export function actHumanity(input, action, now = Date.now()) {
+export function actHumanity(input, action, now = Date.now(), { selfInitiated = false } = {}) {
   const s = advanceHumanity(input, now), spec = Object.hasOwn(HUMAN_ACTIONS, action) ? HUMAN_ACTIONS[action] : undefined;
   const fail = (reason, message) => ({ ok: false, reason, message, state: describeHumanity(s, now) });
   if (!spec) return fail('bad-request', '没有这种照料方式');
@@ -324,9 +324,12 @@ export function actHumanity(input, action, now = Date.now()) {
   addResponse(s, now, 'settle', { stats: gradual }, action === 'feed' ? 25 : 12);
   for (const [k, v] of Object.entries(spec.emotions)) s.emotions[k] = humanClamp(s.emotions[k] + v);
   easeEmotions(s, beforeEmotions, now);
-  const response = action === 'soothe' && s.stats.pain >= 40 ? '谢谢爸爸，我还疼，让我再缓一会儿' : spec.text;
+  const selfWater = action === 'water' && selfInitiated;
+  const response = selfWater ? '喝了口水，没那么渴了' : action === 'soothe' && s.stats.pain >= 40 ? '谢谢爸爸，我还疼，让我再缓一会儿' : spec.text;
   reconcileHumanity(s);
-  s.cooldowns[action] = now + spec.cooldown; humanContact(s, now); s.lastThought = response;
+  s.cooldowns[action] = now + spec.cooldown;
+  if (!selfWater) humanContact(s, now);
+  s.lastThought = response;
   if (['pet', 'accompany', 'soothe'].includes(action)) softenSensitivity(s, action === 'pet' ? .7 : .55);
   if (action === 'soothe') {
     softenAche(s, now);

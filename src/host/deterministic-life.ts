@@ -5,6 +5,10 @@ import {hasForcedWork,canChooseLabor,hasLaborResources} from './forced-labor.js'
 import {advanceSpirit} from '../kernel/spirit.js';
 import {expireCommitments} from '../kernel/goal-lifecycle.js';
 import {blocksNewLabor,uncertainLabor} from './labor-pending.js';
+import {projectBody} from './body-projection.js';
+import {needsSelfWater,selfActionState} from './self-action-state.js';
+import {validateProposal} from '../kernel/index.js';
+import type {LifeAction} from '../kernel/types.js';
 import type {CanonicalHumanityAdapter} from './humanity-adapter.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate,UnitOfWork,OutboxDispatcher} from '../storage/uow.js';
@@ -71,6 +75,15 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
       if(pet.worksite?.inside)return;
       const pending=current.life.actions.find(a=>a.actionType==='labor.step'&&a.status==='PENDING');
       if(pending){await dispatcher.dispatch(pending.id);return;}
+      const drink=proposeDrink(current);
+      if(drink){
+        await uow.apply(petId,current.version,draft=>{
+          draft.life.actions.push(drink);
+          return actions.queueDraft(draft,drink.id);
+        });
+        if(!signal.aborted)await dispatcher.dispatch(drink.id);
+        return;
+      }
       if(!canChooseLabor(current))return;
       if(blocksNewLabor(current) || current.life.actions.some(a=>a.actionType==='service.eat-rice' && ['PENDING','DISPATCHED'].includes(a.status)))return;
       const contract=activeContract(pet);
@@ -78,6 +91,21 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
       if(contract.workDecisionEvent && Object.hasOwn(current.life.invalidSources,contract.workDecisionEvent))return;
       if(!pet.worksite?.requested && !pet.worksite?.suppressUntilDecision)await uow.apply(petId,current.version,draft=>{const site=(draft.legacy as Record<string,any>).worksite||={inside:false,forced:false};if(!site.inside)site.requested=true;return {};});
     });
+  }
+
+  function proposeDrink(state:CanonicalEnvelope):LifeAction|undefined {
+    const now=Date.now();
+    if(!needsSelfWater(state.humanity,now)||hasRunningChat(state,now))return;
+    const {capabilities}=state.life.constraints;
+    if(state.life.actions.some(a=>['PENDING','DISPATCHED'].includes(a.status)&&
+      (a.actionType.startsWith('care.')||capabilities.some(c=>c.name===a.actionType&&c.physical))))return;
+    const at=new Date(now).toISOString();
+    const action:LifeAction={id:'auto-water:'+randomUUID(),petId:state.petId,actionType:'care.water',parameters:{},
+      priority:60,interruptPolicy:'safe-point',requiredCapabilities:['care.water'],expectedStateVersion:state.version,
+      sourceIds:[],autonomous:true,status:'PROPOSED',createdAt:at,updatedAt:at};
+    const life={...state.life,...projectBody(state),petId:state.petId,version:state.version};
+    try{validateProposal(selfActionState(life,action),action);}catch{return;}
+    return action;
   }
 
   function activeContract(pet:Record<string,any>) {

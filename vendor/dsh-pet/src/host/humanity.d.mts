@@ -8,7 +8,7 @@ export function handleHumanityRoute(deps: PetRouteDeps, input: RouteInput, readC
 export function createHumanity(now?: number): any;
 export function advanceHumanity(input: any, now?: number): any;
 export function describeHumanity(input: any, now?: number): any;
-export function actHumanity(input: any, action: string, now?: number): any;
+export function actHumanity(input: any, action: string, now?: number, options?: { selfInitiated?: boolean }): any;
 export function reactHumanity(input: any, event: string, now?: number, detail?: any): any;
 export function reactConversationAnger<T>(input: T, text: string, now?: number): T;
 export function adjustHumanity(input: any, patch: Record<string, number>, requestId: string, expectedRevision: number, now?: number): any;
