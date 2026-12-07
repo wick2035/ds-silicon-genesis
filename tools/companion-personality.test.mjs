@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createInitialState,workspace} from '../dist/kernel/index.js';
-import {createHumanity,advanceHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
+import {actHumanity,createHumanity,advanceHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
 import {CompanionStore} from '../vendor/pet-plugins/behavior/core.mjs';
 import {companionContext,companionTime,conversationTimeFacts,riceMotivation} from '../dist/host/companion-personality.js';
 import {legacyContext} from '../dist/host/legacy-context.js';
@@ -17,7 +17,8 @@ import {conversationContext} from '../dist/host/conversation-context.js';
 import {projectOutcome} from '../dist/host/outcome-projector.js';
 import {createDeterministicLife} from '../dist/host/deterministic-life.js';
 
-test('eating one bowl leaves hunger and a strong rice craving in the actual speech context',()=>{
+test('eating one bowl leaves hunger and a strong rice craving in the actual speech context',t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
  const now=Date.now(),s=fixture(now).get();s.humanity.stats.satiety=20;s.humanity.lastFedAt=now;s.legacy.config.riceAppeal=100;
  const food=conversationContext(s.life,s).food;
  assert.equal(food.satiety,20);assert.equal(food.hunger,80);assert.match(food.fullness,/仍然明显饥饿/);assert.ok(food.craving>=85);assert.equal(food.wantsRice,true);
@@ -27,6 +28,35 @@ test('eating one bowl leaves hunger and a strong rice craving in the actual spee
 });
 
 const hour=3600000;
+test('饥饿跨重启按真实时间延续，旧存档从有记录的身体状态开始计时',()=>{
+  const savedAt=Date.parse('2026-12-05T00:00:00Z'),now=savedAt+48*hour;
+  const s=fixture(savedAt).get();
+  s.humanity.stats.satiety=40;s.humanity.lastFedAt=savedAt-8*hour;
+  const restored=JSON.parse(JSON.stringify(s));
+  const food=companionContext(restored,now).food;
+  assert.equal(food.hunger,100);
+  assert.equal(food.secondsHungry,48*3600);
+  assert.equal(food.hungerDuration,'2天');
+  assert.equal(food.timeSinceFed,'2天8小时');
+  assert.equal(restored.humanity.updatedAt,savedAt);
+  restored.humanity=advanceHumanity(restored.humanity,now);
+  assert.equal(advanceHumanity(restored.humanity,now+hour).hungrySince,savedAt);
+});
+
+test('离线时跨过饥饿线才开始计时；进食后仍饿就保留时长，吃够则清除',()=>{
+  const savedAt=Date.parse('2026-12-05T00:00:00Z'),now=savedAt+48*hour;
+  const h=createHumanity(savedAt);h.stats.satiety=61;h.restingUntil=savedAt+4*hour;
+  const after=advanceHumanity(h,now);
+  assert.equal(after.hungrySince,savedAt+5.5*hour);
+  const hungry=createHumanity(savedAt);hungry.stats.satiety=30;
+  const partial=actHumanity(hungry,'feed',savedAt+60000).state;
+  assert.equal(advanceHumanity(partial,savedAt+120000).hungrySince,savedAt);
+  assert.equal(partial.lastFedAt,savedAt+60000);
+  hungry.stats.satiety=44;
+  const relieved=actHumanity(hungry,'feed',savedAt+60000).state;
+  assert.equal(advanceHumanity(relieved,savedAt+120000).hungrySince,undefined);
+});
+
 test('autonomy model allowance accepts 80 daily calls and rejects values above 80',async()=>{
  const f=fixture(),domain=new LegacyDomain(f.reader,f.uow,f.gate,{});
  await domain.configure('main','allowance-20',{learning:{dailyModelCalls:20}});
@@ -85,6 +115,25 @@ test('QQ 原始消息及其派生事件只算同一次接触；跨渠道私聊�
   const t=companionTime(s,now,['qq-current']);assert.equal(t.secondsSinceOwnerMessage,28800);assert.equal(t.secondsSinceOwnerContact,28800);
   s.life.events.push(event('care','social.care',now-2*hour));
   const cared=companionTime(s,now,['qq-current']);assert.equal(cared.secondsSinceOwnerMessage,28800);assert.equal(cared.secondsSinceOwnerContact,7200);
+});
+
+test('从存档恢复 QQ 原始发送时间，精确到秒并排除当前批次与已删除消息',()=>{
+  const now=Date.parse('2026-12-07T10:12:53Z'),s=fixture(now).get(),previous=now-48*hour-75000;
+  const qq={source:'qq',payload:{scene:'c2c'}};
+  s.life.events=[event('desktop','conversation.user',previous-hour),event('old-qq','social.message',previous,qq),
+    event('old-derived','conversation.user',previous+30000,{source:'qq-c2c',causationId:'old-qq'}),
+    event('deleted-qq','social.message',now-hour,qq),
+    event('deleted-turn','conversation.user',now-hour+1000,{source:'qq-c2c',causationId:'deleted-qq'}),
+    event('batch-a','social.message',now-2000,qq),event('batch-b','social.message',now-1000,qq),
+    event('batch-turn','conversation.user',now,{source:'qq-c2c',causationId:'batch-a',payload:{sourceIds:['batch-a','batch-b']}})];
+  s.life.invalidSources['deleted-turn']='removed';
+  const restored=JSON.parse(JSON.stringify(s));
+  const time=companionTime(restored,now,['batch-turn']);
+  assert.equal(time.lastOwnerMessageAt,new Date(previous).toISOString());
+  assert.match(time.lastOwnerMessageLocalTime,/18:11:38/);
+  assert.equal(time.secondsSinceOwnerMessage,48*3600+75);
+  assert.equal(time.exactGapDescription,'2天1分钟15秒');
+  assert.equal(conversationTimeFacts(restored,now-3000).messageGapSeconds,3600);
 });
 
 test('删除和未来时间不成为重逢依据，没有记录就明确未知',()=>{

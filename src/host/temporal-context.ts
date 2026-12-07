@@ -39,4 +39,4 @@ export function temporalContext(envelope:Readonly<CanonicalEnvelope>, now=Date.n
     recentConfirmedActions:actions.slice(-6),recentEvents};
 }
 
-export const TEMPORAL_RULES='时间线的 localTime 是香港时间，ageSeconds 是距此刻的秒数；按发生时间和间隔理解对话及行为，回答几点时可直接使用有确认的时间。lastConfirmedWake 是最近确认醒来，lastRestDurationSeconds 仅是与前一次已确认入睡之间的间隔；不能推断期间一直睡着，也不能把更早的醒来当成现在的状态。近期事件按真实来源归因，喂饭、吃饭与饱腹是不同事实；过去发生过不等于刚发生或现在正在发生。记录缺失、失败或未确认时不猜。';
+export const TEMPORAL_RULES='时间线的 localTime 是香港时间，ageSeconds 是距此刻的秒数；按发生时间和间隔理解对话及行为。问爸爸上次什么时候说话，用 clock.lastOwnerMessageLocalTime 给出香港日期和时分秒；问隔了多久，可直接用精确到秒的 clock.exactGapDescription。两者都已排除本轮消息。lastConfirmedWake 是最近确认醒来，lastRestDurationSeconds 仅是与前一次已确认入睡之间的间隔；不能推断期间一直睡着，也不能把更早的醒来当成现在的状态。近期事件按真实来源归因，喂饭、吃饭与饱腹是不同事实；过去发生过不等于刚发生或现在正在发生。记录缺失、失败或未确认时不猜。';

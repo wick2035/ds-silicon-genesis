@@ -6,6 +6,7 @@ export function observeHumanity(id: string, leaf: string, data: unknown): void;
 export function chatHumanity(id: string, text: string): void;
 export function handleHumanityRoute(deps: PetRouteDeps, input: RouteInput, readConfig: () => Record<string, Record<string, unknown>>, packageRoot: string): Promise<RouteResult | undefined>;
 export function createHumanity(now?: number): any;
+export const HUNGRY_SATIETY: number;
 export function advanceHumanity(input: any, now?: number): any;
 export function describeHumanity(input: any, now?: number): any;
 export function actHumanity(input: any, action: string, now?: number, options?: { selfInitiated?: boolean }): any;

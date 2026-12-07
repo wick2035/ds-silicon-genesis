@@ -132,7 +132,8 @@ test('model operation feedback retains time and meaning without internal event I
   assert.equal(await collect(f.speech.wrap(model).stream(f.options)),'收到啦。');
 });
 
-test('after eating, continuation replaces pre-action system facts with current inventory and body',async()=>{
+test('after eating, continuation replaces pre-action system facts with current inventory and body',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
   const f=fixture();f.get().humanity.stats.satiety=13;f.get().legacy.wallet.balance=30;
   f.dispatcher.dispatch=async id=>{
     const state=f.get(),action=state.life.actions.find(a=>a.id===id);action.status='COMPLETED';
@@ -163,6 +164,26 @@ test('time and real care remain visible across tool rounds when optional context
  let rounds=0;
  const model={async *stream(o){assert.match(o.system,/当前时间与睡眠时间：/);const timeline=JSON.parse(o.system.split('近期行为时间线：')[1].split('\n')[0]);assert.equal(JSON.parse(timeline.events[0].detail).action,'feed');if(++rounds===1)yield call('sense','sense_self',{});else yield {type:'text',text:'刚才爸爸喂过我。'};}};
  assert.equal(await collect(f.speech.wrap(model).stream({...f.options,embodiedSnapshot:structuredClone(s)})),'刚才爸爸喂过我。');assert.equal(rounds,2);
+});
+
+test('first speech after reopening gets exact previous message time and current hunger',async t=>{
+  const now=Date.parse('2026-12-07T10:12:53Z'),old=now-(48*3600+75)*1000;
+  t.mock.timers.enable({apis:['Date'],now});
+  const f=fixture(),s=f.get();
+  s.humanity=JSON.parse(JSON.stringify(createHumanity(old)));
+  s.humanity.stats.satiety=40;
+  s.life.events.push({eventId:'old',type:'conversation.user',source:'desktop',actorId:'dad',occurredAt:new Date(old).toISOString(),payload:{text:'今天先聊到这儿'}});
+  Object.assign(s.life.events[0],{source:'qq-c2c',actorId:'dad',occurredAt:new Date(now).toISOString()});
+  const model={async *stream(o){
+    const clock=JSON.parse(o.system.split('当前时间与睡眠时间：').at(-1).split('\n')[0]).clock;
+    const current=JSON.parse(o.system.split('当前身体与食物（优先于旧对话和历史摘要）：').at(-1));
+    assert.match(clock.lastOwnerMessageLocalTime,/18:11:38/);
+    assert.equal(clock.exactGapDescription,'2天1分钟15秒');
+    assert.equal(current.food.secondsHungry,48*3600+75);
+    assert.equal(current.身体.satiety,current.food.satiety);
+    yield {type:'text',text:'爸爸上次是前天18点11分38秒说话的。'};
+  }};
+  assert.match(await collect(f.speech.wrap(model).stream(f.options)),/18点11分38秒/);
 });
 
 test('group speech does not receive the private time projection',async()=>{

@@ -283,7 +283,7 @@ export class CanonicalChat {
           (context.length?'\n此前的公开群消息：'+promptData(context,1800):'');
       }
       const generate=async()=>{
-        for await(const part of this.model.llm.stream({...selection,system,desktopStream:input.channel==='desktop'&&!!input.onPartial,streamText:!group,embodiedSnapshot:envelope,beforeActions:initialCommit,embodied:{petId:input.petId,requestId:'chat:'+id,sourceIds:[userEventId],allowActions:true,privateTime:!group,finishOnFarmReceipt:true},messages:[...history,{role:'user',content:input.attachments?.length?[{type:'text',text},...input.attachments.map(a=>({type:'image',attachment:{petId:a.petId,id:a.id}}))]:text}],signal:combined,maxTokens:group?120:500,reasoningEffort:'low'})) {
+        for await(const part of this.model.llm.stream({...selection,system,desktopStream:input.channel==='desktop'&&!!input.onPartial,streamText:!group,embodiedSnapshot:envelope,beforeActions:initialCommit,embodied:{petId:input.petId,requestId:'chat:'+id,sourceIds:[userEventId],contextExcludeIds:[userEventId,...(input.sourceEventIds??[])],allowActions:true,privateTime:!group,finishOnFarmReceipt:true},messages:[...history,{role:'user',content:input.attachments?.length?[{type:'text',text},...input.attachments.map(a=>({type:'image',attachment:{petId:a.petId,id:a.id}}))]:text}],signal:combined,maxTokens:group?120:500,reasoningEffort:'low'})) {
           if(part?.type==='usage'){tokenUsage.inputTokens+=part.inputTokens??0;tokenUsage.outputTokens+=part.outputTokens??0;tokenUsage.cachedTokens+=part.cachedTokens??0;}
           if(part?.type==='farm-result'){farmFinished=true;return;}
           if(part?.type==='meme')meme=part.name;

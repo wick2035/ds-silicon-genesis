@@ -10,6 +10,8 @@ const humanClamp = (n) => Math.max(0, Math.min(100, Number.isFinite(n) ? n : 0))
 const humanHour = (ts) => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Hong_Kong', hour: '2-digit', hourCycle: 'h23' }).format(new Date(ts)));
 const humanNight = (ts) => { const h = humanHour(ts); return h >= 23 || h < 7 || (h >= 12 && h < 14); };
 const angerCeiling = 90;
+export const HUNGRY_SATIETY = 45;
+const HOUR = 3600000;
 
 function addAnger(emotions, amount) {
   const headroom = Math.max(0, angerCeiling - emotions.anger);
@@ -220,18 +222,39 @@ function reconcileHumanity(s) {
   return s;
 }
 
+function reconcileHunger(s, at) {
+  if (s.stats.satiety >= HUNGRY_SATIETY) delete s.hungrySince;
+  else if (!Number.isFinite(s.hungrySince) || s.hungrySince > at) s.hungrySince = at;
+}
+
+function advanceSatiety(s, from, to, rate) {
+  const before = s.stats.satiety;
+  s.stats.satiety = Math.max(-100, before - (to - from) / HOUR * rate);
+  if (before >= HUNGRY_SATIETY && s.stats.satiety < HUNGRY_SATIETY)
+    s.hungrySince = Math.min(to, from + (before - HUNGRY_SATIETY) / rate * HOUR);
+}
+
 export function advanceHumanity(input, now = Date.now()) {
   const s = structuredClone(input);
+  reconcileHunger(s, s.updatedAt);
   if (!Number.isFinite(now) || now <= s.updatedAt) return reconcileHumanity(s);
-  // At most eight hours of offline simulation. Being away never causes permanent harm.
-  let t = Math.max(s.updatedAt, now - 8 * 3600000);
-  if (t > s.updatedAt) { settleResponses(s, t); s.updatedAt = t; }
+  // Hunger keeps its full clock. Other state still uses the bounded simulation.
+  let t = Math.max(s.updatedAt, now - 8 * HOUR);
+  if (t > s.updatedAt) {
+    settleResponses(s, t);
+    reconcileHunger(s, s.updatedAt);
+    const restEnd = s.sleeping ? t : Math.min(t, Math.max(s.updatedAt, s.restingUntil || 0));
+    advanceSatiety(s, s.updatedAt, restEnd, 2.5);
+    advanceSatiety(s, restEnd, t, 4);
+    s.updatedAt = t;
+  }
   while (t < now) {
     const restEnd = s.restingUntil > t ? s.restingUntil : Infinity;
     const end = Math.min(t + 60000, restEnd, now), h = (end - t) / 3600000;
     const rest = s.sleeping || t < s.restingUntil;
     const b = s.stats;
-    b.satiety -= h * (rest ? 2.5 : 4); b.hydration -= h * (rest ? 2 : 3.2);
+    advanceSatiety(s, t, end, rest ? 2.5 : 4);
+    b.hydration -= h * (rest ? 2 : 3.2);
     // New-version kinetics: quiet time repairs physical fatigue; action receipts
     // account for exertion separately. Spirit remains the sleep-debt system.
     const nourished = b.satiety >= 25 && b.hydration >= 25;
@@ -242,6 +265,7 @@ export function advanceHumanity(input, now = Date.now()) {
     b.comfort += h * ((b.satiety < 25 || b.hydration < 25) ? -2 : 1.5);
     b.security += h * (rest ? .3 : -.2);
     settleResponses(s, end);
+    reconcileHunger(s, end);
     for (const k of Object.keys(b)) b[k] = ['stamina','energy','satiety'].includes(k) ? Math.max(-100, Math.min(100, Number.isFinite(b[k]) ? b[k] : 0)) : humanClamp(b[k]);
     // Emotions retain a memory of events, then gently return to their bodily baseline.
     const target = { joy: 25 + b.comfort * .35 - b.stress * .2 - b.pain * .25, anger: 3 + b.stress * .25,

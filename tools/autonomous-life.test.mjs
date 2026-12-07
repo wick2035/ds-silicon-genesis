@@ -301,7 +301,8 @@ test('余额不足购买甜食不会留下待执行请求，旧档里的同类�
  assert.equal(await f.coordinator.claimCognition('main',300,f.gate.signal),true);
 });
 
-test('comprehensive turns receive real opportunities and can choose learning despite hunger',async()=>{
+test('comprehensive turns receive real opportunities and can choose learning despite hunger',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.now()});
  const f=fixture();f.state.legacy.wallet.balance=0;f.state.legacy.riceCooker={cooked:[],pendingReplies:[],reminderId:'reminder'};
  let requests=0;
  const model=createCognitiveModel({async *stream(input){
