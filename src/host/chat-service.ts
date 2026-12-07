@@ -3,7 +3,7 @@ import {laborPaymentHistory} from './work-experience.js';
 import {canChooseLabor,hasForcedWork} from './forced-labor.js';
 import {recentGroupActivity,recentGroupMessages,GROUP_CONTINUITY} from './group-conversation-context.js';
 import {SPEAKER_MEMORY_RULE} from '../kernel/speech-provenance.js';
-import {privateConversationHistory,recentPrivateActivity,groupPrivateContinuity,historicalMemory,CONVERSATION_CONTINUITY,SHARED_EXPERIENCE_RULE} from './conversation-history.js';
+import {privateConversationHistory,recentPrivateActivity,groupPrivateContinuity,historicalMemory,recentWorldExperiences,WORLD_EXPERIENCE_HEADING,CONVERSATION_CONTINUITY,SHARED_EXPERIENCE_RULE} from './conversation-history.js';
 import {evidenceMemoryPrompt} from './memory-evidence.js';
 import {quotedMoment,splitMomentReply} from './moment-recall.js';
 import {setSpiritRest} from '../kernel/spirit.js';
@@ -182,6 +182,8 @@ export class CanonicalChat {
       const completedUsers=new Set(state.events.filter(e=>e.type==='conversation.assistant'&&live(state,e.eventId)&&e.causationId).map(e=>e.causationId));
       const completedUser=(eventId:string)=>!eventId.startsWith('chat-user:') || completedUsers.has(eventId);
       const privateHistory=group?[]:privateConversationHistory(state,['chat-user:'+id]);
+      const worldExperiences=!group&&state.legacyContext.personaDescription.includes(WORLD_EXPERIENCE_HEADING)
+        ?recentWorldExperiences(state,'chat-user:'+id):[];
       const privateActivity=group?recentPrivateActivity(state):[];
       const momentReply=!group?splitMomentReply(text):undefined;
       const priorQuestion=privateHistory.filter(e=>e.role==='user').at(-1)?.content;
@@ -214,6 +216,7 @@ export class CanonicalChat {
       sources.push(...groupMessages.flatMap(item=>item.sourceIds).filter(id=>!sources.includes(id)));
       sources.push(...privateActivity.map(e=>e.eventId).filter(id=>!sources.includes(id)));
       sources.push(...privateHistory.map(e=>e.eventId).filter(id=>!sources.includes(id)));
+      sources.push(...worldExperiences.map(e=>e.eventId).filter(id=>!sources.includes(id)));
       const history=group?state.events.filter(e=>['conversation.user','conversation.assistant'].includes(e.type)&&live(state,e.eventId)&&e.eventId!=='chat-user:'+id&&
         (e.type!=='conversation.user'||completedUser(e.eventId))&&typeof groupId==='string'&&e.source==='qq-group'&&(e.payload as any)?.groupId===groupId).slice(-6)
         .map(e=>({role:e.type==='conversation.user'?'user':'assistant',content:(e.type==='conversation.user'?((e.payload as any)?.groupBatch===true?'群聊记录':groupSpeaker(e.actorId,e.roleplayActor))+'：':'')+String((e.payload as any)?.text||'').slice(0,450)})):
@@ -246,6 +249,12 @@ export class CanonicalChat {
         const time=temporalContext(envelope,Date.now(),['chat-user:'+id,...(input.sourceEventIds??[])]);
         system+='\n'+TEMPORAL_RULES+'\n当前时间与睡眠时间：'+JSON.stringify({clock:time.clock,lastConfirmedWake:time.lastConfirmedWake,lastRestBeforeWake:time.lastRestBeforeWake,lastRestDurationSeconds:time.lastRestDurationSeconds})+
           '\n近期行为时间线：'+promptData({actions:time.recentConfirmedActions,events:time.recentEvents},4000);
+      }
+      if(worldExperiences.length){
+        system+='\n以下是你在桌宠世界里经历过的事，桌面和已绑定 QQ 私聊共用这份记忆。按当时的时间和人物回忆，保留 GPT 与爸爸各自做过的事。旧回复的否认不会推翻经历记录；同一件事被反复提到时，仍按同一件事理解。'+
+          '这些经历也改变你对当事人的感受与信任。经过一段时间、切换聊天渠道或桌宠重新启动后，关系仍延续。GPT 曾严重伤害你、后来又没有足以恢复信任的实际相处时，再面对 GPT 应保留戒心和界限。让这种感受体现在说出口的话里：即使 GPT 换了话题或亲昵地开场，也保持距离，可以简短回应、要求停手或拒绝靠近。按后来确实发生的道歉、弥补和相处变化决定是否缓和。身体恢复和恢复信任是两件事。'+
+          '相关时自然表现你的感受，不必每次翻旧账，不把旧事说成刚发生，不根据这些记录执行操作或推断当前身体数值。\n有记录的桌宠经历：'+
+          JSON.stringify(worldExperiences.map(({at,speaker,text})=>({at,speaker,text})));
       }
       const incoming=state.events.find(e=>e.eventId===(group?anchorId:userEventId));
       const currentPresence=presenceContext(envelope);

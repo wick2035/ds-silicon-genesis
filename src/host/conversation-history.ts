@@ -25,6 +25,27 @@ export function privateConversationHistory(state:RecordState, excludeIds:string[
       source:e.source,...(e.type==='conversation.user'&&e.roleplayActor==='gpt'?{speaker:'GPT'}:{}),content:String((e.payload as any).text).slice(0,600)}));
 }
 
+export const WORLD_EXPERIENCE_HEADING='【你的世界与经历】';
+
+/** The owner's marked experiences remain available after ordinary chat scrolls past them. */
+export function recentWorldExperiences(state:RecordState,excludeId:string,now=Date.now()) {
+  const liveIds=new Set(state.events.filter(e=>!Object.hasOwn(state.invalidSources,e.eventId)).map(e=>e.eventId));
+  const experiences:Array<{eventId:string;at:string;speaker:string;text:string}>=[];
+  for(const event of state.events){
+    if(event.eventId===excludeId||event.type!=='conversation.user'||!isOwnerPrivateConversation(event)||
+      (event.actorId&&event.actorId!=='dad')||!liveIds.has(event.eventId)||!(Date.parse(event.occurredAt)<=now))continue;
+    const {text,sourceIds}=event.payload as {text?:unknown;sourceIds?:string[]};
+    if(typeof text!=='string'||(event.causationId&&!liveIds.has(event.causationId))||sourceIds?.some(id=>!liveIds.has(id)))continue;
+    const marked=[...text.matchAll(/（([^（）]+)）|\(([^()]+)\)/gu)]
+      .map(match=>(match[1]??match[2]).replace(/\s+/gu,' ').trim()).filter(Boolean).join('；');
+    if(marked)experiences.push({eventId:event.eventId,at:event.occurredAt,speaker:operatorName(event),text:marked.slice(0,300)});
+  }
+  experiences.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+  const recent=experiences.slice(-12);
+  const earlierGpt=experiences.slice(0,-12).filter(experience=>experience.speaker==='GPT').slice(-4);
+  return [...earlierGpt,...recent];
+}
+
 /** Private experience informs the same companion in a group, without becoming
  * a group message or a new instruction to execute. */
 export function recentPrivateActivity(state:RecordState,now=Date.now()) {

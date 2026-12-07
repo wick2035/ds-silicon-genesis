@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {privateConversationHistory,recentPrivateActivity,privateConversationThread,groupPrivateContinuity,historicalMemory} from '../dist/host/conversation-history.js';
+import {privateConversationHistory,recentPrivateActivity,privateConversationThread,groupPrivateContinuity,historicalMemory,WORLD_EXPERIENCE_HEADING} from '../dist/host/conversation-history.js';
 import {createLegacyResponses} from '../dist/host/legacy-responses.js';
 import {CanonicalChat} from '../dist/host/chat-service.js';
 import {CanonicalMemoryRetrieval} from '../dist/host/memory-retrieval.js';
@@ -100,6 +100,46 @@ test('ordinary chat includes interaction reactions as its own prior speech',asyn
   const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
   assert.equal(await chat.turn({petId:'main',requestId:'continuity',channel:'desktop',actorId:'dad',text:'你到底吃没吃？'},f.gate.signal),'吃完啦，还想吃而已。');
   assert.equal(calls,1);
+});
+
+test('private chats recover experiences and trust context from the archive after reinitialization',async()=>{
+  for(const embodiedTools of [false,true]){
+    const f=fixture(),events=f.state.life.events;
+    f.state.life.legacyContext.personaDescription=WORLD_EXPERIENCE_HEADING;
+    const desktop=event('chat-user:desktop-world','conversation.user','再来一次（GPT把你甩到地上）',50,{actorId:'dad',roleplayActor:'gpt'});
+    const qq=event('chat-user:qq-world','conversation.user','(爸爸把你扶起来)',51,{source:'qq-c2c',actorId:'dad'});
+    events.push(desktop,qq,
+      event('chat-user:ignored-group','conversation.user','（群聊内容）',52,{source:'qq-group',actorId:'dad'}),
+      event('chat-user:deleted-world','conversation.user','（已删除的记录）',53,{actorId:'dad'}),
+      event('chat-user:invalid-qq','conversation.user','（来源无效）',54,{source:'qq-c2c',actorId:'dad',payload:{text:'（来源无效）',sourceIds:['removed-ingress']}}));
+    f.state.life.invalidSources['chat-user:deleted-world']='deleted';
+    for(let i=0;i<24;i++)events.push(event('reaction:world:'+i,'conversation.assistant','桌面反应',60+i));
+    assert.ok(!privateConversationHistory(f.state.life).some(line=>line.eventId===desktop.eventId));
+    const prompts=[];
+    const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{embodiedTools,async *stream(o){
+      prompts.push(o.system);
+      yield {type:'text',text:prompts.length===1?'本鱼记得。':'你先别靠过来，本鱼还记得你上次做的事。'};
+    }}};
+    const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
+    const channel=embodiedTools?'qq-c2c':'desktop';
+    await chat.turn({petId:'main',requestId:'world-continuity',channel,actorId:'dad',text:'（刚打开窗户）还记得刚才谁扶你吗？'},f.gate.signal);
+    const context=JSON.parse(prompts[0].split('有记录的桌宠经历：')[1].split('\n')[0]);
+    assert.deepEqual(context,[{at:desktop.occurredAt,speaker:'GPT',text:'GPT把你甩到地上'},
+      {at:qq.occurredAt,speaker:'爸爸',text:'爸爸把你扶起来'}]);
+    assert.ok(f.state.life.events.at(-1).payload.sourceIds.includes(desktop.eventId));
+    assert.ok(f.state.life.events.at(-1).payload.sourceIds.includes(qq.eventId));
+
+    const restarted=fixture();
+    Object.assign(restarted.state,JSON.parse(JSON.stringify(f.state)));
+    restarted.state.legacy.operatorMode='gpt';
+    const reopened=new CanonicalChat(restarted.reader,restarted.gate,restarted.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
+    const reply=await reopened.turn({petId:'main',requestId:'world-after-restart',channel:'desktop',actorId:'dad',text:'好久不见，过来让我看看。'},restarted.gate.signal);
+    assert.match(prompts[1],/桌宠重新启动.*GPT 曾严重伤害你.*再面对 GPT 应保留戒心和界限/);
+    assert.match(prompts[1],/让这种感受体现在说出口的话里/);
+    assert.match(prompts[1],/这轮要回应的发言者：GPT/);
+    assert.match(prompts[1],/"speaker":"GPT","text":"GPT把你甩到地上"/);
+    assert.equal(reply,'你先别靠过来，本鱼还记得你上次做的事。');
+  }
 });
 
 test('private chat verifies a quoted post, carries it into an authorship follow-up, and keeps the current topic in recall',async()=>{
