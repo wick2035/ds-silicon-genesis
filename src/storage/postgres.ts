@@ -29,23 +29,10 @@ export class PostgresKernelStore implements KernelStore {
   // These read-only projections are safe on a separate connection and avoid
   // transferring the archive on every scene refresh and animation receipt.
   async loadTokenScene(petId:string):Promise<Pick<CanonicalEnvelope,'version'|'legacy'>|null> {
-    // Rebuild only the two wallet subtrees. Expanding the life_state view here
-    // replays the entire archive, including conversation and memory arrays.
-    const {rows}=await this.reads.query(this.archive?`
-        SELECT COALESCE(chat_patch->>'version',version::text) AS version,
-          CASE
-            WHEN chat_patch#>'{delta,fields,legacy,fields,tokens}' IS NOT NULL THEN
-              silicon_genesis.apply_archive_delta(payload#>'{legacy,tokens}',chat_patch#>'{delta,fields,legacy,fields,tokens}')
-            WHEN (chat_patch->'legacy') ? 'tokens' THEN chat_patch#>'{legacy,tokens}'
-            ELSE payload#>'{legacy,tokens}'
-          END AS tokens,
-          CASE
-            WHEN chat_patch#>'{delta,fields,legacy,fields,wallet}' IS NOT NULL THEN
-              silicon_genesis.apply_archive_delta(payload#>'{legacy,wallet}',chat_patch#>'{delta,fields,legacy,fields,wallet}')->'balance'
-            WHEN (chat_patch->'legacy') ? 'wallet' THEN chat_patch#>'{legacy,wallet,balance}'
-            ELSE payload#>'{legacy,wallet,balance}'
-          END AS balance
-        FROM silicon_genesis.life_state_base WHERE pet_id=$1`:`
+    if(this.archive)return this.archive.project(this.reads,petId,(at,version)=>({version,legacy:{
+      tokens:at('legacy','tokens')??null,wallet:{balance:at('legacy','wallet','balance')??null}
+    }}));
+    const {rows}=await this.reads.query(`
       SELECT version::text, payload#>'{legacy,tokens}' AS tokens, payload#>'{legacy,wallet,balance}' AS balance
       FROM silicon_genesis.life_state WHERE pet_id=$1`,[petId]);
     const row=rows[0];
@@ -53,12 +40,21 @@ export class PostgresKernelStore implements KernelStore {
   }
 
   async loadWorksiteCommand(petId:string):Promise<Record<string,any>|null> {
+    if(this.archive)return this.archive.project(this.reads,petId,at=>at('legacy','world','command')??null);
     const {rows}=await this.reads.query(
       "SELECT payload#>'{legacy,world,command}' AS command FROM silicon_genesis.life_state WHERE pet_id=$1",[petId]);
     return rows[0]?.command??null;
   }
 
   async loadWorksite(petId:string):Promise<{legacy:CanonicalEnvelope['legacy'];life:Pick<CognitiveState,'actions'|'invalidSources'>}|null> {
+    if(this.archive)return this.archive.project(this.reads,petId,at=>({legacy:{
+      worksite:at('legacy','worksite')??null,farmVisit:at('legacy','farmVisit')??null,labor:at('legacy','labor')??null,
+      wallet:{balance:at('legacy','wallet','balance')??null},
+      world:{command:at('legacy','world','command')??null,commandHistory:at('legacy','world','commandHistory')??null}
+    },life:{
+      actions:((at('life','actions')??[]) as CognitiveState['actions']).filter(a=>a?.actionType==='labor.step'&&a.status==='UNKNOWN'),
+      invalidSources:at('life','invalidSources')??{}
+    }}));
     const {rows}=await this.reads.query(`
       WITH subject AS MATERIALIZED (
         SELECT payload->'legacy' AS legacy,payload#>'{life,actions}' AS actions,payload#>'{life,invalidSources}' AS invalid_sources
@@ -88,12 +84,15 @@ export class PostgresKernelStore implements KernelStore {
   }
 
   async loadLifeSettings(petId:string) {
-    const {rows}=await this.reads.query(
+    const row=this.archive?await this.archive.project(this.reads,petId,(at,version)=>({
+      version,paused:at('life','constraints','paused'),permissions:at('life','constraints','permissions'),
+      groupChatBlocked:at('legacy','config','qqGroupBlocked')
+    })):(await this.reads.query(
       `SELECT version::text AS version, payload#>'{life,constraints,paused}' AS paused,
         payload#>'{life,constraints,permissions}' AS permissions,
         payload#>'{legacy,config,qqGroupBlocked}' AS "groupChatBlocked"
-        FROM silicon_genesis.life_state WHERE pet_id=$1`,[petId]);
-    const row=rows[0],version=Number(row?.version);
+        FROM silicon_genesis.life_state WHERE pet_id=$1`,[petId])).rows[0];
+    const version=Number(row?.version);
     if(!Number.isSafeInteger(version)||typeof row?.paused!=='boolean'||!Array.isArray(row.permissions))
       throw Error('生命设置不可用');
     return {version,paused:row.paused as boolean,permissions:row.permissions as string[],groupChatBlocked:row.groupChatBlocked===true};

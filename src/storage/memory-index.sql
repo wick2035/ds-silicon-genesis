@@ -11,6 +11,8 @@ CREATE INDEX IF NOT EXISTS memory_index_terms ON silicon_genesis.memory_index_do
 CREATE TABLE IF NOT EXISTS silicon_genesis.memory_index_status (
   pet_id text PRIMARY KEY REFERENCES silicon_genesis.life_state_base(pet_id),
   source_version bigint NOT NULL,
+  indexed_version bigint,
+  document_fingerprint text,
   document_count integer NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );

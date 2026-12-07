@@ -49,6 +49,26 @@ export function applyArchiveDelta(before:unknown,change:ArchiveDelta):unknown {
   return result;
 }
 
+export function archiveValueAt(value:unknown,path:readonly string[],delta?:ArchiveDelta):any {
+  for(const key of path){
+    if(delta&&'set' in delta){value=delta.set;delta=undefined;}
+    if(delta&&'items' in delta){
+      if(Number(key)>=delta.length)return undefined;
+      delta=ownValue(delta.items,key);
+    }else if(delta){
+      const change=ownValue(delta.fields,key);
+      if(!change&&delta.remove?.includes(key))return undefined;
+      delta=change;
+    }
+    value=ownValue(value,key);
+  }
+  return delta?applyArchiveDelta(value,delta):value;
+}
+
+function ownValue(value:unknown,key:string):any {
+  return value!==null&&typeof value==='object'&&Object.hasOwn(value,key)?(value as Record<string,unknown>)[key]:undefined;
+}
+
 function isRecord(value:unknown):value is Record<string,unknown> {
   return value!==null&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype;
 }

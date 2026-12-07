@@ -1,4 +1,4 @@
-import {applyArchiveDelta,archiveDelta} from './archive-delta.js';
+import {applyArchiveDelta,archiveDelta,archiveValueAt} from './archive-delta.js';
 import type {CanonicalEnvelope,Queryable} from './postgres.js';
 
 // Keep hot updates small. Fold the overlay into the snapshot only when it reaches this size.
@@ -28,7 +28,18 @@ export class ChatArchiveReader {
     const {base,patch}=stored;
     if (!patch) return base;
     if (patch.delta) return {...applyArchiveDelta(base,patch.delta) as CanonicalEnvelope,version:patch.version};
+    return this.mergeLegacyOverlay(base,patch);
+  }
 
+  async project<T>(db:Queryable,petId:string,select:(at:(...path:string[])=>any,version:number)=>T):Promise<T|null>{
+    const stored=await this.readStored(db,petId);
+    if(!stored)return null;
+    const {base,patch}=stored;
+    const source=patch&&!patch.delta?this.mergeLegacyOverlay(base,patch):base;
+    return structuredClone(select((...path)=>archiveValueAt(source,path,patch?.delta),patch?.version??base.version));
+  }
+
+  private mergeLegacyOverlay(base:CanonicalEnvelope,patch:any):CanonicalEnvelope{
     // Existing installations can still have a chat overlay written before this format.
     const legacy={...base.legacy,...patch.legacy};
     if (Object.keys(patch.turns).length) legacy.chatTurns={...base.legacy.chatTurns as object,...patch.turns};

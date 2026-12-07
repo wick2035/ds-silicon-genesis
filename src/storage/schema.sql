@@ -48,18 +48,30 @@ CREATE OR REPLACE FUNCTION silicon_genesis.apply_archive_delta(source jsonb, del
 LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
   result jsonb;
+  target_length integer;
+  retained_length integer;
+  change record;
+  added jsonb;
 BEGIN
   IF delta ? 'set' THEN
     RETURN delta->'set';
   ELSIF delta ? 'items' THEN
-    SELECT COALESCE(jsonb_agg(
-      CASE WHEN (delta->'items') ? slot.n::text
-        THEN silicon_genesis.apply_archive_delta(item.value, delta->'items'->slot.n::text)
-        ELSE item.value END ORDER BY slot.n), '[]'::jsonb)
-    INTO result
-    FROM generate_series(0, (delta->>'length')::int-1) AS slot(n)
-    LEFT JOIN jsonb_array_elements(source) WITH ORDINALITY AS item(value,ord) ON item.ord=slot.n+1;
-    RETURN result;
+    target_length := (delta->>'length')::integer;
+    retained_length := LEAST(jsonb_array_length(source), target_length);
+    IF target_length = 0 THEN RETURN '[]'::jsonb; END IF;
+    result := source;
+    IF retained_length < jsonb_array_length(source) THEN
+      result := jsonb_path_query_array(source, '$[0 to $last]', jsonb_build_object('last', retained_length-1));
+    END IF;
+    -- The overlay is bounded. Iterate its edits without sorting the stored array.
+    FOR change IN SELECT key, value FROM jsonb_each(delta->'items') WHERE key::integer < retained_length LOOP
+      result := jsonb_set(result, ARRAY[change.key],
+        silicon_genesis.apply_archive_delta(result->(change.key::integer), change.value), false);
+    END LOOP;
+    IF target_length = retained_length THEN RETURN result; END IF;
+    SELECT jsonb_agg(silicon_genesis.apply_archive_delta(NULL, delta->'items'->slot::text) ORDER BY slot)
+    INTO added FROM generate_series(retained_length, target_length-1) AS slot;
+    RETURN result || added;
   END IF;
   SELECT COALESCE(jsonb_object_agg(key, silicon_genesis.apply_archive_delta(source->key, patch)), '{}'::jsonb)
   INTO result FROM jsonb_each(delta->'fields') AS changes(key,patch);
@@ -106,6 +118,10 @@ CREATE TRIGGER life_state_write INSTEAD OF INSERT OR UPDATE OR DELETE ON silicon
 FOR EACH ROW EXECUTE FUNCTION silicon_genesis.write_life_state();
 INSERT INTO silicon_genesis.schema_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 INSERT INTO silicon_genesis.schema_version(version) VALUES (6) ON CONFLICT DO NOTHING;
+ALTER TABLE IF EXISTS silicon_genesis.memory_index_status
+  ADD COLUMN IF NOT EXISTS indexed_version bigint,
+  ADD COLUMN IF NOT EXISTS document_fingerprint text;
+INSERT INTO silicon_genesis.schema_version(version) VALUES (7) ON CONFLICT DO NOTHING;
 -- Immutable migration material. It is deliberately not interpreted as a new
 -- active state until the legacy stores have an audited mapping and cutover.
 CREATE TABLE IF NOT EXISTS silicon_genesis.legacy_import (

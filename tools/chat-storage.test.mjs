@@ -13,6 +13,7 @@ import {CanonicalActionLifecycle} from '../dist/host/action-lifecycle.js';
 import {createHelperTokens} from '../dist/host/helper-tokens.js';
 import {projectOutcome} from '../dist/host/outcome-projector.js';
 import {createLifeApi} from '../dist/host/life-api.js';
+import {MemoryIndex} from '../dist/host/memory-index.js';
 import {createInitialState} from '../dist/kernel/index.js';
 
 const file=new URL('../data/dsh/dsh-pet/companion/postgres.json',import.meta.url);
@@ -25,7 +26,8 @@ async function withTempArchive(check){
     await client.query('CREATE TEMP TABLE chat_test_anchor(id int)');
     const db={query:(sql,args)=>client.query(sql.replaceAll('silicon_genesis.','pg_temp.'),args)};
     const schema=(await readFile(new URL('../src/storage/schema.sql',import.meta.url),'utf8'))
-      .replace('CREATE SCHEMA IF NOT EXISTS silicon_genesis;','');
+      .replace('CREATE SCHEMA IF NOT EXISTS silicon_genesis;','')
+      .replace('silicon_genesis:writer','silicon_genesis:test:writer');
     await db.query(schema);
     await db.query(schema);
     await check(db);
@@ -59,6 +61,69 @@ test('the desktop sees a pickup refund and removes the coin in the same committe
   assert.equal(scene.recovered,100);
   assert.deepEqual(scene.coins,[]);
   assert.deepEqual(scene.settledIds,[coin.id]);
+}));
+
+test('small projections see ancestor replacements and removals without a full archive query',{skip:!config},()=>withTempArchive(async db=>{
+  const initial={petId:'main',version:0,legacy:{tokens:{coins:[]},wallet:{balance:17},world:{command:{id:'old'}}},humanity:{},
+    life:{constraints:{paused:false,permissions:[]},events:[]}};
+  await db.query('INSERT INTO silicon_genesis.life_state(pet_id,version,payload) VALUES ($1,0,$2)',['main',initial]);
+  const archive=new ChatArchiveReader();
+  const store=new PostgresKernelStore(db,undefined,undefined,undefined,db,archive);
+  const patch={version:1,delta:{fields:{legacy:{set:{wallet:{balance:23},config:{qqGroupBlocked:true}}},
+    life:{fields:{constraints:{fields:{paused:{set:true}}}}}}}};
+  await db.query('UPDATE silicon_genesis.life_state_base SET chat_patch=$1',[patch]);
+  await db.query('DROP VIEW silicon_genesis.life_state');
+  assert.equal(await store.loadWorksiteCommand('main'),null);
+  assert.deepEqual(await store.loadTokenScene('main'),{version:1,legacy:{tokens:null,wallet:{balance:23}}});
+  assert.deepEqual(await store.loadLifeSettings('main'),{version:1,paused:true,permissions:[],groupChatBlocked:true});
+}));
+
+test('SQL array replay preserves edits and avoids temporary writes at low work_mem',{skip:!config},()=>withTempArchive(async db=>{
+  await db.query("SET work_mem='64kB'");
+  const replay=`silicon_genesis.apply_archive_delta(value, $1::jsonb)`;
+  await db.query('CREATE TEMP TABLE array_replay AS SELECT jsonb_agg(jsonb_build_object(\'n\',n,\'text\',repeat(md5(n::text),8))) AS value FROM generate_series(1,5000) AS n');
+  const append={items:{'0':{set:null},'4999':{fields:{n:{set:9000}}},'5000':{set:[1,2]}},length:5001};
+  const args=[JSON.stringify(append)];
+  const result=await db.query(`SELECT jsonb_array_length(result) AS len,result->0 AS first,result->4999->'n' AS edited,result->5000 AS last
+    FROM (SELECT ${replay} AS result FROM array_replay OFFSET 0) AS replayed`,args);
+  assert.deepEqual(result.rows[0],{len:5001,first:null,edited:9000,last:[1,2]});
+  const truncated=await db.query(`SELECT ${replay} AS result FROM (VALUES ('[0,null,[2],3]'::jsonb)) AS input(value)`,[
+    JSON.stringify({items:{'2':{items:{'1':{set:true}},length:2}},length:3})]);
+  assert.deepEqual(truncated.rows[0].result,[0,null,[2,true]]);
+  const plan=await db.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT ${replay} FROM array_replay`,args);
+  assert.equal(plan.rows[0]['QUERY PLAN'][0].Plan['Temp Written Blocks'],0);
+}));
+
+test('unchanged recall documents reuse the completed index across committed versions',{skip:!config},()=>withTempArchive(async db=>{
+  const ddl=await readFile(new URL('../src/storage/memory-index.sql',import.meta.url),'utf8');
+  await db.query(ddl);
+  const {petId,version,body,emotions,...life}=createInitialState('main',new Date().toISOString());
+  const now=new Date().toISOString();
+  life.memories.push({id:'first',kind:'episodic',valid:true,sourceIds:[],content:'garden garden',createdAt:now});
+  const initial={petId,version,legacy:{},humanity:{},life};
+  await db.query('INSERT INTO silicon_genesis.life_state(pet_id,version,payload) VALUES ($1,$2,$3)',[petId,version,initial]);
+  const abort=new AbortController();
+  const lease={...db,signal:abort.signal,detach:fn=>fn(),run:(_id,fn)=>fn()};
+  const index=new MemoryIndex(lease,{projectEnvelope:e=>e.life});
+  async function indexVersion(envelope){index.schedule(envelope,60000);await index.run();}
+  async function advance(next){await db.query('UPDATE silicon_genesis.life_state SET version=$1,payload=$2',[next.version,next]);}
+  try{
+    await indexVersion(initial);
+    const freq=await db.query('SELECT document_frequency,total_frequency::int FROM silicon_genesis.memory_index_term_stat WHERE term=$1',['garden']);
+    assert.deepEqual(freq.rows,[{document_frequency:1,total_frequency:2}]);
+    const next={...initial,version:version+1,legacy:{wallet:{balance:23}}};
+    await advance(next);
+    await indexVersion(next);
+    const status=await db.query('SELECT source_version::int,indexed_version::int FROM silicon_genesis.memory_index_status');
+    assert.deepEqual(status.rows,[{source_version:next.version,indexed_version:version}]);
+    assert.deepEqual(await index.candidates(next.version,petId,'garden'),new Set(['memory:first']));
+    assert.equal(await index.candidates(version,petId,'garden'),null);
+    const invalidated={...next,version:next.version+1,life:{...life,invalidSources:{first:'removed'}}};
+    await advance(invalidated);
+    await indexVersion(invalidated);
+    assert.equal(await index.candidates(invalidated.version,petId,'garden'),null);
+    assert.equal((await db.query('SELECT * FROM silicon_genesis.memory_index_document')).rowCount,0);
+  }finally{abort.abort();}
 }));
 
 test('chat deltas survive rereads, roll back atomically and fold into a normal write',{skip:!config},()=>withTempArchive(async db=>{

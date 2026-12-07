@@ -18,7 +18,7 @@ export async function openLifeStores(pool: Pool & Queryable, body: BodyProjectio
     const layout=await lease.query("SELECT to_regclass('silicon_genesis.life_state_base') IS NOT NULL AS available");
     const archive=layout.rows[0]?.available?new ChatArchiveReader():undefined;
     if(archive){
-      const schema=await lease.query('SELECT 1 FROM silicon_genesis.schema_version WHERE version=6');
+      const schema=await lease.query('SELECT 1 FROM silicon_genesis.schema_version WHERE version=7');
       if(schema.rows.length===0)throw Error('存档存储需要升级，请先运行 tools/database.mjs schema');
     }
     const journal=await lease.query("SELECT to_regclass('silicon_genesis.pending_body_observation') AS present");
