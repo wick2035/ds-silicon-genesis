@@ -322,6 +322,39 @@ test('comprehensive turns receive real opportunities and can choose learning des
  assert.equal(f.state.life.memories.some(m=>m.id.startsWith('knowledge:')),true);
 });
 
+test('桌面自主发言按当前在场身份开口，爸爸回来后恢复平常称呼',async()=>{
+ const f=fixture();
+ const experience=f.state.life.events.find(e=>e.eventId==='experience');
+ experience.roleplayActor='gpt';
+ experience.payload={text:'刚才没接住你。'};
+ f.state.legacy.wallet.balance=9.2;
+ const systemPrompts=[];
+ const speeches=['爸爸，你什么时候才回来呀？本鱼还疼，肚子也饿了。','爸爸，能帮本鱼添点饭钱吗？'];
+ const model=createCognitiveModel({async *stream(input){
+  systemPrompts.push(input.system);
+  const companion=JSON.parse(input.messages[0].content).当前.legacyContext.companion;
+  assert.equal(companion.food.balance,9.2);
+  yield {type:'text',text:JSON.stringify({...empty,action:{actionType:'self.express',
+    parameters:{text:speeches[systemPrompts.length-1]},priority:50,interruptPolicy:'safe-point',
+    requiredCapabilities:['self.express'],sourceIds:['experience']}})};
+ }},()=>({provider:'test',model:'test'}));
+ const cognition=new Cognition(model,{reserve:async()=>({}),withReserved:async(_id,_ticket,fn)=>fn()},
+  {forCognition:async()=>[],world:async()=>({space:{},inventory:[],capabilities:[],recentResults:[]})});
+ for(const mode of ['gpt','dad']){
+  f.state.legacy.operatorMode=mode;
+  const result=await cognition.propose(await f.reader.load(),f.gate.signal,()=>f.reader.load());
+  assert.equal(result.status,'proposed');
+  await f.coordinator.accept('main',result,f.gate.signal);
+ }
+ assert.match(systemPrompts[0],/爸爸不在，GPT 在操作/);
+ assert.match(systemPrompts[0],/先问爸爸什么时候回来/);
+ assert.match(systemPrompts[0],/向 GPT 开口时称呼 GPT/);
+ assert.doesNotMatch(systemPrompts[0],/text 是给爸爸的/);
+ assert.match(systemPrompts[1],/照平常和爸爸说话/);
+ assert.doesNotMatch(systemPrompts[1],/先问爸爸什么时候回来/);
+ assert.deepEqual(f.state.life.events.filter(e=>e.eventId.startsWith('self-expression:')).map(e=>e.payload.text),speeches);
+});
+
 test('deterministic upkeep never buys or eats, whether hungry or stocked',async()=>{
  for(const stocked of [false,true]){
   const f=fixture();if(stocked)f.state.legacy.services.inventory.push({id:'rice',status:'available'});
