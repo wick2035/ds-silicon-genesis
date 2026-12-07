@@ -45,6 +45,87 @@ test('清醒疲惫时持续使用待机姿势，醒来后仍累则回到疲惫�
   assert.deepEqual(poses.at(-1),['待机呼吸休闲',true]);
 });
 
+const angerPose='点击回应-傲娇生气', tailSlap='用鲸鱼尾巴拍打地面', calmPose='待机呼吸休闲';
+async function angerSprite() {
+  const source=await readFile(new URL('../vendor/dsh-pet/runtime/electron-helper/sprite/desktop-body.js',import.meta.url),'utf8');
+  const poses=[];
+  let now=100000;
+  class Sprite {
+    dragState={active:false};
+    animations={idle:[calmPose]};
+    playIdle(){this.switchTo(calmPose,true);}
+    stopMove(){}
+    switchTo(name,once){this.anim=name;this.once=!once;poses.push([name,once]);}
+  }
+  vm.runInNewContext(source,{PetSprite:Sprite,Date:{now:()=>now}});
+  const world=(anger,stats={})=>({actions:BODY_ACTIONS,body:{phase:'well'},
+    affect:deriveAffect({stats:{energy:80,stamina:80,pain:0,...stats},emotions:{anger}})});
+  return {sprite:new Sprite(),poses,world,advance:ms=>{now+=ms;}};
+}
+
+test('生气动作等当前动画播放结束后插入，强烈生气时拍尾和扭头交替',async()=>{
+  const {sprite,poses,world,advance}=await angerSprite();
+  sprite.switchTo('正在播的回应',true);
+  sprite.syncAffectBody(world(55));
+  assert.equal(sprite.anim,'正在播的回应');
+  sprite.playIdle();
+  assert.deepEqual(poses.at(-1),[angerPose,true]);
+  advance(2000);
+  sprite.syncAffectBody(world(80));
+  assert.equal(sprite.anim,angerPose);
+  sprite.playIdle();
+  assert.deepEqual(poses.at(-1),[calmPose,true]);
+  advance(22000);
+  sprite.playIdle();
+  assert.deepEqual(poses.at(-1),[tailSlap,true]);
+  sprite.playIdle();
+  assert.deepEqual(poses.at(-1),[calmPose,true]);
+  advance(24000);
+  sprite.playIdle();
+  assert.deepEqual(poses.at(-1),[angerPose,true]);
+  sprite.syncAffectBody(world(24));
+  sprite.playIdle();
+  advance(32000);
+  sprite.playIdle();
+  assert.deepEqual(poses.at(-1),[calmPose,true]);
+});
+
+test('受伤、入睡、拖拽和照料时让出身体，恢复后只在体力允许时拍尾',async()=>{
+  const {sprite,poses,world,advance}=await angerSprite();
+  const tired=world(78,{energy:10,stamina:10});
+  const ready=world(78);
+  sprite.switchTo(calmPose,false);
+  for(const blocked of [{...tired,body:{phase:'guarded'}},{...tired,sleeping:true},{...tired,paused:true},
+    {...tired,labor:{current:{status:'working'}}},{...tired,soft:{current:{}}},
+    {...tired,command:{status:'queued',source:'silicon-eat'}}]){
+    sprite.syncAffectBody(blocked);
+    assert.equal(sprite.playAngerPose(),false);
+  }
+  sprite.dragState.active=true;
+  sprite.syncAffectBody(tired);
+  assert.equal(sprite.playAngerPose(),false);
+  sprite.dragState.active=false;
+  sprite.throwRef=1;
+  assert.equal(sprite.playAngerPose(),false);
+  sprite.throwRef=null;
+  sprite.playIdle();
+  assert.deepEqual(poses.at(-1),[angerPose,true]);
+  sprite.playIdle();
+  assert.deepEqual(poses.at(-1),['待机疲惫',false]);
+  advance(32000);
+  sprite.syncAffectBody(ready);
+  assert.deepEqual(poses.at(-1),[tailSlap,true]);
+});
+
+test('素材失败超时后回到待机，且一次轮询不会连续换片',async()=>{
+  const {sprite,poses,world,advance}=await angerSprite();
+  sprite.syncAffectBody(world(71));
+  assert.deepEqual(poses,[[tailSlap,true]]);
+  advance(23000);
+  sprite.syncAffectBody(world(71));
+  assert.deepEqual(poses,[[tailSlap,true],[calmPose,true]]);
+});
+
 test('空闲只采集时间；活动、断线和过期观察令旧决定失效',()=>{
   const idle=new DesktopIdle();idle.update(121,100000,100000);const first=idle.snapshot(100000);
   assert.equal(idle.eligible(100000),true);idle.update(3,110000,110000);

@@ -3,18 +3,36 @@
 (() => {
   const proto=PetSprite.prototype, old={idle:proto.playIdle,switchTo:proto.switchTo,dispose:proto.dispose,whisper:proto.showWhisper};
   const phonePose='待机呼吸休闲';
+  const sulkPose='点击回应-傲娇生气', tailSlap='用鲸鱼尾巴拍打地面';
+  const affectBlocked=(sprite,w)=>!w||w.paused||w.sleeping||w.activity||w.soft?.current||w.labor?.current?.status==='working'||
+    sprite.sleeping||sprite.frozen||sprite.bodyProtected||sprite.phoneUsing||sprite.bodyExecuting||sprite.dragState.active||sprite.playback||
+    w.command&&['queued','running'].includes(w.command.status);
   // Spoken words live in the serialized chat. The overhead bubble is thought only.
   proto.showWhisper=function(...args){if(this.renderingInnerThought)return old.whisper.apply(this,args);};
   proto.showInnerThought=function(text){if(Date.now()<(this.careBubbleUntil||0))return;this.renderingInnerThought=true;try{return this.showWhisper(text,undefined,undefined,6500,false);}finally{this.renderingInnerThought=false;}};
   proto.showCareReaction=function(text,duration=12000,anim=false){this.careBubbleUntil=Date.now()+duration;this.renderingInnerThought=true;const play=anim===true&&!this.sleeping&&!this.bodyExecuting&&!this.bodyProtected&&!this.phoneUsing&&!this.dragState?.active&&!this.playback&&this.animations?.events?.whisper?.length>0;try{return this.showWhisper(text,undefined,undefined,duration,play);}finally{this.renderingInnerThought=false;}};
-  proto.playIdle=function(...args){if(this.bodyProtected || this.bodyExecuting || this.phoneUsing)return;if(this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
-  proto.switchTo=function(name,...args){if(this.bodyProtected && name!=='工作状态-垂头叹气冒汗')return;if(this.phoneUsing&&!this.bodyProtected&&name!==phonePose)return;for(const video of [this.videoA,this.videoB])if(video){video.defaultPlaybackRate=this.affectIdleRate||1;video.playbackRate=this.affectIdleRate||1;}return old.switchTo.call(this,name,...args);};
+  proto.playIdle=function(...args){if(this.bodyProtected || this.bodyExecuting || this.phoneUsing)return;if(this.playAngerPose()||this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
+  proto.switchTo=function(name,...args){
+    if(this.bodyProtected&&name!=='工作状态-垂头叹气冒汗')return;
+    if(this.phoneUsing&&!this.bodyProtected&&name!==phonePose)return;
+    if(name!==this.activeAngerPose)this.activeAngerPose=null;
+    for(const video of [this.videoA,this.videoB])if(video){video.defaultPlaybackRate=this.affectIdleRate||1;video.playbackRate=this.affectIdleRate||1;}
+    return old.switchTo.call(this,name,...args);
+  };
   proto.switchAffectPose=function(name,once,pace){this.affectIdleRate=pace;try{return this.switchTo(name,once);}finally{this.affectIdleRate=null;}};
+  proto.playAngerPose=function(){
+    const a=this.liveAffect,w=this.affectWorld,anger=a?.emotions?.anger;
+    if(!(anger>=32)||affectBlocked(this,w)||w.body?.phase!=='well'||this.pending||this.ac?.signal.aborted||this.throwRef!=null||this.moveRef!=null||
+      this.posFollow!=null||this.riceDragging||this.riceFlying||this.tokenScene?.dragging||this.workState&&this.workState!=='success'&&this.workState!=='error')return false;
+    const strong=anger>=70&&!a.hardRest, now=Date.now();
+    if(this.lastAngerPose&&now-this.lastAngerPose.at<(strong?24000:32000))return false;
+    const asset=strong&&this.lastAngerPose?.asset!==tailSlap?tailSlap:sulkPose;
+    this.lastAngerPose={at:now,asset};this.activeAngerPose=asset;
+    this.stopMove();this.switchAffectPose(asset,true,Math.max(.9,a.pace));return true;
+  };
   proto.playAffectIdle=function(){
     const a=this.liveAffect,w=this.affectWorld;
-    if(!a||!w||w.paused||w.sleeping||w.activity||w.soft?.current||w.labor?.current?.status==='working'||
-      this.sleeping||this.frozen||this.bodyProtected||this.phoneUsing||this.bodyExecuting||this.dragState.active||this.playback||
-      w.command&&['queued','running'].includes(w.command.status))return false;
+    if(!a||affectBlocked(this,w))return false;
     const fatigue=w.actions?.rest?.[0];
     const idle=this.animations?.idle?.[0]||w.actions?.listen?.[0];
     const loopingFatigue=fatigue&&this.anim===fatigue&&this.once;
@@ -30,6 +48,7 @@
       this.switchAffectPose(idle,true,1);
       return true;
     }
+    if(a.key==='anger')return false;
     const asset=w.actions?.[a.idleAction]?.[0];if(!asset)return false;
     const now=Date.now();
     if(this.lastAffectPose && now-this.lastAffectPose<18000){
@@ -42,7 +61,17 @@
     const changed=this.liveAffect?.key!==world.affect?.key||this.liveAffect?.hardRest!==world.affect?.hardRest||this.affectWorld?.sleeping!==world.sleeping;
     this.liveAffect=world.affect;this.affectWorld=world;
     if(this.bodyExecuting&&world.affect?.hardRest&&this.bodyCommandId===world.command?.id&&world.command?.status==='interrupted')this.cancelBody?.();
-    if(changed||Date.now()-(this.lastAffectPose||0)>=18000)this.playAffectIdle();
+    const now=Date.now();
+    if(this.activeAngerPose){
+      // Let the one-shot finish. Recover the idle chain if loading or playback failed.
+      if(now-this.lastAngerPose.at<23000)return;
+      this.activeAngerPose=null;
+      if(!this.pending&&!affectBlocked(this,world))this.playIdle();
+      return;
+    }
+    const loopingIdle=this.once&&(this.animations?.idle?.includes(this.anim)||this.anim===world.actions?.rest?.[0]);
+    if((!this.anim||loopingIdle)&&this.playAngerPose())return;
+    if(changed||now-(this.lastAffectPose||0)>=18000)this.playAffectIdle();
   };
   proto.syncPhoneBody=function(world){
     const on=world.activity?.kind==='phone'&&!world.sleeping&&world.body?.mobility===1&&!this.sleeping&&!this.frozen&&!this.dragState.active;
