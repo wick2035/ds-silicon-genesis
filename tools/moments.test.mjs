@@ -4,6 +4,9 @@ import {Cognition} from '../dist/cognition/index.js';
 import {CognitiveResultCoordinator} from '../dist/host/cognitive-result.js';
 import {createLifeApi, createLifeManagement} from '../dist/host/life-api.js';
 import {createInitialState, invalidateDependents} from '../dist/kernel/index.js';
+import {appendMoment, momentPublication} from '../dist/host/moment-publishing.js';
+import {CanonicalHumanityAdapter} from '../dist/host/humanity-adapter.js';
+import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
 import {momentEventType, momentLimitReason, momentSources, recentMomentFeelings, selectMomentEvents} from '../dist/kernel/moments.js';
 
 function event(id, type, at, payload, extra = {}) {
@@ -26,6 +29,67 @@ test('说说选题有真实近期来源，同一件事和账目流水不会重�
   assert.deepEqual([...momentSources(history, now)], [['wallet-thought', '爸爸调整了饭钱']]);
   history.invalidSources.wallet = '已删除';
   assert.equal(momentSources(history, now).size, 0);
+});
+
+test('真实拖拽和碰撞优先保留，连续反弹合并，反应只为对应经历提供感受', () => {
+  const now=Date.parse('2026-12-07T12:40:00+08:00');
+  const desktop={source:'desktop'}, helper={source:'helper'}, legacy={source:'canonical-legacy'};
+  const contact=(id,ago,detail,extra={})=>event(id,'body.observed',now-ago,{event:'collision',detail,...extra},helper);
+  const history={invalidSources:{deleted:'已删除'},memories:[],events:[
+    event('drag','interaction',now-90_000,{text:'爸爸开始拖动我'},legacy),
+    event('drag-request','interaction.requested',now-89_000,{kind:'physical',physicalSourceId:'drag'},helper),
+    event('drag-reply','conversation.assistant',now-88_000,{text:'突然被提起来，有点晕。'},{...desktop,causationId:'drag-request'}),
+    event('flight','interaction',now-87_000,{text:'我开始飞行，尚不知道是否发生碰撞'},legacy),
+    contact('throw-hit',86_000,{origin:'user-throw',edge:'left',speed:1500}),
+    contact('bounce',85_800,{origin:'user-throw',edge:'floor',speed:450}),
+    contact('unattributed',60_000,{origin:'unknown',edge:'right',speed:800},{feeling:'撞疼了'}),
+    contact('small-rebound',59_500,{origin:'unknown',edge:'right',speed:210}),
+    contact('invalid-edge',59_000,{origin:'unknown',edge:'seam',speed:800}),
+    event('impact-reply','conversation.assistant',now-58_000,{text:'尾巴撞得有点麻！'},{...desktop,causationId:'throw-hit'}),
+    event('deleted','conversation.assistant',now-57_000,{text:'已删除的感受'},{...desktop,causationId:'bounce'}),
+    ...Array.from({length:7},(_,i)=>event('chat-'+i,'conversation.assistant',now-10_000+i,{text:'正常聊天'},desktop)),
+    event('reported','body.observed',now-100,{event:'collision',detail:{edge:'floor',speed:900}},{...helper,evidenceLevel:'reported'}),
+  ]};
+  const sources=momentSources(history,now), topics=selectMomentEvents(history,sources,now);
+  assert.equal(sources.get('drag'),'在桌面上被拖动了');
+  assert.equal(sources.get('bounce'),'被甩出去后撞到屏幕底边');
+  assert.equal(sources.get('small-rebound'),'撞到屏幕右边');
+  for(const id of ['flight','drag-reply','impact-reply','reported','invalid-edge'])assert.equal(sources.has(id),false,id);
+  assert.equal(topics.length,6);
+  assert.ok(topics.some(topic=>topic.eventId==='drag'));
+  assert.ok(topics.some(topic=>topic.eventId==='small-rebound'));
+  assert.ok(!topics.some(topic=>topic.eventId==='unattributed'));
+  assert.deepEqual(recentMomentFeelings(history,now,topics).map(({sourceId,feeling})=>[sourceId,feeling]),[
+    ['drag','突然被提起来，有点晕。'],['small-rebound','撞疼了'],
+  ]);
+  assert.deepEqual(recentMomentFeelings(history,now,[history.events.find(e=>e.eventId==='bounce')]).map(({sourceId,feeling})=>[sourceId,feeling]),[
+    ['bounce','尾巴撞得有点麻！'],
+  ]);
+  const live=momentPublication(history,now);
+  assert.ok(live.sources.some(item=>item.sourceId==='drag'&&item.context==='在桌面上被拖动了'));
+  assert.ok(live.momentFeelings.some(item=>item.sourceId==='drag'));
+  assert.equal(live.recent.length,0);
+  assert.equal(appendMoment(history,'main',{sourceId:'throw-hit',text:'撞到屏幕边上时，尾巴有点麻。'},'post',now).status,'COMPLETED');
+  assert.equal(momentSources(history,now+120_000).has('bounce'),false);
+  assert.equal(momentSources(history,now+120_000).has('small-rebound'),true);
+});
+
+test('碰撞实际触发的痛感随观察保存，冷却期内的反弹沿用同一次经历', async () => {
+  let now=Date.parse('2026-12-07T12:40:00+08:00');
+  const draft={humanity:createHumanity(now),life:createInitialState('main',new Date(now).toISOString())};
+  const observer={}, signal=new AbortController().signal;
+  const uow={applyBodyObservation:async(_id,edit,committed)=>{edit(draft);committed();}};
+  const adapter=new CanonicalHumanityAdapter({},uow,{signal}, {},observer,()=>now);
+  const detail={edge:'floor',speed:800};
+  await adapter.react('main','collision',detail,'first-hit',observer);
+  now+=10;
+  await adapter.react('main','collision',detail,'next-hit',observer);
+  const first='body-observation:first-hit',next='body-observation:next-hit';
+  assert.equal(draft.life.events.find(e=>e.eventId===first).payload.feeling,'撞疼了');
+  assert.equal(draft.life.events.find(e=>e.eventId===next).payload.feeling,undefined);
+  const live=momentPublication(draft.life,now);
+  assert.deepEqual(live.sources.map(x=>x.sourceId),[next]);
+  assert.deepEqual(live.momentFeelings.map(({eventId,sourceId,feeling})=>[eventId,sourceId,feeling]),[[first,next,'撞疼了']]);
 });
 
 test('当天说说感受保留不同情绪，并排除前一日、未来和失效依据', () => {

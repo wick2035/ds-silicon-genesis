@@ -104,14 +104,15 @@ export class Cognition {
       const visible=state.events.filter(e=>e.type!==momentEventType&&!Object.hasOwn(state.invalidSources,e.eventId));
       snapshot.sourceEvents=visible;
       const momentNow=Date.now();
-      const momentEvents=selectMomentEvents(state,momentSources(state,momentNow),momentNow);
+      const momentLabels=momentSources(state,momentNow);
+      const momentEvents=selectMomentEvents(state,momentLabels,momentNow);
       const momentCandidates=new Set(momentEvents.map(event=>event.eventId));
-      if(momentCandidates.size)snapshot.momentFeelings=recentMomentFeelings(state,momentNow);
+      if(momentCandidates.size)snapshot.momentFeelings=recentMomentFeelings(state,momentNow,momentEvents);
       // Financial bookkeeping and scheduler events must not crowd the actual
       // conversation out of the next autonomous decision.
       const selected=new Set([...visible.filter(e=>['conversation.user','conversation.assistant'].includes(e.type)).slice(-10),...visible.filter(e=>!['conversation.user','conversation.assistant'].includes(e.type)).slice(-8)]);
       for(const event of momentEvents)selected.add(event);
-      snapshot.recentEvents = visible.filter(e=>selected.has(e)).map(e=>({eventId:e.eventId,type:e.type,occurredAt:e.occurredAt,...speechIdentity(e),speakers:speechSources([e.eventId],state),evidenceLevel:e.evidenceLevel,payload:e.payload,...(momentCandidates.has(e.eventId)?{momentSource:true}:{})}));
+      snapshot.recentEvents = visible.filter(e=>selected.has(e)).map(e=>({eventId:e.eventId,type:e.type,occurredAt:e.occurredAt,...speechIdentity(e),speakers:speechSources([e.eventId],state),evidenceLevel:e.evidenceLevel,payload:e.payload,...(momentCandidates.has(e.eventId)?{momentSource:true,momentContext:momentLabels.get(e.eventId)}:{})}));
       snapshot.relevantMemories = await stage('recall',()=>this.retrieval.forCognition(state,signal,diagnostics));
       const readingByAction=new Map(state.actions.filter(action=>action.goalId&&ongoingGoals.has(action.goalId)&&
         action.actionType==='learning.observe'&&action.parameters.kind==='fetch'&&action.status==='COMPLETED')

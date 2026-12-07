@@ -99,7 +99,8 @@ export class CanonicalHumanityAdapter {
       if (prior) { if (prior.kind !== 'react' || prior.event !== event || !equal(prior.detail, detail)) throw new Error('观察标识冲突'); return {state:human,result:human}; }
       const state = reactHumanity(human, event, now, detail);
       const stamp=new Date(now).toISOString(), actor=['knock','impact'].includes(event) || ['user-throw','user-drag'].includes((detail as any)?.origin)?'dad':undefined;
-      const payload:{event:string;detail:unknown;impactReply?:true}={event,detail};
+      const collisionHurt=event==='collision' && state.collision?.at===now && human.collision?.at!==now;
+      const payload:{event:string;detail:unknown;impactReply?:true;feeling?:string}={event,detail,...(collisionHurt?{feeling:'撞疼了'}:{})};
       const observation={eventId:'body-observation:'+requestId,petId,type:'body.observed',source:'helper',...(actor?{actorId:actor}:{}),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed' as const,payload};
       if(this.prepareImpact && (event==='knock'||event==='collision')){
         startReply=this.prepareImpact(draft,observation);

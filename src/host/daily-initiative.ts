@@ -61,7 +61,10 @@ export function createDailyInitiative(store:{loadEnvelope(id:string):Promise<Can
         ...(typeof thought?.feeling==='string'?{feeling:thought.feeling.slice(0,200)}:{})};
     });
     const {body,emotions}=projectBody(state);
-    const momentFeelings=recent.length?recentMomentFeelings(state.life,now):[];
+    const momentFeelings=recent.length?recentMomentFeelings(state.life,now,recent).map(feeling=>{
+      const topic=recent.findIndex(event=>event.eventId===feeling.sourceId);
+      return topic<0?feeling:{...feeling,experienceId:topic+1};
+    }):[];
     const input={farm:farm?.offer??null,seedShop,balance:pet.wallet?.balance,body,emotions,momentFeelings,experiences};
     try{
       const response=await budget.runAs(id,'autonomous',async()=>{

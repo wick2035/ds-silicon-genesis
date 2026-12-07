@@ -136,6 +136,30 @@ test('自主说说保留被较新的聊天和照料挤出的当日感受',async(
  assert.deepEqual(result.candidates.moment,{sourceId:'second-feeling',text});
 });
 
+test('自主轮次可以看到真实碰撞与当时感受，也可以决定不发说说',async()=>{
+ const f=fixture(),now=Date.now(),life=f.state.life;
+ const hitAt=new Date(now-2_000).toISOString(),replyAt=new Date(now-1_000).toISOString();
+ life.events.push(
+   {eventId:'hit',petId:'main',type:'body.observed',source:'helper',evidenceLevel:'observed',occurredAt:hitAt,receivedAt:hitAt,
+     payload:{event:'collision',detail:{edge:'left',speed:750,origin:'unknown'}}},
+   {eventId:'reaction',petId:'main',type:'conversation.assistant',source:'desktop',evidenceLevel:'inferred',occurredAt:replyAt,receivedAt:replyAt,
+     causationId:'hit',payload:{text:'撞疼了，想歇一下。',sourceIds:['hit']}},
+ );
+ const model={agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(input){
+   const {experiences,momentFeelings}=JSON.parse(input.messages[0].content);
+   const topic=experiences.find(e=>e.experience==='撞到屏幕左边');
+   assert.ok(topic);
+   assert.deepEqual(momentFeelings,[{eventId:'reaction',sourceId:'hit',at:replyAt,text:'',feeling:'撞疼了，想歇一下。',experienceId:topic.id}]);
+   assert.ok(!experiences.some(e=>e.experience==='和爸爸聊了一会儿'));
+   yield {type:'text',text:'{"farm":null,"buySeeds":0,"moment":null}'};
+ }}};
+ const result=await createDailyInitiative(f.reader,{runAs:async(_id,_category,fn)=>fn()},model,()=>now)('main',f.gate.signal);
+ assert.equal(result.status,'proposed');
+ assert.equal(result.candidates.moment,undefined);
+ await f.coordinator.accept('main',result,f.gate.signal);
+ assert.ok(!f.state.life.events.some(e=>e.type==='self.moment'));
+});
+
 test('先按余额分次买种，读回存档后续买，攒够再下田，播种只扣库存',async()=>{
  const now=Date.now();let f=fixture();
  f.state.life.constraints.capabilities.push({name:'farm.buy-seeds',enabled:true},{name:'farm.tend',enabled:true,physical:true});
