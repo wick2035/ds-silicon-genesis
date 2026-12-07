@@ -6,6 +6,7 @@ import { invalidateDependents } from '../kernel/index.js';
 import { momentEventType, readMoments } from '../kernel/moments.js';
 import type { CanonicalEnvelope, BodyProjection } from '../storage/postgres.js';
 import type { PetGate, UnitOfWork } from '../storage/uow.js';
+import type { OperatorMode } from '../kernel/operator-presence.js';
 import { isOwnerPrivateConversation } from './chat-identity.js';
 import {cleanGroupName,groupPeopleDirectory} from './group-people.js';
 
@@ -24,6 +25,7 @@ export interface LifeApiHost {
   links?: {chat?:string;play?:string};
   shutdown?:()=>void;
   openWorksite?:(petId:string)=>Promise<void>;
+  operatorPresence?:(petId:string,mode?:OperatorMode)=>Promise<OperatorMode>;
   farm?:{requestOpen(petId:string):Promise<void>;weather(petId:string,weather:unknown):Promise<unknown>};
   finance?: {read:(petId:string)=>Promise<unknown>; write:(petId:string,input:Record<string,unknown>)=>Promise<unknown>};
   companion?: {read:(petId:string,signal:AbortSignal)=>Promise<unknown>; write:(petId:string,input:Record<string,unknown>,signal:AbortSignal)=>Promise<unknown>};
@@ -226,11 +228,22 @@ export function createLifeApi(host:LifeApiHost) {
     const url=new URL(request.url);if(!url.pathname.startsWith('/api/life/'))return undefined;
     if(!await host.authorize(request))return response(403,{ok:false,error:'没有访问权限'});
     const endpoint=url.pathname.slice('/api/life/'.length);
-    if(!['snapshot','goals','timeline','relationships','growth','settings','chat-history','manage','memory-search','memory-graph','shutdown','attachment','finance','companion','model','worksite','farm','farm-weather'].includes(endpoint))return response(404,{ok:false,error:'没有这个接口'});
-    if(request.method!=='GET' && !(request.method==='POST' && ['manage','shutdown','attachment','finance','companion','model','worksite','farm','farm-weather'].includes(endpoint)) || request.method==='GET' && ['manage','shutdown','attachment','worksite','farm','farm-weather'].includes(endpoint))return response(405,{ok:false,error:'请求方法不受支持'});
+    if(!['snapshot','goals','timeline','relationships','growth','settings','chat-history','manage','memory-search','memory-graph','shutdown','attachment','finance','companion','model','worksite','farm','farm-weather','operator-presence'].includes(endpoint))return response(404,{ok:false,error:'没有这个接口'});
+    if(request.method!=='GET' && !(request.method==='POST' && ['manage','shutdown','attachment','finance','companion','model','worksite','farm','farm-weather','operator-presence'].includes(endpoint)) || request.method==='GET' && ['manage','shutdown','attachment','worksite','farm','farm-weather'].includes(endpoint))return response(405,{ok:false,error:'请求方法不受支持'});
     try {
       if(endpoint==='shutdown') {if(!host.shutdown)return response(503,{ok:false,error:'关闭入口不可用'});setTimeout(host.shutdown,100);return response(200,{ok:true,value:{closing:true}});}
       const id=await host.petId();
+      if(endpoint==='operator-presence'){
+        if(!host.operatorPresence)return response(503,{ok:false,error:'桌宠身份状态暂不可用'});
+        let mode:OperatorMode|undefined;
+        if(request.method==='POST'){
+          if(!/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type')||''))return response(415,{ok:false,error:'请求格式无效'});
+          const input=await request.json().catch(()=>null);
+          if(input?.mode!=='dad'&&input?.mode!=='gpt')return response(400,{ok:false,error:'桌宠身份状态无效'});
+          mode=input.mode;
+        }
+        return response(200,{ok:true,value:{mode:await host.operatorPresence(id,mode)}});
+      }
       if(endpoint==='worksite'){if(!host.openWorksite)return response(503,{ok:false,error:'工地入口暂不可用'});try{await host.openWorksite(id);return response(200,{ok:true,value:{opened:true}});}catch(error){return response(503,{ok:false,error:error instanceof Error?error.message:'工地窗口暂不可用'});}}
       if(endpoint==='farm'||endpoint==='farm-weather'){
         if(!host.farm)return response(503,{ok:false,error:'稻田入口暂不可用'});

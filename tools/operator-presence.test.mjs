@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CompanionStore} from '../vendor/pet-plugins/behavior/core.mjs';
 import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
+import {createLifeApi} from '../dist/host/life-api.js';
 import {createOperatorPresence} from '../dist/host/operator-presence.js';
 import {CanonicalHumanityAdapter} from '../dist/host/humanity-adapter.js';
 import {LegacyDomain} from '../dist/host/legacy-domain.js';
@@ -123,4 +124,27 @@ test('care executor receipts keep the original actor after returning to dad',asy
     {status:'completed',evidence:{kind:'care.water',actionId:'drink',confirmed:true,itemId:'water',played:true}});
   assert.equal(draft.life.events.find(e=>e.type==='action.receipt').roleplayActor,'gpt');
   assert.equal(draft.life.events.find(e=>e.type==='social.care').roleplayActor,'gpt');
+});
+
+test('authenticated life page uses the same committed operator mode as the desktop helper',async()=>{
+  const {reader,presence}=fixture();
+  const api=createLifeApi({
+    authorize:request=>request.headers.get('x-dsh-pet-token')==='test-token',
+    petId:()=>'main',
+    operatorPresence:(id,mode)=>presence(id,mode,'life-ui'),
+  });
+  const url='http://localhost/api/life/operator-presence';
+  const read=()=>api(new Request(url,{headers:{'x-dsh-pet-token':'test-token'}}));
+  const write=(mode,authorized=true)=>api(new Request(url,{method:'POST',headers:{
+    'content-type':'application/json',...(authorized?{'x-dsh-pet-token':'test-token'}:{}),
+  },body:JSON.stringify({mode})}));
+  assert.deepEqual((await (await read()).json()).value,{mode:'dad'});
+  assert.equal((await write('gpt',false)).status,403);
+  assert.equal((await write('guest')).status,400);
+  assert.equal(await presence('main'),'dad');
+  assert.deepEqual((await (await write('gpt')).json()).value,{mode:'gpt'});
+  assert.equal(await presence('main'),'gpt');
+  assert.equal((await reader.loadEnvelope()).life.events.at(-1).source,'life-ui');
+  await presence('main','dad');
+  assert.deepEqual((await (await read()).json()).value,{mode:'dad'});
 });

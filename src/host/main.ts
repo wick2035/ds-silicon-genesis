@@ -262,6 +262,7 @@ export async function main():Promise<void> {
         if(input.operation==='models')return model!.discoverModels();
         throw Error('模型操作无效');
       }},
+      operatorPresence:(id,mode)=>presence(id,mode,'life-ui'),
       manage:createLifeManagement(store,lease,unitOfWork,projectBody,id=>dispatcher.interrupt(id),blocked=>qq?.setGroupBlocked(blocked)),
       searchMemories:async(id,q)=>retrieval.searchSnapshot(await kernel.getState(id),q,12),memoryGraph:async(id,q)=>({...memoryGraph(await kernel.getState(id),q),reranker:reranker.status(),embedding:embedding.status()}),links:{play:`/dsh-pet-7340/humanity?pet=${encodeURIComponent(petId)}`}});
     const chatApi=createChatHttp(chat,()=>true,()=>petId);

@@ -270,6 +270,45 @@ document.querySelector('#open-farm').addEventListener('click',async event=>{
   catch(error){notice.textContent=error.message||'稻田窗口暂时无法打开';notice.hidden=false;}
   finally {button.disabled=false;}
 });
+const operatorButton=document.querySelector('#operator-presence');
+let operatorRequest=0,operatorSaving=false;
+function showOperatorMode(mode){
+  operatorButton.dataset.mode=mode;
+  operatorButton.textContent=mode==='gpt'?'爸爸回来了':'GPT 来了';
+}
+async function syncOperatorMode(){
+  if(operatorSaving)return;
+  const request=++operatorRequest;
+  try{
+    const {mode}=await window.lifeApi.getOperatorPresence();
+    if(request!==operatorRequest)return;
+    showOperatorMode(mode);
+    operatorButton.disabled=false;
+    operatorButton.removeAttribute('title');
+  }catch{
+    if(request===operatorRequest)operatorButton.title='暂时无法刷新身份状态';
+  }
+}
+operatorButton.addEventListener('click',async()=>{
+  if(operatorSaving||operatorButton.disabled)return;
+  const next=operatorButton.dataset.mode==='gpt'?'dad':'gpt';
+  ++operatorRequest;
+  operatorSaving=true;
+  operatorButton.disabled=true;
+  operatorButton.textContent='保存中…';
+  try{
+    const {mode}=await window.lifeApi.setOperatorPresence(next);
+    showOperatorMode(mode);
+    notice.textContent=mode==='gpt'?'爸爸不在，GPT 在操作。':'爸爸回来了。';
+  }catch(error){
+    showOperatorMode(operatorButton.dataset.mode);
+    notice.textContent=error.message||'身份状态未保存，请刷新后重试。';
+  }finally{
+    operatorSaving=false;
+    operatorButton.disabled=false;
+    notice.hidden=false;
+  }
+});
 function setPaused(value){paused=value;const b=document.querySelector('#global-pause');b.disabled=false;b.textContent=value?'恢复自主行为':'暂停自主行为';}
 async function submitCommand(command){await window.lifeApi.manage(command);await load();notice.textContent='操作已保存';notice.hidden=false;}
 function commandFrom(button,reason,content){const type=button.dataset.command,base={version:currentVersion,reason};return type==='group-chat'?{...base,kind:'group-chat',blocked:button.dataset.value==='true'}:type==='goal'?{...base,kind:'goal',id:button.dataset.id,status:button.dataset.value,expectedStatus:button.dataset.expected}:type==='revoke'?{...base,kind:'revoke',permission:button.dataset.id}:type==='pause'?{...base,kind:'pause',paused:button.dataset.value==='true'}:{...base,kind:'memory',id:button.dataset.id,expectedContent:button.dataset.expected,action:type==='memory-correct'?'correct':'delete',...(content!==undefined?{content}: {})};}
@@ -295,7 +334,11 @@ async function refreshHeader(){
     }
   }catch{}
 }
-function pollHeader(){if(!document.hidden&&!refresh.disabled)void refreshHeader();}
+function pollHeader(){
+  if(document.hidden)return;
+  void syncOperatorMode();
+  if(!refresh.disabled)void refreshHeader();
+}
 document.addEventListener('visibilitychange',pollHeader);
 setInterval(pollHeader,30000);
 async function syncOpenChat(){
@@ -353,7 +396,9 @@ view.addEventListener('click',async event=>{
   }
 });
 document.querySelectorAll('nav button').forEach(button=>button.addEventListener('click',()=>void navigate(button.dataset.page)));
-refresh.addEventListener('click',()=>load());
+window.addEventListener('focus',()=>{void syncOperatorMode();});
+refresh.addEventListener('click',()=>{void syncOperatorMode();return load();});
+void syncOperatorMode();
 void navigate('current');
 
 view.addEventListener('click',async event=>{const button=event.target.closest('[data-spirit]');if(!button)return;const command=button.dataset.spirit;button.disabled=true;try{const reply=await window.lifeApi.chat(command,crypto.randomUUID());await load();notice.textContent=reply;notice.hidden=false;}catch(error){notice.textContent=error.message||'暂时没能完成，请稍后再试。';notice.hidden=false;}finally{if(button.isConnected)button.disabled=false;}});
