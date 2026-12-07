@@ -6,6 +6,44 @@ import {validateActionParameters} from '../dist/host/action-parameters.js';
 import {projectOutcome} from '../dist/host/outcome-projector.js';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
+import {deriveAffect} from '../vendor/pet-plugins/behavior/affect.mjs';
+import {BODY_ACTIONS} from '../vendor/pet-plugins/behavior/embodiment.mjs';
+
+test('清醒疲惫时持续使用待机姿势，醒来后仍累则回到疲惫待机',async()=>{
+  const source=await readFile(new URL('../vendor/dsh-pet/runtime/electron-helper/sprite/desktop-body.js',import.meta.url),'utf8');
+  const poses=[];
+  let now=100000;
+  class Sprite {
+    dragState={active:false};
+    animations={idle:['待机呼吸休闲']};
+    playIdle(){}
+    stopMove(){}
+    switchTo(name,once){this.anim=name;this.once=!once;poses.push([name,once]);}
+  }
+  vm.runInNewContext(source,{PetSprite:Sprite,Date:{now:()=>now}});
+  const sprite=new Sprite();
+  const world={actions:BODY_ACTIONS,sleeping:false,affect:deriveAffect({stats:{energy:-16.27,stamina:-49.22,pain:0}})};
+
+  sprite.syncAffectBody(world);
+  for(const step of [1000,18000,36000]){
+    now+=step;
+    sprite.syncAffectBody(world);
+    sprite.playIdle();
+  }
+  assert.deepEqual(poses,[['待机疲惫',false]]);
+
+  sprite.sleeping=true;
+  sprite.switchTo('睡觉-循环',false);
+  sprite.syncAffectBody({...world,sleeping:true});
+  assert.equal(sprite.anim,'睡觉-循环');
+  sprite.sleeping=false;
+  sprite.syncAffectBody(world);
+  sprite.playIdle();
+  assert.deepEqual(poses.slice(1),[['睡觉-循环',false],['待机疲惫',false]]);
+
+  sprite.syncAffectBody({...world,affect:deriveAffect({stats:{energy:80,stamina:80,pain:0}})});
+  assert.deepEqual(poses.at(-1),['待机呼吸休闲',true]);
+});
 
 test('空闲只采集时间；活动、断线和过期观察令旧决定失效',()=>{
   const idle=new DesktopIdle();idle.update(121,100000,100000);const first=idle.snapshot(100000);

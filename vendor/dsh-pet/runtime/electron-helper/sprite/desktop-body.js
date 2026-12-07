@@ -2,28 +2,44 @@
 'use strict';
 (() => {
   const proto=PetSprite.prototype, old={idle:proto.playIdle,switchTo:proto.switchTo,dispose:proto.dispose,whisper:proto.showWhisper};
+  const phonePose='待机呼吸休闲';
   // Spoken words live in the serialized chat. The overhead bubble is thought only.
   proto.showWhisper=function(...args){if(this.renderingInnerThought)return old.whisper.apply(this,args);};
   proto.showInnerThought=function(text){if(Date.now()<(this.careBubbleUntil||0))return;this.renderingInnerThought=true;try{return this.showWhisper(text,undefined,undefined,6500,false);}finally{this.renderingInnerThought=false;}};
   proto.showCareReaction=function(text,duration=12000,anim=false){this.careBubbleUntil=Date.now()+duration;this.renderingInnerThought=true;const play=anim===true&&!this.sleeping&&!this.bodyExecuting&&!this.bodyProtected&&!this.phoneUsing&&!this.dragState?.active&&!this.playback&&this.animations?.events?.whisper?.length>0;try{return this.showWhisper(text,undefined,undefined,duration,play);}finally{this.renderingInnerThought=false;}};
   proto.playIdle=function(...args){if(this.bodyProtected || this.bodyExecuting || this.phoneUsing)return;if(this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
-  proto.switchTo=function(name,...args){if(this.bodyProtected && name!=='工作状态-垂头叹气冒汗')return;if(this.phoneUsing&&!this.bodyProtected&&name!=='原地小憩沉眠')return;for(const video of [this.videoA,this.videoB])if(video){video.defaultPlaybackRate=this.affectIdleRate||1;video.playbackRate=this.affectIdleRate||1;}return old.switchTo.call(this,name,...args);};
+  proto.switchTo=function(name,...args){if(this.bodyProtected && name!=='工作状态-垂头叹气冒汗')return;if(this.phoneUsing&&!this.bodyProtected&&name!==phonePose)return;for(const video of [this.videoA,this.videoB])if(video){video.defaultPlaybackRate=this.affectIdleRate||1;video.playbackRate=this.affectIdleRate||1;}return old.switchTo.call(this,name,...args);};
   proto.switchAffectPose=function(name,once,pace){this.affectIdleRate=pace;try{return this.switchTo(name,once);}finally{this.affectIdleRate=null;}};
   proto.playAffectIdle=function(){
     const a=this.liveAffect,w=this.affectWorld;
-    if(!a||a.key==='calm'||!w||w.paused||w.sleeping||w.activity||w.soft?.current||w.labor?.current?.status==='working'||
+    if(!a||!w||w.paused||w.sleeping||w.activity||w.soft?.current||w.labor?.current?.status==='working'||
       this.sleeping||this.frozen||this.bodyProtected||this.phoneUsing||this.bodyExecuting||this.dragState.active||this.playback||
       w.command&&['queued','running'].includes(w.command.status))return false;
+    const fatigue=w.actions?.rest?.[0];
+    const idle=this.animations?.idle?.[0]||w.actions?.listen?.[0];
+    const loopingFatigue=fatigue&&this.anim===fatigue&&this.once;
+    if(fatigue&&(a.hardRest||a.idleAction==='rest')){
+      if(!loopingFatigue){
+        this.stopMove();
+        this.switchAffectPose(fatigue,false,a.pace);
+      }
+      return true;
+    }
+    if(a.key==='calm'){
+      if(!loopingFatigue||!idle)return false;
+      this.switchAffectPose(idle,true,1);
+      return true;
+    }
     const asset=w.actions?.[a.idleAction]?.[0];if(!asset)return false;
     const now=Date.now();
     if(this.lastAffectPose && now-this.lastAffectPose<18000){
-      this.stopMove();this.switchAffectPose(a.hardRest?w.actions.rest[0]:(this.animations?.idle?.[0]||w.actions.listen[0]),false,a.pace);return true;
+      this.stopMove();this.switchAffectPose(idle,false,a.pace);return true;
     }
     this.lastAffectPose=now;this.stopMove();
     this.switchAffectPose(asset,true,a.pace);return true;
   };
   proto.syncAffectBody=function(world){
-    const changed=this.liveAffect?.key!==world.affect?.key;
+    const changed=this.liveAffect?.key!==world.affect?.key||this.liveAffect?.hardRest!==world.affect?.hardRest||this.affectWorld?.sleeping!==world.sleeping;
     this.liveAffect=world.affect;this.affectWorld=world;
     if(this.bodyExecuting&&world.affect?.hardRest&&this.bodyCommandId===world.command?.id&&world.command?.status==='interrupted')this.cancelBody?.();
     if(changed||Date.now()-(this.lastAffectPose||0)>=18000)this.playAffectIdle();
@@ -33,7 +49,7 @@
     if(on&&!this.phoneArt){const img=document.createElement('img');img.className='pet-phone-art';img.alt='大肥鱼坐下来，双手拿着手机认真看';img.src=BASE+'/humanity/phone.png';img.onload=()=>this.painStage?.classList.add('has-phone-art');this.painStage?.append(img);this.phoneArt=img;}
     if(this.phoneUsing===on)return;
     this.phoneUsing=on;this.painStage?.classList.toggle('is-using-phone',on);
-    if(on){this.cancelBody?.();this.stopMove();this.switchTo('原地小憩沉眠',false);this.showInnerThought('这个小问题，我想自己弄明白……');}
+    if(on){this.cancelBody?.();this.stopMove();this.switchTo(phonePose,false);this.showInnerThought('这个小问题，我想自己弄明白……');}
     else if(!this.bodyProtected&&!this.sleeping)this.playIdle();
   };
   proto.pollBody=async function(){
