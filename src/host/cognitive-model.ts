@@ -4,12 +4,13 @@ import type {CognitiveWorkspace} from '../kernel/types.js';
 import {actionCatalog} from './action-parameters.js';
 import {FARM_WEATHER_AWARENESS} from './farm.js';
 import {buildCognitiveContext} from './cognitive-context.js';
+import {MOMENT_WRITING_RULE} from './moment-publishing.js';
 import {CognitiveError} from '../cognition/diagnostics.js';
 import {SPEAKER_MEMORY_RULE} from '../kernel/speech-provenance.js';
 
 type ModelStream={stream(input:unknown):AsyncIterable<{type:string;text?:string}>};
 type Selection={provider:string;model:string};
-const MOMENT_INSTRUCTION='如果近期事件带有 momentSource:true，可以额外在 JSON 对象里提供 moment，格式为 {"text":"说说正文","sourceId":"那一条事件的 eventId"}。只有确实想让爸爸读到时才写。这是只显示在本机生命空间的随手短句，跟 QQ 主动发言是两回事。一两句，160 字以内，用第一人称，挑一个具体小事，写你在意什么、犹豫什么、突然想起什么，或者还没想明白什么。放松一点，允许嘴硬、矛盾和没结论。事实以提供的事件为准，感受可以来自当下，回想时写清是现在在想。省略流水、余额和系统术语；饭钱偶尔只是触发了感受。念头和聊天是供你决定分享什么的背景，请用愿意分享的说法，避免复述他人原话、私聊细节和身份信息。如果平常、重复或想留给自己，省略 moment 或写 null。没有 momentSource 时省略。';
+const MOMENT_INSTRUCTION='本轮有可分享的新经历。想写本机说说时，在 JSON 中提供 moment，格式为 {"text":"说说正文","sourceId":"带有 momentSource:true 的近期事件 eventId"}。如果平常、重复或想留给自己，省略 moment 或写 null。分享与身体行动独立，action 为 null 也可以写 moment。';
 
 /** One structured, non-tool model call; validation and action dispatch remain
  * the responsibility of Cognition and the canonical coordinator. */
@@ -40,7 +41,7 @@ ${FARM_WEATHER_AWARENESS}
       ? '\n当前.goalReadings 列出已实际阅读的资料及其对应念想。请先查看这些资料，根据 memoryId 找正文。能回答自己的问题时，用对应 goalId 和 evidenceId 提交 understood，并用自己的话记录具体答案。若资料不足，可以保留念想并说明还有什么没弄懂。' : '';
     const messages=[{role:'user',content:input}];
     let text='';
-    const momentRule=bounded.recentEvents?.some(event=>event.momentSource)?'\n'+MOMENT_INSTRUCTION+'\n本轮有可分享的新经历，请认真想一想有没有一件愿意记在说说里给爸爸看的小事。分享与身体行动独立，action 为 null 也可以写 moment。':'';
+    const momentRule=bounded.recentEvents?.some(event=>event.momentSource)?'\n'+MOMENT_INSTRUCTION+'\n'+MOMENT_WRITING_RULE:'';
     for await(const chunk of llm.stream({provider:selected.provider,model:selected.model,system:system+'\n'+autonomyInstruction+'\n'+goalInstructions+readingRule+'\n'+SPEAKER_MEMORY_RULE+momentRule,messages,signal,maxTokens:4096,temperature:0.35,reasoningEffort:'low'})){
       if(signal.aborted)throw Error('认知已取消');
       if(chunk.type==='text'&&typeof chunk.text==='string'){text+=chunk.text;if(text.length>32768)throw new CognitiveError('invalid_model_output','认知回复过长');}

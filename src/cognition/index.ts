@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import {speechIdentity,speechSources} from '../kernel/speech-provenance.js';
 import { rankGoals, validateProposal, workspace } from '../kernel/index.js';
 import {goalsDueForReview,isKnowledgeGoal} from '../kernel/goal-lifecycle.js';
-import {momentEventType, momentSources, type MomentDraft} from '../kernel/moments.js';
+import {momentEventType, momentSources, recentMomentFeelings, selectMomentEvents, type MomentDraft} from '../kernel/moments.js';
 import type { ActionProposal, CognitiveWorkspace, LifeState, Memory } from '../kernel/types.js';
 
 const Draft = z.object({
@@ -103,11 +103,14 @@ export class Cognition {
         .filter(p=>['active','paused','failed'].includes(p.status)||p.status==='completed'&&p.goalId&&ongoingGoals.has(p.goalId)).slice(-6);
       const visible=state.events.filter(e=>e.type!==momentEventType&&!Object.hasOwn(state.invalidSources,e.eventId));
       snapshot.sourceEvents=visible;
-      const momentCandidates=momentSources(state,Date.now());
+      const momentNow=Date.now();
+      const momentEvents=selectMomentEvents(state,momentSources(state,momentNow),momentNow);
+      const momentCandidates=new Set(momentEvents.map(event=>event.eventId));
+      if(momentCandidates.size)snapshot.momentFeelings=recentMomentFeelings(state,momentNow);
       // Financial bookkeeping and scheduler events must not crowd the actual
       // conversation out of the next autonomous decision.
       const selected=new Set([...visible.filter(e=>['conversation.user','conversation.assistant'].includes(e.type)).slice(-10),...visible.filter(e=>!['conversation.user','conversation.assistant'].includes(e.type)).slice(-8)]);
-      for(const event of visible.filter(e=>momentCandidates.has(e.eventId)).slice(-6))selected.add(event);
+      for(const event of momentEvents)selected.add(event);
       snapshot.recentEvents = visible.filter(e=>selected.has(e)).map(e=>({eventId:e.eventId,type:e.type,occurredAt:e.occurredAt,...speechIdentity(e),speakers:speechSources([e.eventId],state),evidenceLevel:e.evidenceLevel,payload:e.payload,...(momentCandidates.has(e.eventId)?{momentSource:true}:{})}));
       snapshot.relevantMemories = await stage('recall',()=>this.retrieval.forCognition(state,signal,diagnostics));
       const readingByAction=new Map(state.actions.filter(action=>action.goalId&&ongoingGoals.has(action.goalId)&&

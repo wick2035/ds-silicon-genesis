@@ -22,6 +22,7 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   const sources:Item={};
   const current:any={petId:snapshot.petId,stateVersion:snapshot.stateVersion,identity:snapshot.identity,
     spirit:snapshot.spirit,body:snapshot.body,emotions:snapshot.emotions,constraints:snapshot.constraints,
+    ...(snapshot.momentFeelings?{momentFeelings:snapshot.momentFeelings}:{}),
     currentActions:snapshot.currentActions??[],unconfirmedActions:[],environment:snapshot.environment,
     activeGoals:[],goalReviews:[],plans:[],commitments:[],relevantMemories:[],beliefs:[],relationships:[],recentEvents:[],goalReadings:[],
     selfModel:{stableIdentity:snapshot.identity,tendencies:[],evidence:[],conflicts:[]},worldModel:{facts:[]},
@@ -71,7 +72,8 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
       payload:payload&&typeof payload==='object'&&!Array.isArray(payload)?Object.fromEntries(Object.entries(payload).filter(([key])=>key!=='sourceIds')):payload};
   });
   const latestQuestion=recent.find(e=>e.type==='conversation.user'),latestMoment=recent.find(e=>e.momentSource);
-  add('recentEvents',current,'recentEvents',[...new Set([latestMoment,latestQuestion,...recent].filter(Boolean))],6500);
+  const feelingMoments=recent.filter(e=>e.momentSource&&e.type==='self.thought'&&typeof e.payload?.feeling==='string'&&e.payload.feeling.trim());
+  add('recentEvents',current,'recentEvents',[...new Set([latestMoment,latestQuestion,...feelingMoments,...recent].filter(Boolean))],6500);
   add('unconfirmedActions',current,'unconfirmedActions',[...(snapshot.unconfirmedActions??[])].reverse(),1200);
   add('goals',current,'activeGoals',ranked(snapshot.activeGoals??[]),2500);
   add('goalReviews',current,'goalReviews',ranked(snapshot.goalReviews??[]),1000);

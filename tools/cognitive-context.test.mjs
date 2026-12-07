@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createInitialState,workspace} from '../dist/kernel/index.js';
 import {createCognitiveModel} from '../dist/host/cognitive-model.js';
+import {MOMENT_WRITING_RULE} from '../dist/host/moment-publishing.js';
 
 test('growing relationship evidence and group history cannot block autonomous moments',async()=>{
   const at='2026-11-20T03:00:00.000Z',snapshot=workspace(createInitialState('main',at));
@@ -16,6 +17,8 @@ test('growing relationship evidence and group history cannot block autonomous mo
     ...Array.from({length:18},(_,i)=>({eventId:'chat:'+i,type:'conversation.user',occurredAt:at,evidenceLevel:'reported',payload:'聊天内容'.repeat(180),
       speakers:[{id:'speaker:'+i,actorId:'qq-member:friend',text:'朋友说的话'.repeat(180)}]}))];
   snapshot.relevantMemories=Array.from({length:12},(_,i)=>({id:'memory:'+i,kind:'episodic',content:'旧记忆'.repeat(900),sourceIds:['farm'],valid:true,evidenceLevel:'observed',createdAt:at}));
+  snapshot.emotions.sadness=75;
+  snapshot.momentFeelings=[{eventId:'feeling',at,text:'刚才还想躲一会儿',feeling:'委屈'}];
   const before=structuredClone(snapshot);
   let request;
   const model=createCognitiveModel({async *stream(input){request=input;yield {type:'text',text:JSON.stringify({action:null,goals:[],plan:[],interests:[],selfModel:[],moment})};}},()=>({provider:'test',model:'test'}));
@@ -25,6 +28,9 @@ test('growing relationship evidence and group history cannot block autonomous mo
   assert.deepEqual(sent.relationships[0],{...snapshot.relationships[0],sourceIds:sourceIds.slice(-2)});
   assert.deepEqual(sent.legacyContext.companion.food,snapshot.legacyContext.companion.food);
   assert.deepEqual(sent.constraints,snapshot.constraints);
+  assert.deepEqual(sent.emotions,snapshot.emotions);
+  assert.deepEqual(sent.momentFeelings,snapshot.momentFeelings);
+  assert.ok(request.system.includes(MOMENT_WRITING_RULE));
   assert.ok(sent.recentEvents.some(e=>e.eventId==='chat:17'));
   assert.ok(sent.recentEvents.some(e=>e.eventId==='farm'&&e.momentSource));
   assert.match(request.system,/本轮有可分享的新经历/);

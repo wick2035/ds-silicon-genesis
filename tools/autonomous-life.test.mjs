@@ -19,6 +19,7 @@ import {autonomousWorkTypes,createAutonomousWorkExecutors} from '../dist/host/au
 import {autonomousContext,autonomousDecisionKey,repeatedAutonomousAction} from '../dist/host/autonomous-context.js';
 import {validateActionParameters} from '../dist/host/action-parameters.js';
 import {createDailyInitiative} from '../dist/host/daily-initiative.js';
+import {MOMENT_WRITING_RULE} from '../dist/host/moment-publishing.js';
 import {createIdleDesktopActivity} from '../dist/host/idle-desktop-activity.js';
 import {advanceFarm,changeFarmWeather,farmDay,farmFacts,setFarmVisit} from '../dist/host/farm.js';
 import {createLegacyServiceActions} from '../dist/host/legacy-service-actions.js';
@@ -97,6 +98,42 @@ test('自主决定买齐缺种并播种，同时把已经发生的照料写成�
  assert.ok(f.state.legacy.farm.crop);assert.equal(f.state.legacy.wallet.balance,79);assert.equal(f.state.legacy.farmSeedBundles,0);
  assert.equal(f.state.life.events.find(e=>e.type==='self.moment').payload.sourceIds[0],'drink');
  assert.equal(await run('main',f.gate.signal),null);
+});
+
+test('自主说说保留被较新的聊天和照料挤出的当日感受',async()=>{
+ const f=fixture(),now=Date.parse('2026-12-06T18:27:47+08:00');
+ const life=f.state.life;
+ function add(eventId,type,ago,payload,source='desktop'){
+   const at=new Date(now-ago*60_000).toISOString();
+   life.events.push({eventId,petId:'main',type,source,occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload});
+   return at;
+ }
+ add('owner-talk','conversation.user',70,{text:'想聊一会儿吗？'});
+ const first=add('first-feeling','self.thought',64,{text:'本鱼想先待一会儿。',feeling:'难过',sourceIds:['owner-talk']},'model');
+ const second=add('second-feeling','self.thought',17,{text:'话还堵在心里。',feeling:'委屈',sourceIds:['owner-talk']},'model');
+ add('head-pat','social.care',6,{action:'pet'},'executor');
+ for(let i=0;i<5;i++)add('reply-'+i,'conversation.assistant',5-i,{text:'聊了一会儿。'});
+ Object.assign(f.state.humanity.emotions,{sadness:81,joy:20});
+ f.state.humanity.updatedAt=now;
+ const text='本鱼还有点委屈，想先安静一会儿。';
+ const budget={runAs:async(_id,_category,fn)=>fn()};
+ const model={agentDefaultModel:{currentSelection:()=>({provider:'p',model:'m'})},llm:{async *stream(input){
+   const {experiences,emotions,momentFeelings}=JSON.parse(input.messages[0].content);
+   assert.ok(input.system.includes(MOMENT_WRITING_RULE));
+   assert.equal(emotions.sadness,81);
+   assert.equal(emotions.joy,20);
+   assert.deepEqual(momentFeelings,[
+     {eventId:'first-feeling',at:first,text:'本鱼想先待一会儿。',feeling:'难过'},
+     {eventId:'second-feeling',at:second,text:'话还堵在心里。',feeling:'委屈'},
+   ]);
+   assert.equal(experiences.length,6);
+   assert.deepEqual(experiences.filter(e=>e.feeling).map(e=>e.feeling),['难过','委屈']);
+   const selected=experiences.find(e=>e.at===second);
+   yield {type:'text',text:JSON.stringify({farm:null,buySeeds:0,moment:{id:selected.id,text}})};
+ }}};
+ const result=await createDailyInitiative(f.reader,budget,model,()=>now)('main',f.gate.signal);
+ assert.equal(result.status,'proposed',result.reason);
+ assert.deepEqual(result.candidates.moment,{sourceId:'second-feeling',text});
 });
 
 test('先按余额分次买种，读回存档后续买，攒够再下田，播种只扣库存',async()=>{

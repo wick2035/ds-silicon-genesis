@@ -1,7 +1,9 @@
 import {createHash} from 'node:crypto';
-import {momentEventType, momentLimitReason, momentSources, readMoments, type MomentDraft} from '../kernel/moments.js';
+import {momentEventType, momentLimitReason, momentSources, readMoments, recentMomentFeelings, selectMomentEvents, type MomentDraft} from '../kernel/moments.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {redactDadNames} from '../../vendor/pet-plugins/behavior/memory-privacy.mjs';
+
+export const MOMENT_WRITING_RULE='说说用大肥鱼自己的第一人称写一两句，最多160字。选一件有可引用来源的真实经历，自由决定是否分享。momentFeelings 是今天（香港时间）明确留下的感受，按记录时间理解；emotions 是此刻的情绪线索，只能帮助理解现在，不能倒推当时或整天。摸头、喂饭或安抚只证明发生了那件事；舒服、难过、心情好转或重复次数都要有相应依据。难过和片刻安慰可以并存；开心、平淡、未解的委屈也可以单独写。只有当天的记录足以支持时才概括整天；回想时写清是现在在想。感受不清楚时，可以只写愿意分享的事实，也可以省略说说。不为了贴合人设或讨好爸爸强行写开心、感恩或和解，也不刻意写难过。不复述私聊原话、他人隐私、流水、余额或系统术语。';
 
 export const speechMomentId=(requestId:string)=>'moment:speech:'+createHash('sha256').update(requestId).digest('hex');
 
@@ -31,5 +33,6 @@ export function momentPublication(life:CanonicalEnvelope['life'],now=Date.now())
   const eligible=momentSources(life,now);
   return {scope:'本机生命空间',unavailableReason:momentLimitReason(life,now),
     recent:readMoments(life).slice(0,2),
-    sources:life.events.filter(event=>eligible.has(event.eventId)).slice(-6).map(event=>({sourceId:event.eventId,at:event.occurredAt,context:eligible.get(event.eventId),experience:JSON.stringify(event.payload)?.slice(0,500)}))};
+    momentFeelings:eligible.size?recentMomentFeelings(life,now):[],
+    sources:selectMomentEvents(life,eligible,now).map(event=>({sourceId:event.eventId,at:event.occurredAt,context:eligible.get(event.eventId),experience:JSON.stringify(event.payload)?.slice(0,500)}))};
 }

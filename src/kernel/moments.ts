@@ -1,4 +1,4 @@
-import type {LifeEvent, LifeState} from './types.js';
+import type {LifeEvent, LifeState, MomentFeeling} from './types.js';
 
 export const momentEventType = 'self.moment';
 export interface MomentDraft { text: string; sourceId: string }
@@ -6,6 +6,17 @@ type MomentHistory = Pick<LifeState, 'events' | 'invalidSources'>;
 
 const hour = 3_600_000;
 const hongKongDay = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Hong_Kong', dateStyle:'short'});
+const byTime = (a: LifeEvent, b: LifeEvent) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt);
+
+function thoughtFeeling(event: LifeEvent) {
+  const feeling = payload(event)?.feeling;
+  return event.type === 'self.thought' && typeof feeling === 'string' ? feeling.trim() : '';
+}
+
+function happenedToday(event: LifeEvent, now: number, today: string) {
+  const at = Date.parse(event.occurredAt);
+  return Number.isFinite(at) && at <= now && hongKongDay.format(at) === today;
+}
 
 function payload(event: LifeEvent) {
   return event.payload as Record<string, unknown> | null;
@@ -49,6 +60,33 @@ function matterIds(event: LifeEvent, events: Map<string, LifeEvent>): Set<string
     if (current?.type === 'conversation.assistant' && current.causationId) pending.push(current.causationId);
   }
   return ids;
+}
+
+/** Recent first-person feelings have their own context, even when their subject was already shared. */
+export function recentMomentFeelings(history: MomentHistory, now: number): MomentFeeling[] {
+  const today = hongKongDay.format(now);
+  const events = new Map(history.events.map(event => [event.eventId, event]));
+  return history.events.filter(event => thoughtFeeling(event) && happenedToday(event, now, today) &&
+    [...matterIds(event, events)].every(id => {
+      const source = events.get(id);
+      return source && Date.parse(source.occurredAt) <= now && !Object.hasOwn(history.invalidSources, id) &&
+        !(source.type === 'self.thought' && Object.hasOwn(history.invalidSources, 'memory:'+id)) &&
+        !(source.causationId && Object.hasOwn(history.invalidSources, source.causationId));
+    }))
+    .sort(byTime).slice(-3).map(event => {
+      const text = payload(event)?.text;
+      return {eventId:event.eventId, at:event.occurredAt, text:typeof text === 'string' ? text.trim().slice(0,500) : '',
+        feeling:thoughtFeeling(event).slice(0,200)};
+    });
+}
+
+export function selectMomentEvents(history: MomentHistory, sources: ReadonlyMap<string, string>, now: number): LifeEvent[] {
+  if (!sources.size) return [];
+  const today = hongKongDay.format(now);
+  const eligible = history.events.filter(event => sources.has(event.eventId)).sort(byTime);
+  const thoughts = new Set(eligible.filter(event => thoughtFeeling(event) && happenedToday(event, now, today)).slice(-2));
+  const recent = eligible.filter(event => !thoughts.has(event)).slice(-(6 - thoughts.size));
+  return [...thoughts, ...recent].sort(byTime);
 }
 
 export function momentLimitReason(history: MomentHistory, now: number): string | null {

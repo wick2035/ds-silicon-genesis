@@ -4,7 +4,7 @@ import {Cognition} from '../dist/cognition/index.js';
 import {CognitiveResultCoordinator} from '../dist/host/cognitive-result.js';
 import {createLifeApi, createLifeManagement} from '../dist/host/life-api.js';
 import {createInitialState, invalidateDependents} from '../dist/kernel/index.js';
-import {momentEventType, momentLimitReason, momentSources} from '../dist/kernel/moments.js';
+import {momentEventType, momentLimitReason, momentSources, recentMomentFeelings, selectMomentEvents} from '../dist/kernel/moments.js';
 
 function event(id, type, at, payload, extra = {}) {
   const stamp = new Date(at).toISOString();
@@ -26,6 +26,34 @@ test('说说选题有真实近期来源，同一件事和账目流水不会重�
   assert.deepEqual([...momentSources(history, now)], [['wallet-thought', '爸爸调整了饭钱']]);
   history.invalidSources.wallet = '已删除';
   assert.equal(momentSources(history, now).size, 0);
+});
+
+test('当天说说感受保留不同情绪，并排除前一日、未来和失效依据', () => {
+  const now = Date.parse('2026-12-07T00:20:00+08:00');
+  const previousDay = now - 21 * 60_000;
+  const history = {invalidSources:{retracted:'已撤下','memory:deleted-note':'已删除'}, events:[
+    event('pat', 'social.care', previousDay, {action:'pet'}),
+    event('old', 'self.thought', previousDay, {text:'昨天很高兴',feeling:'开心',sourceIds:['pat']}),
+    event('retracted', 'conversation.user', now - 10_000, {}),
+    event('lost-origin', 'self.thought', now - 9000, {feeling:'委屈',sourceIds:['retracted']}),
+    event('unknown-origin', 'self.thought', now - 8000, {feeling:'委屈',sourceIds:['missing']}),
+    event('deleted-note', 'self.thought', now - 7000, {feeling:'委屈',sourceIds:['pat']}),
+    event('earlier', 'self.thought', now - 6000, {text:'先歇一下',feeling:'有点累',sourceIds:['pat']}),
+    event('happy', 'self.thought', now - 5000, {text:'刚才真想笑',feeling:'开心',sourceIds:['pat']}),
+    event('mixed', 'self.thought', now - 4000, {text:'本鱼还是想坐一会儿',feeling:'难过，也觉得有人陪着',sourceIds:['pat']}),
+    event('quiet', 'self.thought', now - 3000, {text:'想安静待着',feeling:'平静',sourceIds:['pat']}),
+    event('missing-feeling', 'self.thought', now - 2000, {text:'本鱼先坐着',feeling:' ',sourceIds:['pat']}),
+    event('future', 'self.thought', now + 1000, {feeling:'开心',sourceIds:['pat']}),
+  ]};
+  const readings = recentMomentFeelings(history, now);
+  assert.deepEqual(readings.map(item=>[item.eventId,item.feeling]), [
+    ['happy','开心'], ['mixed','难过，也觉得有人陪着'], ['quiet','平静'],
+  ]);
+  assert.equal(readings[1].text, '本鱼还是想坐一会儿');
+  assert.deepEqual(recentMomentFeelings(history, Date.parse('2026-12-08T00:00:00+08:00')), []);
+  history.events.push(event('posted', momentEventType, now - 1000, {sourceIds:['mixed']}));
+  assert.deepEqual(selectMomentEvents(history, momentSources(history, now), now), []);
+  assert.deepEqual(recentMomentFeelings(history, now), readings);
 });
 
 test('说说按香港日期最多三条，并跨日保留两分钟的间隔', () => {

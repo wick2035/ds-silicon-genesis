@@ -2,13 +2,14 @@ import {randomUUID} from 'node:crypto';
 import {failureCode} from '../cognition/diagnostics.js';
 import type {CognitiveResult} from '../cognition/index.js';
 import {validateProposal} from '../kernel/index.js';
-import {momentSources} from '../kernel/moments.js';
+import {momentSources,recentMomentFeelings,selectMomentEvents} from '../kernel/moments.js';
 import type {ActionProposal} from '../kernel/types.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {hasRunningChat} from './active-conversation.js';
 import {projectBody} from './body-projection.js';
 import type {DurableCognitiveBudget} from './cognitive-budget.js';
 import {COMPANION_PERSONALITY} from './companion-personality.js';
+import {MOMENT_WRITING_RULE} from './moment-publishing.js';
 import {farmDay,farmFacts,farmSeedShop} from './farm.js';
 import {checkFarmBody} from './farm-scene.js';
 import type {createModelFacade} from './model-facade.js';
@@ -51,17 +52,23 @@ export function createDailyInitiative(store:{loadEnvelope(id:string):Promise<Can
       !state.life.actions.some(a=>a.actionType==='farm.buy-seeds' && ['PROPOSED','PENDING','DISPATCHED','UNKNOWN'].includes(a.status));
     const seedShop=canShop?{stock:shop.stock,perSeason:shop.perSeason,missing:shop.missing,maxCount,unitCharge:shop.charge}:null;
     const sources=momentSources(state.life,now);
-    const recent=state.life.events.filter(e=>sources.has(e.eventId)).slice(-6);
+    const recent=selectMomentEvents(state.life,sources,now);
     if(!farm&&!seedShop&&!recent.length)return null;
-    const experiences=recent.map((e,i)=>({id:i+1,at:e.occurredAt,experience:sources.get(e.eventId),
-      ...(e.type==='self.thought'?{thought:String((e.payload as any)?.text??'').slice(0,200)}:{})}));
-    const input={farm:farm?.offer??null,seedShop,balance:pet.wallet?.balance,body:projectBody(state).body,experiences};
+    const experiences=recent.map((event,i)=>{
+      const thought=event.type==='self.thought'?event.payload as {text?:unknown;feeling?:unknown}|null:null;
+      return {id:i+1,at:event.occurredAt,experience:sources.get(event.eventId),
+        ...(typeof thought?.text==='string'?{thought:thought.text.slice(0,500)}:{}),
+        ...(typeof thought?.feeling==='string'?{feeling:thought.feeling.slice(0,200)}:{})};
+    });
+    const {body,emotions}=projectBody(state);
+    const momentFeelings=recent.length?recentMomentFeelings(state.life,now):[];
+    const input={farm:farm?.offer??null,seedShop,balance:pet.wallet?.balance,body,emotions,momentFeelings,experiences};
     try{
       const response=await budget.runAs(id,'autonomous',async()=>{
         let text='';
         const timeout=AbortSignal.any([signal,AbortSignal.timeout(45_000)]);
         for await(const part of model.llm.stream({...model.agentDefaultModel.currentSelection(),signal:timeout,
-          system:COMPANION_PERSONALITY+'\n这是你自己安排生活的时间。田里有活、身体和饭钱允许时，优先动手照料。seedShop 给出库存、缺口、单价和本次最多能买几束。有闲钱而种子还没攒齐时，优先买得起的几束存起来，也可以留些饭钱。选择分次买就填 buySeeds 为 1 至 maxCount 的整数，farm 填 null。即使天气不适合进田，也可以先买种子。选择直接播种时只需补当前缺口。决定现在做就在 farm 填所给 operation，否则填 null。若有想分享的真实小事，主动用第一人称写一两句本机说说，用经历编号作依据，最多160字。省略他人隐私，尚未执行的农活不能写成已经完成。可以只做其一，或都暂缓。只返回 JSON {"farm":null,"buySeeds":0,"moment":{"id":1,"text":"…"}}。分次买种和下田每轮只选其一，本轮不单独买种就填 0，不分享时 moment 填 null。',
+          system:COMPANION_PERSONALITY+'\n这是你自己安排生活的时间。田里有活、身体和饭钱允许时，优先动手照料。seedShop 给出库存、缺口、单价和本次最多能买几束。有闲钱而种子还没攒齐时，优先买得起的几束存起来，也可以留些饭钱。选择分次买就填 buySeeds 为 1 至 maxCount 的整数，farm 填 null。即使天气不适合进田，也可以先买种子。选择直接播种时只需补当前缺口。决定现在做就在 farm 填所给 operation，否则填 null。若决定分享，在 moment.id 填 experiences 中对应的经历编号。尚未执行的农活不能写成已经完成。可以只做其一，或都暂缓。只返回 JSON {"farm":null,"buySeeds":0,"moment":{"id":1,"text":"…"}}。分次买种和下田每轮只选其一，本轮不单独买种就填 0，不分享时 moment 填 null。'+'\n'+MOMENT_WRITING_RULE,
           messages:[{role:'user',content:JSON.stringify(input)}],maxTokens:1024,reasoningEffort:'low'})){
           if(part.type==='text')text+=part.text??'';
           if(text.length>5000)throw SyntaxError('生活决定过长');

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {appendMoment,momentPublication,speechMomentId} from '../dist/host/moment-publishing.js';
+import {appendMoment,MOMENT_WRITING_RULE,momentPublication,speechMomentId} from '../dist/host/moment-publishing.js';
 import {createEmbodiedSpeech} from '../dist/host/embodied-speech.js';
 import {createInitialState} from '../dist/kernel/index.js';
 import {hasCognitiveDemand,Cognition} from '../dist/cognition/index.js';
@@ -42,11 +42,21 @@ test('发布重试幂等，频率、正文和来源失效校验共享同一规�
 
 test('聊天在本轮真实发布，读到保存回执后才回复；不使用动作或自主额度',async()=>{
   const f=fixture();let rounds=0;
+  const at=new Date(f.now).toISOString(),feeling='被陪了一会儿，心里还是有点难过';
+  f.life.events.push({eventId:'mixed',petId:'main',type:'self.thought',source:'model',evidenceLevel:'inferred',
+    occurredAt:at,receivedAt:at,payload:{text:'想再坐一会儿',feeling,sourceIds:['user']}});
+  f.get().humanity.emotions.sadness=63;
   const model={async *stream(options){
     if(++rounds===1){
       assert.ok(options.tools.some(t=>t.name==='publish_moment'));
       const live=JSON.parse(options.system.split('说说实况：')[1].split('\n')[0]);
       assert.ok(live.sources.some(source=>source.sourceId==='meal')||live.recent.some(moment=>moment.text===post.text));
+      assert.ok(options.system.includes(MOMENT_WRITING_RULE));
+      assert.equal(live.emotions.sadness,63);
+      if(!live.unavailableReason){
+        assert.deepEqual(live.momentFeelings,[{eventId:'mixed',at,text:'想再坐一会儿',feeling}]);
+        assert.ok(live.sources.some(source=>source.sourceId==='mixed'));
+      }
       yield {type:'text',text:'还没有落地的草稿'};yield call();
     }else{
       const receipt=JSON.parse(options.messages.at(-1).content).result;
