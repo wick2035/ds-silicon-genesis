@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {failureCode} from '../cognition/diagnostics.js';
 import type {CognitiveResult} from '../cognition/index.js';
 import {validateProposal} from '../kernel/index.js';
-import {momentSources,recentMomentFeelings,selectMomentEvents} from '../kernel/moments.js';
+import {momentPresence,momentSources,recentMomentFeelings,selectMomentEvents} from '../kernel/moments.js';
 import type {ActionProposal} from '../kernel/types.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {hasRunningChat} from './active-conversation.js';
@@ -65,7 +65,8 @@ export function createDailyInitiative(store:{loadEnvelope(id:string):Promise<Can
       const topic=recent.findIndex(event=>event.eventId===feeling.sourceId);
       return topic<0?feeling:{...feeling,experienceId:topic+1};
     }):[];
-    const input={farm:farm?.offer??null,seedShop,balance:pet.wallet?.balance,body,emotions,momentFeelings,experiences};
+    const input={farm:farm?.offer??null,seedShop,balance:pet.wallet?.balance,body,emotions,
+      momentPresence:recent.length?momentPresence(state.life,now):null,momentFeelings,experiences};
     try{
       const response=await budget.runAs(id,'autonomous',async()=>{
         let text='';

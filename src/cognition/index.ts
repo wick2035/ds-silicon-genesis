@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import {speechIdentity,speechSources} from '../kernel/speech-provenance.js';
 import { rankGoals, validateProposal, workspace } from '../kernel/index.js';
 import {goalsDueForReview,isKnowledgeGoal} from '../kernel/goal-lifecycle.js';
-import {momentEventType, momentSources, recentMomentFeelings, selectMomentEvents, type MomentDraft} from '../kernel/moments.js';
+import {momentEventType, momentPresence, momentSources, recentMomentFeelings, selectMomentEvents, type MomentDraft} from '../kernel/moments.js';
 import type { ActionProposal, CognitiveWorkspace, LifeState, Memory } from '../kernel/types.js';
 
 const Draft = z.object({
@@ -107,7 +107,10 @@ export class Cognition {
       const momentLabels=momentSources(state,momentNow);
       const momentEvents=selectMomentEvents(state,momentLabels,momentNow);
       const momentCandidates=new Set(momentEvents.map(event=>event.eventId));
-      if(momentCandidates.size)snapshot.momentFeelings=recentMomentFeelings(state,momentNow,momentEvents);
+      if(momentCandidates.size){
+        snapshot.momentPresence=momentPresence(state,momentNow);
+        snapshot.momentFeelings=recentMomentFeelings(state,momentNow,momentEvents);
+      }
       // Financial bookkeeping and scheduler events must not crowd the actual
       // conversation out of the next autonomous decision.
       const selected=new Set([...visible.filter(e=>['conversation.user','conversation.assistant'].includes(e.type)).slice(-10),...visible.filter(e=>!['conversation.user','conversation.assistant'].includes(e.type)).slice(-8)]);

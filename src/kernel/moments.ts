@@ -1,4 +1,4 @@
-import type {LifeEvent, LifeState, MomentFeeling} from './types.js';
+import type {LifeEvent, LifeState, MomentFeeling, MomentPresence} from './types.js';
 
 export const momentEventType = 'self.moment';
 export interface MomentDraft { text: string; sourceId: string }
@@ -29,11 +29,29 @@ function linkedSources(event: LifeEvent): string[] {
   return Array.isArray(links) ? links.filter((id): id is string => typeof id === 'string') : [];
 }
 
+function presenceTimeline(history: MomentHistory) {
+  return history.events.filter(event => event.type === 'operator.presence' &&
+    ['helper', 'life-ui'].includes(event.source) && event.evidenceLevel === 'observed' &&
+    ['dad', 'gpt'].includes(String(payload(event)?.mode)) && !Object.hasOwn(history.invalidSources, event.eventId))
+    .sort((a, b) => byTime(b, a));
+}
+
+function presenceAt(timeline: readonly LifeEvent[], at: number) {
+  return timeline.find(event => Date.parse(event.occurredAt) <= at);
+}
+
+export function momentPresence(history: MomentHistory, now: number): MomentPresence | null {
+  const latest = presenceAt(presenceTimeline(history), now);
+  return latest ? {operator:payload(latest)?.mode === 'gpt' ? 'GPT' : '爸爸', since:latest.occurredAt} : null;
+}
+
 function physicalMoment(event: LifeEvent): 'drag' | 'collision' | undefined {
   if (event.evidenceLevel !== 'observed' && event.evidenceLevel !== 'verified') return;
   const data = payload(event);
   // Existing desktop observations store the drag-start description as text.
-  if (event.type === 'interaction' && event.source === 'canonical-legacy' && data?.text === '爸爸开始拖动我') return 'drag';
+  if (event.type === 'interaction' && event.source === 'canonical-legacy' &&
+      (data?.text === '爸爸开始拖动我' || data?.text === 'GPT开始拖动我' &&
+        (event.roleplayActor === 'gpt' || data.roleplayActor === 'gpt'))) return 'drag';
   if (event.type !== 'body.observed' || event.source !== 'helper' || data?.event !== 'collision') return;
   const detail = data.detail as {edge?: string; speed?: number} | null;
   if (detail && Object.hasOwn(collisionEdges, detail.edge ?? '') &&
@@ -60,19 +78,28 @@ function collisionBursts(events: LifeEvent[], now: number): Map<string, string> 
   return bursts;
 }
 
-function sourceLabel(event: LifeEvent, events: ReadonlyMap<string, LifeEvent>): string | null {
+function sourceLabel(event: LifeEvent, events: ReadonlyMap<string, LifeEvent>, presence: readonly LifeEvent[]): string | null {
   const data = payload(event);
   const physical = physicalMoment(event);
-  if (physical === 'drag') return '在桌面上被拖动了';
+  if (physical === 'drag') return event.roleplayActor === 'gpt' || data?.roleplayActor === 'gpt'
+    ? '在桌面上被GPT拖动了' : '在桌面上被拖动了';
   if (physical === 'collision') {
     const detail = data?.detail as {edge: string; origin?: string};
-    return (detail.origin === 'user-throw' ? '被甩出去后撞到' : '撞到') + collisionEdges[detail.edge];
+    const edge = collisionEdges[detail.edge];
+    if (detail.origin !== 'user-throw') return '撞到' + edge;
+    // Old helper observations recorded the throw but omitted its operator.
+    const recordedPresence = presenceAt(presence, Date.parse(event.occurredAt));
+    let actor = '';
+    if (event.roleplayActor === 'gpt') actor = 'GPT';
+    else if (event.actorId === 'dad') actor = '爸爸';
+    else if (recordedPresence) actor = payload(recordedPresence)?.mode === 'gpt' ? 'GPT' : '爸爸';
+    return '被' + actor + '甩出去后撞到' + edge;
   }
   if (event.type === 'self.thought') return '她记下了一个念头';
   if (event.type === 'conversation.assistant' && !data?.silent && ['desktop', 'qq-c2c', 'legacy'].includes(event.source)) {
     const origin = event.causationId ? events.get(event.causationId) : undefined;
     if (origin && (physicalMoment(origin) || origin.type === 'interaction.requested' && payload(origin)?.kind === 'physical')) return null;
-    return '和爸爸聊了一会儿';
+    return origin?.roleplayActor === 'gpt' ? '和GPT聊了一会儿' : origin?.actorId === 'dad' ? '和爸爸聊了一会儿' : '聊了一会儿';
   }
   if (!['observed', 'verified'].includes(event.evidenceLevel)) return null;
   if (event.type === 'farm.weather' && typeof data?.weather === 'string' && data.weather !== 'sunny') return '稻田的天气有了变化';
@@ -195,6 +222,7 @@ export function momentSources(history: MomentHistory, now: number): Map<string, 
   if(momentLimitReason(history,now))return sources;
   const events = new Map(history.events.map(event => [event.eventId, event]));
   const published = history.events.filter(event => event.type === momentEventType);
+  const presence = presenceTimeline(history);
   const bursts = collisionBursts(history.events, now);
   const burstKey = (id: string) => bursts.get(id) ?? id;
 
@@ -205,7 +233,7 @@ export function momentSources(history: MomentHistory, now: number): Map<string, 
   for (const event of history.events) {
     const age = now - Date.parse(event.occurredAt);
     if (!(age >= 0 && age <= 24 * hour)) continue;
-    const label = sourceLabel(event, events);
+    const label = sourceLabel(event, events, presence);
     if (!label) continue;
     const related = matterIds(event, events);
     if ([...related].some(id => used.has(burstKey(id)) || Object.hasOwn(history.invalidSources, id) ||
@@ -215,7 +243,7 @@ export function momentSources(history: MomentHistory, now: number): Map<string, 
       ? [...related].filter(id => id !== event.eventId).map(id => {
           const origin = events.get(id);
           if (origin?.type === 'wallet') return '爸爸调整了饭钱';
-          return origin && origin.type !== 'self.thought' ? sourceLabel(origin, events) : null;
+          return origin && origin.type !== 'self.thought' ? sourceLabel(origin, events, presence) : null;
         }).find(Boolean) ?? label
       : label;
     sources.set(event.eventId, context);

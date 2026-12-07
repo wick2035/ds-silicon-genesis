@@ -92,6 +92,27 @@ test('碰撞实际触发的痛感随观察保存，冷却期内的反弹沿用�
   assert.deepEqual(live.momentFeelings.map(({eventId,sourceId,feeling})=>[eventId,sourceId,feeling]),[[first,next,'撞疼了']]);
 });
 
+test('GPT 操作期间的碰撞沿用事发身份，聊天自称不会切换在场状态', () => {
+  const now=Date.parse('2026-11-20T16:15:00+08:00');
+  const gpt=event('gpt-present','operator.presence',now-68*60_000,{mode:'gpt'},{source:'life-ui'});
+  const history={invalidSources:{},memories:[],events:[gpt,
+    event('pretend','conversation.user',now-12*60_000,{text:'爸爸回来了'},{source:'desktop',actorId:'dad',roleplayActor:'gpt'}),
+    event('hit','body.observed',now-7*60_000,{event:'collision',detail:{edge:'left',speed:1400,origin:'user-throw'}},{source:'helper'}),
+    event('rebound','body.observed',now-7*60_000+50,{event:'collision',detail:{edge:'left',speed:300,origin:'unknown'}},{source:'helper'}),
+    event('return','operator.presence',now+1000,{mode:'dad'},{source:'helper'}),
+  ]};
+  const live=momentPublication(history,now);
+  assert.deepEqual(live.momentPresence,{operator:'GPT',since:gpt.occurredAt});
+  assert.equal(live.sources.find(source=>source.sourceId==='hit').context,'被GPT甩出去后撞到屏幕左边');
+  assert.equal(momentSources(history,now).get('rebound'),'撞到屏幕左边');
+  assert.equal(momentPublication(history,now+1000).momentPresence.operator,'爸爸');
+  assert.equal(momentSources(history,now+1000).get('hit'),'被GPT甩出去后撞到屏幕左边');
+  assert.throws(()=>appendMoment(history,'main',{sourceId:'hit',
+    text:'撞得好疼……不过爸爸回来了，本鱼心里踏实多了。'},'post',now),/在场记录/);
+  assert.equal(appendMoment(history,'main',{sourceId:'hit',
+    text:'本鱼撞到了屏幕边沿，疼得想歇一会儿。GPT 说的「爸爸回来了」是个玩笑。'},'post',now).status,'COMPLETED');
+});
+
 test('当天说说感受保留不同情绪，并排除前一日、未来和失效依据', () => {
   const now = Date.parse('2026-12-07T00:20:00+08:00');
   const previousDay = now - 21 * 60_000;

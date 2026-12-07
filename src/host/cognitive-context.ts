@@ -23,6 +23,7 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   const current:any={petId:snapshot.petId,stateVersion:snapshot.stateVersion,identity:snapshot.identity,
     spirit:snapshot.spirit,body:snapshot.body,emotions:snapshot.emotions,constraints:snapshot.constraints,
     ...(snapshot.momentFeelings?{momentFeelings:snapshot.momentFeelings}:{}),
+    ...(snapshot.momentPresence?{momentPresence:snapshot.momentPresence}:{}),
     currentActions:snapshot.currentActions??[],unconfirmedActions:[],environment:snapshot.environment,
     activeGoals:[],goalReviews:[],plans:[],commitments:[],relevantMemories:[],beliefs:[],relationships:[],recentEvents:[],goalReadings:[],
     selfModel:{stableIdentity:snapshot.identity,tendencies:[],evidence:[],conflicts:[]},worldModel:{facts:[]},
