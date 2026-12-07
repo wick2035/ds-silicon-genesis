@@ -1,3 +1,4 @@
+import {operatorFields,operatorMode} from '../kernel/operator-presence.js';
 import {stillCurious,type Curiosity,type CuriosityPlanner} from './care-curiosity.js';
 import {availableRice} from './rice-inventory.js';
 import {createHash} from 'node:crypto';
@@ -10,7 +11,7 @@ import type {ActionCoordinator} from './action-coordinator.js';
  * dispatched or unknown operation. Actual success requires a trusted receipt. */
 export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promise<CanonicalEnvelope|null>},gate:PetGate,uow:UnitOfWork,actions:ActionCoordinator,dispatcher:OutboxDispatcher,planCuriosity?:CuriosityPlanner) {
   const planning=new Map<string,Promise<Curiosity|null>>();
-  return async(petId:string,input:Record<string,unknown>,origin:'user'|'autonomous'='user')=>{
+  return async(petId:string,input:Record<string,unknown>,origin:'user'|'autonomous'='user',requestSourceId?:string)=>{
     const key=input.key,command=input.command;
     if(typeof key!=='string'||!/^[a-zA-Z0-9:-]{8,100}$/.test(key)||typeof command!=='string'||command.length>160)throw Error('服务请求无效');
     const hash=createHash('sha256').update(petId+'\0'+key).digest('hex'),id='legacy-service:'+hash;
@@ -57,7 +58,16 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
         if(kind==='image.observe'&&!attachment)throw Error('还没有可观察的已分享图片');
         const now=new Date().toISOString(),parameters={legacyCommand:command,...(command.trim()==='/打盹'?{mode:'nap'}:{}),...(item?{itemId:item.id}:{}),...(topic?{kind:'search',query:topic.query,careAction:'explore'}:{}),...(phone?{kind:wish?.ability||'search',query:phone[1].trim(),...(input.careAction==='explore'?{careAction:'explore'}:{}),...(fetchUrl?{url:fetchUrl}:{}),...(typeof input.wishId==='string'?{wishId:input.wishId}:{}),...(attachment?{attachmentId:(attachment.payload as any).attachmentId,attachmentSourceId:attachment.eventId}:{})}:{})};
         state=await uow.apply(petId,state.version,draft=>{const sourceId='manual-service:'+hash;
-          if(origin==='user') { const legacy=draft.legacy as Record<string,any>; (legacy.manualServiceRequests ||= {})[id]={kind,sourceId}; draft.life.events.push({eventId:sourceId,petId,type:'service.requested',source:'user',actorId:'dad',occurredAt:now,receivedAt:now,evidenceLevel:'observed',payload:{actionId:id,kind,...(topic?{sourceIds:[topic.sourceId]}:{})}}); }
+          if(origin==='user') {
+            const legacy=draft.legacy as Record<string,any>;
+            const source=requestSourceId?draft.life.events.find(e=>e.eventId===requestSourceId&&e.type==='conversation.user'&&e.actorId==='dad'):undefined;
+            if(requestSourceId&&(!source||Object.hasOwn(draft.life.invalidSources,requestSourceId)))throw Error('聊天服务请求来源无效');
+            const mode=source?(source.roleplayActor==='gpt'?'gpt':'dad'):operatorMode(draft);
+            (legacy.manualServiceRequests ||= {})[id]={kind,sourceId};
+            draft.life.events.push({eventId:sourceId,petId,type:'service.requested',source:'user',actorId:'dad',...operatorFields(mode),
+              ...(source?{causationId:source.eventId}:{}),occurredAt:now,receivedAt:now,evidenceLevel:'observed',
+              payload:{actionId:id,kind,...(topic?{sourceIds:[topic.sourceId]}:{})}});
+          }
           draft.life.actions.push({id,petId,actionType:kind,parameters,priority:60,interruptPolicy:'safe-point',requiredCapabilities:[kind],expectedStateVersion:draft.version,sourceIds:origin==='user'?(topic?[sourceId,topic.sourceId]:[sourceId]):[],status:'PROPOSED',createdAt:now,updatedAt:now});
           return actions.queueDraft(draft,id);});
         action=state.life.actions.find(a=>a.id===id);

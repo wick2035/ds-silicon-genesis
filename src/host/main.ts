@@ -38,6 +38,7 @@ import {CanonicalHumanityAdapter} from './humanity-adapter.js';
 import {LegacyDomain} from './legacy-domain.js';
 import {createLegacyRequestAdapter} from './legacy-request-adapter.js';
 import {createDesktopCommandChannel} from './desktop-command-channel.js';
+import {createOperatorPresence} from './operator-presence.js';
 import {createHelperChannel} from './helper-channel.js';
 import {createFarmScene} from './farm-scene.js';
 import {createDailyInitiative} from './daily-initiative.js';
@@ -156,6 +157,7 @@ export async function main():Promise<void> {
     let wakeTokenPickup:(id:string)=>void=()=>{};
     let semanticResponse:((id:string,requestId:string,detail:unknown)=>Promise<unknown>)|undefined;
     const desktopIdle=new DesktopIdle();
+    const presence=createOperatorPresence(store,unitOfWork);
     const helper=createHelperChannel(humanity,commandChannel.bridge,[petId],observerAuthority,helperAuthority,commandChannel,
       (id,requestId,detail)=>domain.observeSpace(id,requestId,detail,observerAuthority),
       async(id,requestId,detail)=>{const action=(detail as any)?.action;
@@ -170,7 +172,7 @@ export async function main():Promise<void> {
       },
       async(id,requestId,detail)=>{const d=detail as any;if(!d||typeof d.id!=='string'||typeof d.key!=='string'||![d.fromX,d.toX].every((n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1))throw Error('搬砖拖动观察无效');await domain.laborAction(id,requestId,{action:'disturb',id:d.id,key:d.key,surface:'desktop',fromX:d.fromX,toX:d.toX},observerAuthority);const state=await store.loadEnvelope(id);if(!state)throw Error('状态不可用');return projectLegacySnapshot(state).labor;},
       (id,requestId,detail)=>{if(!semanticResponse)throw Error('互动服务尚未就绪');return semanticResponse(id,requestId,detail);},
-      (id,action)=>action==='snapshot'?worksite.snapshot(id):worksite.act(id,action as Parameters<typeof worksite.act>[1]),desktopIdle,id=>worksiteWake(id),farm,cooker,id=>wakeCognition(id));
+      (id,action)=>action==='snapshot'?worksite.snapshot(id):worksite.act(id,action as Parameters<typeof worksite.act>[1]),desktopIdle,id=>worksiteWake(id),farm,cooker,id=>wakeCognition(id),presence);
     bili=createBiliReader(root);
     const executors=new Map(createDomainExecutors(commandChannel.bridge));
     executors.set('farm.tend',farm.execute);
@@ -198,7 +200,7 @@ export async function main():Promise<void> {
     const actions=new ActionCoordinator(unitOfWork,projectBody);
     const curiosity=createCuriosityPlanner(model,(id,generate)=>budget.runAs(id,'interactive',generate,'探索提问'));
     const service=createLegacyServiceActions(store,lease,unitOfWork,actions,dispatcher,curiosity);
-    const speech=createEmbodiedSpeech({loadEnvelope:farm.settle},lease,unitOfWork,actions,dispatcher,async(id)=>worksite.act(id,'resume-work'),
+    const speech=createEmbodiedSpeech({loadEnvelope:farm.settle},lease,unitOfWork,actions,dispatcher,async(id)=>worksite.act(id,'resume-work',undefined,undefined,'scheduler'),
       id=>worksite.act(id,'leave-voluntary'),id=>worksite.act(id,'request-entry'),id=>worksite.act(id,'stop-work'),farm.requestEntry);
     for(const [type,execute] of createAutonomousWorkExecutors(store,{
       enter:id=>worksite.act(id,'request-entry'),
@@ -233,12 +235,12 @@ export async function main():Promise<void> {
     const memoryIndex=new MemoryIndex(lease,store),embedding=new MemoryEmbedding(lease,store,modelConfig);
     const scheduleMemory=(draft:Parameters<typeof memoryIndex.schedule>[0])=>{memoryIndex.schedule(draft);embedding.schedule(draft);};
     observeCommits(scheduleMemory);
-    const worksiteReviews=createWorksiteReviews(store,lease,unitOfWork,budget,model,(id,expected)=>worksite.act(id,'stop-work',expected),(id,expected)=>worksite.act(id,'resume-work',expected),id=>worksiteWake(id));
+    const worksiteReviews=createWorksiteReviews(store,lease,unitOfWork,budget,model,(id,expected)=>worksite.act(id,'stop-work',expected),(id,expected)=>worksite.act(id,'resume-work',expected,undefined,'scheduler'),id=>worksiteWake(id));
     observeCommits(worksiteReviews.observe);
     const initialIndexState=await store.loadEnvelope(petId);if(initialIndexState){scheduleMemory(initialIndexState);worksiteReviews.observe(initialIndexState);}
     const waitForWorksiteStep=createWorksiteChatWait(store,[unitOfWork,dispatcher]);
     const resumeWorkAfterChat=(id:string)=>{void store.loadEnvelope(id).then(current=>{const pet=current?.legacy as any;if(pet?.worksite?.inside&&(pet.worksite.workState!=='stopped'||pet.worksite.forced===true)&&pet.labor?.contracts?.some((c:any)=>['working','queued'].includes(c.status)&&c.done<c.trips))worksiteWake(id);}).catch(()=>{});};
-    const retrieval=new CanonicalMemoryRetrieval(lease,desktopIdle,reranker,memoryIndex,embedding), chat=new CanonicalChat(store,lease,unitOfWork,budget,model,(id,q,snapshot,signal,desktop)=>retrieval.searchSnapshot(snapshot,q,12,{signal,desktop}),(id,key,input)=>domain.laborAction(id,key,input),(id,input)=>service(id,input),id=>worksiteWake(id),grounding,waitForWorksiteStep,resumeWorkAfterChat);
+    const retrieval=new CanonicalMemoryRetrieval(lease,desktopIdle,reranker,memoryIndex,embedding), chat=new CanonicalChat(store,lease,unitOfWork,budget,model,(id,q,snapshot,signal,desktop)=>retrieval.searchSnapshot(snapshot,q,12,{signal,desktop}),(id,key,input)=>domain.laborAction(id,key,input),service,id=>worksiteWake(id),grounding,waitForWorksiteStep,resumeWorkAfterChat);
     let requestShutdown=()=>{};
     let companionManagement:ReturnType<typeof createCompanionManagement>;
     const loadCommitted=(id:string)=>store.loadCommittedEnvelope(id);
@@ -270,7 +272,7 @@ export async function main():Promise<void> {
     const startupRepairs=await prepareStartupRepairs(root,petId,store,lease,unitOfWork,lease,id=>dispatcher.reconcile(id));
     await development.recoverInterrupted(petId);
     const responses=createLegacyResponses(store,lease,unitOfWork,budget,model,persona,grounding,rememberMeme);
-    semanticResponse=async(id,requestId,detail)=>{const d=detail as any;const descriptions:Record<string,string>={'drag-start':'爸爸开始拖动我','drag-end':'爸爸松开了我','flight-start':'我开始飞行，尚不知道是否发生碰撞','flight-end':'飞行结束','prop-take':'爸爸拿起我的饭碗','prop-release':'爸爸放下我的饭碗','menu-anim':'爸爸选择了一个动画','go-home':'爸爸选择回家','open-chat':'爸爸打开聊天','open-care':'爸爸打开照料面板','open-todo':'爸爸打开待办','show-balance':'爸爸查看余额'};const description=descriptions[d?.action];if(!description)throw Error('互动类型无效');const event:any=await domain.record(id,requestId,'interaction',description,requestId,{},observerAuthority);if(!event?.id)throw Error('互动来源未保存');const result=await runReaction(signal=>responses(id,'physical',signal,{eventId:`legacy:event:${encodeURIComponent(event.id)}`,description}),'physical',lease.signal);if(!result)throw Error('互动已取消');return {ok:true,reaction:{text:result.text}};};
+    semanticResponse=async(id,requestId,detail)=>{const d=detail as any;const descriptions:Record<string,string>={'drag-start':'爸爸开始拖动我','drag-end':'爸爸松开了我','flight-start':d?.origin==='user-throw'?'爸爸把我抛了出去，尚不知道是否发生碰撞':'我开始飞行，尚不知道是否发生碰撞','flight-end':'飞行结束','prop-take':'爸爸拿起我的饭碗','prop-release':'爸爸放下我的饭碗','menu-anim':'爸爸选择了一个动画','go-home':'爸爸选择回家','open-chat':'爸爸打开聊天','open-care':'爸爸打开照料面板','open-todo':'爸爸打开待办','show-balance':'爸爸查看余额'};const description=descriptions[d?.action];if(!description)throw Error('互动类型无效');const event:any=await domain.record(id,requestId,'interaction',description,requestId,{...(Number.isFinite(d.observedAt)&&d.observedAt<=Date.now()?{observedAt:d.observedAt}:{}),...(d.action==='flight-start'&&d.origin==='user-throw'?{origin:'user-throw'}:{})},observerAuthority);if(!event?.id)throw Error('互动来源未保存');const result=await runReaction(signal=>responses(id,'physical',signal,{eventId:`legacy:event:${encodeURIComponent(event.id)}`,description:event.text}),'physical',lease.signal);if(!result)throw Error('互动已取消');return {ok:true,reaction:{text:result.text}};};
     let waitCareResponse:((eventId:string)=>Promise<string|undefined>)|undefined;
     const adapter=createLegacyRequestAdapter({store,gate:lease,domain,humanity,service,development,responses,waitCareResponse:eventId=>waitCareResponse?.(eventId)??Promise.resolve(undefined),interrupt:id=>dispatcher.interrupt(id),tokenSnapshot:id=>tokens.snapshot(id),providers:{search:true,fetch:true,bili:true,image:true,model:true},view:id=>commandChannel.view(id),resolvePet:url=>{
       const selected=url.searchParams.get('pet')||petId;if(selected!==petId)throw Error('宠物不存在');return {petId,name:'大肥鱼'};}});

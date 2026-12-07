@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('petBridge', {
   onRestraintRetry(callback) { ipcRenderer.on('pet:restraint-retry', () => callback()); },
   canStartIdleMotion() { return ipcRenderer.invoke('pet:motion-ready'); },
   reportActionReceipt(receipt) { return ipcRenderer.invoke('pet:action-receipt', receipt); },
+  operatorPresence(mode) { return ipcRenderer.invoke('pet:operator-presence',mode); },
   reportInteraction(kind, detail) { return ipcRenderer.invoke('pet:interaction', {kind,detail}); },
   watchTokenSpace(id, enabled) { ipcRenderer.send('pet:watch-token-space', id, enabled); },
   onTokenSpace(callback) {

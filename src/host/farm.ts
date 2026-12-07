@@ -1,3 +1,4 @@
+import {operatorFields,operatorMode} from '../kernel/operator-presence.js';
 import {createHash, randomUUID} from 'node:crypto';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 
@@ -108,9 +109,10 @@ export function randomFarmWeather(seed:string, date:string):FarmWeather {
   return heavy ? 'heavy-typhoon' : 'light-typhoon';
 }
 
-function record(draft:CanonicalEnvelope, type:'farm.weather'|'farm.tended'|'farm.settled', description:string, at:number, facts:Record<string,unknown>, eventId:string, remember:boolean) {
+function record(draft:CanonicalEnvelope, type:'farm.weather'|'farm.tended'|'farm.settled', description:string, at:number, facts:Record<string,unknown>, eventId:string, remember:boolean, manual=false) {
   const time = new Date(at).toISOString();
-  draft.life.events.push({eventId,petId:draft.petId,type,source:type==='farm.tended'?'executor':'environment',occurredAt:time,receivedAt:time,evidenceLevel:'observed',payload:{...facts,description}});
+  const operator=manual&&operatorMode(draft)==='gpt'?{actorId:'dad',...operatorFields('gpt')}:{};
+  draft.life.events.push({eventId,petId:draft.petId,type,source:type==='farm.tended'?'executor':'environment',...operator,occurredAt:time,receivedAt:time,evidenceLevel:'observed',payload:{...facts,description}});
   const world=draft.life.worldModel??={facts:[]};
   const day=typeof facts.date==='string'?facts.date:farmDay(at);
   if(type==='farm.weather'){
@@ -122,7 +124,7 @@ function record(draft:CanonicalEnvelope, type:'farm.weather'|'farm.tended'|'farm
   if (remember) draft.life.memories.push({id:`farm-memory:${eventId}`,kind:'autobiographical',content:description,sourceIds:[eventId],evidenceLevel:'observed',valid:true,createdAt:time});
 }
 
-function setWeather(draft:CanonicalEnvelope, farm:Farm, weather:FarmWeather, at:number) {
+function setWeather(draft:CanonicalEnvelope, farm:Farm, weather:FarmWeather, at:number, manual=false) {
   const date = farmDay(at), eventId = `farm-weather:${randomUUID()}`;
   farm.day = {date,weather,eventId};
   const effect = farmWeather[weather], crop = farm.crop;
@@ -136,8 +138,8 @@ function setWeather(draft:CanonicalEnvelope, farm:Farm, weather:FarmWeather, at:
     active.dayLoss = Math.max(active.dayLoss,effect.loss);
     if(rain||loss)(active.daySources??=[]).push(eventId);
   }
-  const description = `稻田迎来${effect.label}。${water ? `雨水补足了${water}次浇水。` : ''}${loss ? `水稻受损，今天的预计收成减少${loss}碗。` : ''}`;
-  record(draft,'farm.weather',description,at,{date,weather,water,rain:active?.rain??0,loss},eventId,rain > 0 || loss > 0);
+  const description = `${manual&&operatorMode(draft)==='gpt'?'GPT 调了天气，':''}稻田迎来${effect.label}。${water ? `雨水补足了${water}次浇水。` : ''}${loss ? `水稻受损，今天的预计收成减少${loss}碗。` : ''}`;
+  record(draft,'farm.weather',description,at,{date,weather,water,rain:active?.rain??0,loss},eventId,rain > 0 || loss > 0,manual);
 }
 
 export function needsFarmAdvance(draft:CanonicalEnvelope, at:number) {
@@ -184,7 +186,7 @@ export function changeFarmWeather(draft:CanonicalEnvelope, weather:FarmWeather, 
   advanceFarm(draft,at);
   const farm = storage(draft).farm!;
   if (farm.day.date !== farmDay(at)) throw Error('稻田日期正在等待时钟恢复');
-  if (farm.day.weather !== weather) setWeather(draft,farm,weather,at);
+  if (farm.day.weather !== weather) setWeather(draft,farm,weather,at,true);
 }
 
 export function farmFacts(draft:CanonicalEnvelope, at = Date.now()) {

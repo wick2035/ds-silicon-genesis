@@ -59,17 +59,17 @@ export function groupAddressing(state:CanonicalEnvelope,batch:LifeEvent[]) {
       else if(quoteActor&&quoteActor!==event.actorId)direct.add(quoteActor);
     }
     const addressedTo:Audience=direct.has('pet')?'pet':direct.size?'others':quoteId&&!quoteActor?'unresolved-quote':'unspecified';
-    return {eventId:event.eventId,speaker:groupSpeaker(event.actorId),actorId:event.actorId,text,addressedTo,
+    return {eventId:event.eventId,speaker:groupSpeaker(event.actorId,event.roleplayActor),actorId:event.actorId,text,addressedTo,
       ...(address?.referencedActors?.length?{referencedActors:address.referencedActors}:{}),
       ...(direct.size?{recipients:[...direct].map(describe)}:{}),
-      ...(quoteId?{quotedSpeaker:quoteActor?describe(quoteActor):'引用对象未确认'}:{})};
+      ...(quoteId?{quotedSpeaker:quoted?.roleplayActor==='gpt'?'GPT':quoteActor?describe(quoteActor):'引用对象未确认'}:{})};
   }
   const firstTime=Date.parse(batch[0].occurredAt);
   const recent=publicMessages.filter(event=>!inboundIds.has(event.eventId)&&Date.parse(event.occurredAt)<=firstTime&&firstTime-Date.parse(event.occurredAt)<=600000).slice(-6);
   const previous=recent.map(classify),lines=batch.map(classify);
   for(let index=0;index<lines.length;index++){
     const line=lines[index],prior=index>0?lines[index-1]:previous.at(-1),priorEvent=index>0?batch[index-1]:recent.at(-1);
-    if(line.addressedTo!=='unspecified'||line.quotedSpeaker||prior?.addressedTo!=='others'||prior.actorId!==line.actorId||
+    if(line.addressedTo!=='unspecified'||line.quotedSpeaker||prior?.addressedTo!=='others'||prior.actorId!==line.actorId||prior.speaker!==line.speaker||
       !priorEvent||!/^你(?!们)/u.test(line.text))continue;
     const gap=Date.parse(batch[index].occurredAt)-Date.parse(priorEvent.occurredAt);
     if(gap<0||gap>15000)continue;

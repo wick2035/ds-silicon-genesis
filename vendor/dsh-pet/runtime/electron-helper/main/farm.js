@@ -43,7 +43,7 @@ function registerFarm({ipcMain, petWindows, BrowserWindow, app, call, showBody})
   ipcMain.handle('farm:action',async(event,input)=>{
     const id=farmPet(event.sender);
     if(!id || farms.get(id).closing || !['snapshot','enter','leave','start','complete','interrupt'].includes(input?.action))throw Error('稻田窗口不可用');
-    return call(id,input.action,input.requestId);
+    return call(id,input.action==='leave'?'leave-user':input.action,input.requestId);
   });
 
   async function sync(id) {

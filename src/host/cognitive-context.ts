@@ -34,7 +34,7 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   const context:any={observation:clues.observation??[],appraisal:clues.appraisal??[],motivations:clues.motivations??[],recall:[],rankedGoals:[]};
   const serialize=()=>JSON.stringify({可用行动及参数:catalog,当前:current,认知线索:context,来源:sources});
   const dropped=diagnostics?.trimmed??{};
-  const evidence=(event:LifeEvent)=>({eventId:event.eventId,type:event.type,occurredAt:event.occurredAt,source:event.source,actorId:event.actorId,evidenceLevel:event.evidenceLevel});
+  const evidence=(event:LifeEvent)=>({eventId:event.eventId,type:event.type,occurredAt:event.occurredAt,source:event.source,actorId:event.actorId,...(event.roleplayActor?{roleplayActor:event.roleplayActor}:{}),evidenceLevel:event.evidenceLevel});
   const sync=()=>{
     for(const id of Object.keys(sources))delete sources[id];
     for(const id of new Set(references(current))){const e=sourceMap.get(id);if(e)sources[id]=evidence(e);}

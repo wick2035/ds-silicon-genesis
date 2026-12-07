@@ -1,3 +1,4 @@
+import {operatorMode} from '../kernel/operator-presence.js';
 import {randomUUID} from 'node:crypto';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {ExecutionReceipt, OutboxIntent, PetGate, UnitOfWork} from '../storage/uow.js';
@@ -56,10 +57,17 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
       return uow.apply(id,state.version,draft=>{advanceFarm(draft,now);return {};});
     });
   };
-  const clearVisit = (id:string, owner?:string) => gate.run(id,async()=>{
+  const recordManualVisit=(draft:CanonicalEnvelope,action:'open'|'enter'|'leave')=>{
+    if(operatorMode(draft)!=='gpt')return;
+    const stamp=new Date(clock()).toISOString();
+    const description={open:'GPT 打开了稻田窗口。',enter:'GPT 带我进了稻田。',leave:'GPT 把我从稻田接了回来。'}[action];
+    draft.life.events.push({eventId:'farm-visit:'+randomUUID(),petId:draft.petId,type:'interaction.farm',source:'helper',
+      actorId:'dad',roleplayActor:'gpt',occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed',payload:{action,description}});
+  };
+  const clearVisit = (id:string, owner?:string, manual=false) => gate.run(id,async()=>{
     const state = await load(id), visit = farmVisit(state);
     if (!visit || (owner && visit.epoch !== owner)) return;
-    await uow.apply(id,state.version,draft=>{setFarmVisit(draft);return {};});
+    await uow.apply(id,state.version,draft=>{setFarmVisit(draft);if(manual)recordManualVisit(draft,'leave');return {};});
   });
   const cancel = (id:string, reason:string) => active.get(id)?.finish({status:'cancelled',evidence:{reason}});
   const snapshot = async(id:string) => {
@@ -152,7 +160,12 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
     },
     async helper(id:string, owner:string,input:{action:string;requestId?:string}) {
       if (!owner || epoch !== owner) throw Error('稻田通道已断开');
-      if (input.action === 'snapshot' || input.action === 'open') return snapshot(id);
+      if (input.action === 'snapshot') return snapshot(id);
+      if (input.action === 'open') {
+        const current=await load(id);
+        if(operatorMode(current)==='gpt')await uow.applyCurrent(id,draft=>{recordManualVisit(draft,'open');return {};});
+        return snapshot(id);
+      }
       if (input.action === 'open-ack') {
         const opening = openings.get(id);
         if (opening?.owner !== owner || opening.id !== input.requestId) return snapshot(id);
@@ -172,10 +185,10 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
         if (openings.get(id) === opening) opening.finish();
         return snapshot(id);
       }
-      if (input.action === 'leave') {
+      if (input.action === 'leave' || input.action === 'leave-user') {
         const opening = openings.get(id);
         if (opening?.signal) opening.finish(Error('进田已取消'));
-        cancel(id,'她已离开稻田');await clearVisit(id,owner);return snapshot(id);
+        cancel(id,'她已离开稻田');await clearVisit(id,owner,input.action==='leave-user');return snapshot(id);
       }
       const cmd = active.get(id);
       if (input.action === 'enter') {
@@ -183,7 +196,10 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
         await uow.applyCurrent(id,draft=>{
           if (epoch !== owner) throw Error('稻田通道已断开');
           checkFarmBody(draft,clock(),false);
-          if (farmVisit(draft)?.epoch !== owner) setFarmVisit(draft,{id:randomUUID(),epoch:owner});
+          if (farmVisit(draft)?.epoch !== owner) {
+            setFarmVisit(draft,{id:randomUUID(),epoch:owner});
+            recordManualVisit(draft,'enter');
+          }
           return {};
         });
       } else if (input.action === 'start' && cmd && cmd.id === input.requestId && cmd.epoch === owner) {

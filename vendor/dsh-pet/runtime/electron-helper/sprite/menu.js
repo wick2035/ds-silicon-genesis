@@ -14,15 +14,23 @@ const OPEN_LABEL = { desktop: '打开软件', standalone: '打开 AI 设置', we
 const SLEEP_REFUSE_BUBBLE_MS = 8000;
 
 Object.assign(PetSprite.prototype, {
-  onContextMenu(e) {
+  async onContextMenu(e) {
     const d = this.dragState;
-    if (d.active || d.dragging || this.justDragged || this.menuOpen) return;
+    if (d.active || d.dragging || this.justDragged || this.menuOpen || this.operatorMenuBusy) return;
     e.preventDefault();
     this.stopThrow(); // 菜单弹出前停住飞行中的宠物
     this.stopMove(); // 菜单悬停期间宠物不漫游
     // 桌面专属工具根项 + 共享菜单树（动作 → 分类 → 具体动画）。碎碎念/对话无条件显示：手动触发
     // 不受 whisperEnabled 限制（该字段只影响自动轮询）。首项文案与去向随宿主形态变，见 OPEN_LABEL。
     // 顺序：打开软件 / 余额 / 待办 / 碎碎念 / 对话 / 配图 / 睡觉 → 动作树 → 显示位置 / 重载配置 / 回到初始位置。
+    let operator;
+    if(window.petBridge?.worksiteOnly){
+      this.operatorMenuBusy=true;
+      try{operator=await window.petBridge.operatorPresence();}
+      catch(error){console.warn('[大肥鱼] 身份状态暂不可用',error);}
+      finally{this.operatorMenuBusy=false;}
+      if(d.active||d.dragging||this.justDragged||this.menuOpen)return;
+    }
     const tools = [
       {
         label: OPEN_LABEL[OPEN_TARGET],
@@ -40,6 +48,11 @@ Object.assign(PetSprite.prototype, {
       { label: '碎碎念', action: 'whisper' },
       { label: '对话', action: 'chat', hint: S.CHAT_HOTKEY_HINT },
     ];
+    if(operator==='dad'||operator==='gpt')tools.push({
+      label:operator==='dad'?'GPT 来了':'爸爸回来了',
+      action:'operator-presence',
+      mode:operator==='dad'?'gpt':'dad',
+    });
     // 「配图」：与浏览器端同一份分支（纳入对话的配图 / 其他），点一张就用它说一句；没有可用图时
     // 返回 null，整项不出现。数据来自拍平层吹入的条目级字段（this.pet.memes / chatImageEnabled /
     // chatImageLimit），与网页端同一个 flattenConfigPets；缩略图走 BASE 的 /pic/memes 绝对地址
@@ -95,6 +108,13 @@ Object.assign(PetSprite.prototype, {
   onMenuAction(leaf, keepFacing, fromHost) {
     this.closeMenu();
     if (!leaf || typeof leaf !== 'object') return;
+    if (leaf.action === 'operator-presence') {
+      this.operatorMenuBusy=true;
+      void window.petBridge.operatorPresence(leaf.mode).catch(error=>{
+        this.showInnerThought(error.message||'身份状态未保存');
+      }).finally(()=>{this.operatorMenuBusy=false;});
+      return;
+    }
     if (leaf.action === 'humanity') { window.petBridge?.openHumanity(); return; }
     if (leaf.action === 'worksite') { window.petBridge?.openWorksite(); return; }
     if (leaf.action === 'farm') { window.petBridge?.openFarm(); return; }

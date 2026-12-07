@@ -1,3 +1,4 @@
+import {operatorFields,operatorMode} from '../kernel/operator-presence.js';
 import {advanceSpirit,setSpiritRest} from '../kernel/spirit.js';
 import { rebuildRelationships } from '../kernel/index.js';
 import { advanceHumanity, describeHumanity, actHumanity, reactHumanity, adjustHumanity, humanityPrompt } from '../../vendor/dsh-pet/src/host/humanity.mjs';
@@ -101,7 +102,7 @@ export class CanonicalHumanityAdapter {
       const stamp=new Date(now).toISOString(), actor=['knock','impact'].includes(event) || ['user-throw','user-drag'].includes((detail as any)?.origin)?'dad':undefined;
       const collisionHurt=event==='collision' && state.collision?.at===now && human.collision?.at!==now;
       const payload:{event:string;detail:unknown;impactReply?:true;feeling?:string}={event,detail,...(collisionHurt?{feeling:'撞疼了'}:{})};
-      const observation={eventId:'body-observation:'+requestId,petId,type:'body.observed',source:'helper',...(actor?{actorId:actor}:{}),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed' as const,payload};
+      const observation={eventId:'body-observation:'+requestId,petId,type:'body.observed',source:'helper',...(actor?{actorId:actor,...operatorFields(operatorMode(draft))}:{}),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed' as const,payload};
       if(this.prepareImpact && (event==='knock'||event==='collision')){
         startReply=this.prepareImpact(draft,observation);
         if(startReply)observation.payload.impactReply=true;

@@ -1,3 +1,4 @@
+import {operatorName,presenceContext} from '../kernel/operator-presence.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {cookerFacts} from './rice-cooker.js';
 import {riceInventory} from './rice-inventory.js';
@@ -89,13 +90,14 @@ export function companionContext(envelope:Readonly<CanonicalEnvelope>, now=Date.
   const moneyTalk=(envelope.life.events??[]).filter(e=>live(e.eventId)&&(!e.causationId||live(e.causationId))&&
     e.type==='conversation.user'&&isOwnerPrivateConversation(e)&&(!e.actorId||e.actorId==='dad')&&
     Date.parse(e.occurredAt)<=now&&now-Date.parse(e.occurredAt)<=86400000&&/饭钱|工钱|工资|报酬|结算|结清|token/iu.test(String((e.payload as any)?.text??'')))
-    .slice(-4).map(e=>({id:e.eventId,at:e.occurredAt,text:short((e.payload as any)?.text)}));
+    .slice(-4).map(e=>({id:e.eventId,at:e.occurredAt,...(e.roleplayActor?{speaker:operatorName(e)}:{}),text:short((e.payload as any)?.text)}));
   return {
+    ...(presenceContext(envelope)?{operatorPresence:presenceContext(envelope)}:{}),
     time:companionTime(envelope,now,excludeEventIds),
     groupActivity:recentGroupActivity(envelope.life,now),
     groupActivityNote:GROUP_CONTINUITY,
     groupChat:{blocked:config.qqGroupBlocked===true,canRead:config.qqGroupBlocked!==true,canReply:config.qqGroupBlocked!==true,proactive:groupProactiveState(envelope,now),
-      lastChange:envelope.life.events.filter(e=>e.type==='management.group-chat'&&live(e.eventId)).slice(-1).map(e=>({sourceId:e.eventId,at:e.occurredAt,actorId:e.actorId,detail:e.payload}))[0]??null,
+      lastChange:envelope.life.events.filter(e=>e.type==='management.group-chat'&&live(e.eventId)).slice(-1).map(e=>({sourceId:e.eventId,at:e.occurredAt,actorId:e.actorId,...(e.roleplayActor?{speaker:operatorName(e)}:{}),detail:e.payload}))[0]??null,
       note:config.qqGroupBlocked===true?'爸爸暂时不让我看群消息或参与群聊。可以表达自己的感受，但不能自行恢复权限，也不知道群里现在说了什么。':'可以看新群消息；禁止期间的消息没有看过，不虚构群里发生的事。'},
     food:{...riceMotivation(human??{},config,now),desire:body?.desires?.food??null,appealChange:change(pet.riceAppealChange),
       balance:finite(pet.wallet?.balance)?pet.wallet.balance:null,reference:finite(pet.wallet?.reference)?pet.wallet.reference:null,

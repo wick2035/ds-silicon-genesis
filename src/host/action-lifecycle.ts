@@ -80,6 +80,12 @@ function learnOutcome(draft:CanonicalEnvelope, action:LifeAction, status:ActionR
 /** Payload contract: { actionId, petId, actionType, parameters }.  The
  * dispatcher alone owns this lifecycle and receives receipts from registered
  * executors; neither a model nor an HTTP handler may call complete. */
+function requestedOperator(draft:CanonicalEnvelope,action:LifeAction): Pick<LifeEvent,'roleplayActor'> {
+  const request=draft.life.events.find(e=>e.actorId==='dad'&&action.sourceIds.includes(e.eventId)&&
+    (e.type==='service.requested'||action.actionType==='labor.step'&&e.type==='interaction.worksite'&&(e.payload as any)?.action==='force-work'));
+  return request?.roleplayActor==='gpt'?{roleplayActor:'gpt'}:{};
+}
+
 export class CanonicalActionLifecycle implements ActionLifecycle {
   constructor(private readonly projectBody: BodyProjection, private readonly clock: () => Date = () => new Date()) {}
 
@@ -210,10 +216,10 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
     assert(!draft.life.events.some(e => e.eventId === eventId), '行动结果事件冲突');
     const result: ActionReceipt = {receiptId, petId:draft.petId, actionId:action.id, status:outcome,
       occurredAt:now, source:'outbox', evidenceLevel:'observed', details:structuredClone(receipt.evidence)};
-    const event: LifeEvent = {eventId, petId:draft.petId, type:'action.receipt', source:'outbox',
+    const event: LifeEvent = {eventId, petId:draft.petId, type:'action.receipt', source:'outbox',...requestedOperator(draft,action),
       occurredAt:now, receivedAt:now, causationId:receiptId,
       payload:{actionId:action.id, status:outcome,...(action.actionType==='body.activity'?{activity:action.parameters.activity,...(action.parameters.target?{target:action.parameters.target}:{}),...(receipt.evidence.reason?{interruption:receipt.evidence.reason}:{})}:{})}, evidenceLevel:outcome === 'UNKNOWN' ? 'inferred' : 'observed'};
-    projectOutcome(draft, intent, receipt, now, eventId);
+    projectOutcome(draft, intent, receipt, now, eventId,requestedOperator(draft,action));
     const feedback=actionFeedback(draft,action,outcome);
     Object.assign(event.payload as object,{actionType:action.actionType,...(feedback?{feedback}:{})});
     updateQQ(draft, intent, outcome, receipt.evidence);
@@ -264,13 +270,13 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
       item.status='discarded';Object.assign(item,{discardedAt:confirmed.occurredAt,discardedBy:confirmed.details.requestId});
       if(services.eating?.itemId===item.id)services.eating=null;
     }
-    projectOutcome(draft, intent, {status:confirmed.status.toLowerCase() as ExecutionReceipt['status'],evidence:confirmed.details}, confirmed.occurredAt, eventId);
+    projectOutcome(draft, intent, {status:confirmed.status.toLowerCase() as ExecutionReceipt['status'],evidence:confirmed.details}, confirmed.occurredAt, eventId,requestedOperator(draft,action));
     updateQQ(draft, intent, confirmed.status, confirmed.details);
     settleExploration(draft, intent, confirmed.status);
     advancePlan(draft, action.id, confirmed.status,eventId,confirmed.details.reason);
     draft.life.receipts.push(structuredClone(confirmed));
     const feedback=actionFeedback(draft,action,confirmed.status);
-    draft.life.events.push({eventId, petId:draft.petId, type:'action.reconciled', source:confirmed.source,
+    draft.life.events.push({eventId, petId:draft.petId, type:'action.reconciled', source:confirmed.source,...requestedOperator(draft,action),
       occurredAt:confirmed.occurredAt, receivedAt, causationId:confirmed.receiptId,
       payload:{actionId:action.id, actionType:action.actionType, status:confirmed.status, previousReceiptId:unknownId,...(feedback?{feedback}:{})},
       evidenceLevel:confirmed.evidenceLevel});

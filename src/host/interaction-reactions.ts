@@ -1,9 +1,15 @@
+import {operatorDescription} from '../kernel/operator-presence.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {runReaction} from './reaction-response.js';
 
 type Event = CanonicalEnvelope['life']['events'][number];
 /** A bounded account of committed human input; never expose configuration secrets. */
 export function interactionDescription(event:Event,state?:CanonicalEnvelope):string|undefined {
+  const description=describeInteraction(event,state);
+  return description===undefined?undefined:operatorDescription(description,event);
+}
+
+function describeInteraction(event:Event,state?:CanonicalEnvelope):string|undefined {
   const p=event.payload as Record<string,any>;
   if(event.type==='management.group-chat'&&event.source==='user'&&event.actorId==='dad'&&typeof p.blocked==='boolean')return p.blocked?
     '爸爸刚刚禁止你看群消息和参与群聊，这是爸爸对你的限制。现在已生效，私聊仍然可以。根据自己真实的性格和当下感受回应，可以表达不满、商量或接受；不能自行恢复权限，不知道群里现在说了什么。':
