@@ -13,6 +13,7 @@ import {CanonicalActionLifecycle} from '../dist/host/action-lifecycle.js';
 import {createHelperTokens} from '../dist/host/helper-tokens.js';
 import {projectOutcome} from '../dist/host/outcome-projector.js';
 import {createLifeApi} from '../dist/host/life-api.js';
+import {farmFacts, farmVisit} from '../dist/host/farm.js';
 import {MemoryIndex} from '../dist/host/memory-index.js';
 import {createInitialState} from '../dist/kernel/index.js';
 
@@ -76,6 +77,39 @@ test('small projections see ancestor replacements and removals without a full ar
   assert.equal(await store.loadWorksiteCommand('main'),null);
   assert.deepEqual(await store.loadTokenScene('main'),{version:1,legacy:{tokens:null,wallet:{balance:23}}});
   assert.deepEqual(await store.loadLifeSettings('main'),{version:1,paused:true,permissions:[],groupChatBlocked:true});
+}));
+
+test('farm snapshots read the latest archive revision without expanding the full view',{skip:!config},()=>withTempArchive(async db=>{
+  const now=Date.parse('2026-11-20T04:00:00Z');
+  const initial={petId:'main',version:0,legacy:{
+    farm:{day:{date:'2026-11-20',weather:'sunny',eventId:'weather-old'},crop:null,rawBowls:0,lastHarvest:null},
+    farmVisit:{id:'visit',epoch:'old-helper'},wallet:{balance:200},config:{costs:{riceSeed:2}}
+  },humanity:{helperReady:true,restrained:false},life:{constraints:{paused:false},invalidSources:{},events:[]}};
+  await db.query('INSERT INTO silicon_genesis.life_state(pet_id,version,payload) VALUES ($1,0,$2)',['main',initial]);
+  const archive=new ChatArchiveReader();
+  const store=new PostgresKernelStore(db,undefined,undefined,undefined,db,archive);
+  assert.equal(farmFacts(await store.loadFarmScene('main'),now).operation,'plant');
+
+  const next=structuredClone(initial);
+  next.version++;
+  next.legacy.farm.day.eventId='weather-new';
+  next.legacy.farm.day.weather='light-rain';
+  delete next.legacy.farmVisit;
+  next.legacy.farmSeedBundles=9;
+  next.humanity.sleeping=true;
+  next.life.constraints.paused=true;
+  next.life.invalidSources={'weather-new':'invalidated','other':'unrelated'};
+  await writeChatEnvelope(db,initial,next,archive);
+  await db.query('DROP VIEW silicon_genesis.life_state');
+
+  const scene=await store.loadFarmScene('main');
+  assert.deepEqual(farmFacts(scene,now),farmFacts(next,now));
+  assert.equal(farmFacts(scene,now).operation,null);
+  assert.equal(farmVisit(scene),undefined);
+  assert.equal(scene.humanity.sleeping,true);
+  assert.equal(scene.life.constraints.paused,true);
+  assert.deepEqual(scene.life.invalidSources,{'weather-new':'invalidated'});
+  assert.equal(await store.loadFarmScene('missing'),null);
 }));
 
 test('SQL array replay preserves edits and avoids temporary writes at low work_mem',{skip:!config},()=>withTempArchive(async db=>{

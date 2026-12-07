@@ -1,11 +1,11 @@
 import {operatorMode} from '../kernel/operator-presence.js';
 import {randomUUID} from 'node:crypto';
-import type {CanonicalEnvelope} from '../storage/postgres.js';
+import type {CanonicalEnvelope,FarmSceneState} from '../storage/postgres.js';
 import type {ExecutionReceipt, OutboxIntent, PetGate, UnitOfWork} from '../storage/uow.js';
 import {advanceFarm, changeFarmWeather, checkFarmWeatherForEntry, farmActionTarget, farmFacts, farmVisit, farmWeather, needsFarmAdvance, setFarmVisit, type FarmAction, type FarmWeather} from './farm.js';
 
 const CLIP_MS = 1600;
-type Reader = {loadEnvelope(id:string):Promise<CanonicalEnvelope|null>;refreshEnvelope?(snapshot:CanonicalEnvelope):Promise<CanonicalEnvelope|null>};
+type Reader = {loadEnvelope(id:string):Promise<CanonicalEnvelope|null>;refreshEnvelope?(snapshot:CanonicalEnvelope):Promise<CanonicalEnvelope|null>;loadFarmScene?(id:string):Promise<FarmSceneState|null>};
 type OpenRequest = {id:string; owner:string; signal?:AbortSignal; promise:Promise<void>; finish:(error?:Error)=>void};
 type ActiveCommand = {id:string; action:FarmAction; epoch:string; target:ReturnType<typeof farmActionTarget>;
   started?:{at:number; visitId:string}; finish:(receipt:ExecutionReceipt)=>void};
@@ -15,7 +15,7 @@ function checkFarmTarget(expected:ActiveCommand['target'], current:ActiveCommand
   if (current.cropId !== expected.cropId || current.date !== expected.date) throw Error('稻田状态已变化');
 }
 
-export function checkFarmBody(state:CanonicalEnvelope, now:number, autonomous:boolean) {
+export function checkFarmBody(state:FarmSceneState, now:number, autonomous:boolean) {
   checkFarmWeatherForEntry(state);
   const pet = state.legacy as Record<string,any>, human = state.humanity;
   if (pet.worksite?.inside || pet.worksite?.requested || pet.labor?.contracts?.some((c:any)=>c.status==='working' && c.workPermit)) throw Error('她现在在工地或正在忙搬砖');
@@ -69,9 +69,15 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
     if (!visit || (owner && visit.epoch !== owner)) return;
     await uow.apply(id,state.version,draft=>{setFarmVisit(draft);if(manual)recordManualVisit(draft,'leave');return {};});
   });
+  const loadScene = async(id:string):Promise<FarmSceneState>=>{
+    if(!store.loadFarmScene)return settle(id);
+    const state=await store.loadFarmScene(id);
+    if(!state)throw Error('稻田档案不可用');
+    return needsFarmAdvance(state,clock()) ? settle(id) : state;
+  };
   const cancel = (id:string, reason:string) => active.get(id)?.finish({status:'cancelled',evidence:{reason}});
   const snapshot = async(id:string) => {
-    const state = await settle(id);
+    const state = await loadScene(id);
     const cmd = active.get(id), opening = openings.get(id);
     const command = cmd && cmd.epoch === epoch ? {id:cmd.id,operation:cmd.action.operation,clipMs:CLIP_MS} : null;
     const inside = !!epoch && farmVisit(state)?.epoch === epoch;
@@ -88,7 +94,7 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
     if (signal?.aborted) throw Error('进田已取消');
     const owner = epoch;
     if (!owner) throw Error('桌宠尚未连接');
-    const state = await settle(id);
+    const state = await loadScene(id);
     if (owner !== epoch) throw Error('桌宠已断开');
     if (signal?.aborted) throw Error('进田已取消');
     if (signal) {
@@ -140,7 +146,7 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
       const owner = epoch, action = intent.payload.parameters as FarmAction;
       try {
         if (!owner || signal.aborted) throw Error('稻田窗口尚未连接');
-        const state = await settle(id);
+        const state = await loadScene(id);
         checkFarmBody(state,clock(),true);
         const target = farmActionTarget(state,action,clock());
         if (owner !== epoch || signal.aborted || active.has(id) || openings.get(id)?.signal) throw Error('稻田窗口暂不可用');

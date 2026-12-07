@@ -13,6 +13,9 @@ export interface CanonicalEnvelope {
   humanity: Record<string, unknown>;
   life: CognitiveState;
 }
+export type FarmSceneState = Pick<CanonicalEnvelope,'legacy'|'humanity'> & {
+  life:{invalidSources:CognitiveState['invalidSources'];constraints:Pick<CognitiveState['constraints'],'paused'>;spirit?:Pick<NonNullable<CognitiveState['spirit']>,'mode'>}
+};
 export type BodyProjection = (envelope: Readonly<CanonicalEnvelope>) => {body: Body; emotions: Emotions};
 export type LegacyProjection = (envelope: Readonly<CanonicalEnvelope>) => LegacyCognitiveContext;
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical) :
@@ -66,6 +69,29 @@ export class PostgresKernelStore implements KernelStore {
         jsonb_path_query_array(actions,'$[*] ? (@.actionType == "labor.step" && @.status == "UNKNOWN")') AS actions,invalid_sources
       FROM subject`,[petId]);
     return rows.length?{legacy:rows[0].legacy,life:{actions:rows[0].actions??[],invalidSources:rows[0].invalid_sources??{}}}:null;
+  }
+
+  async loadFarmScene(petId:string):Promise<FarmSceneState|null> {
+    if(!this.archive)return this.loadCommittedEnvelope(petId);
+    return this.archive.project(this.reads,petId,at=>{
+      const farm=at('legacy','farm'),weatherEventId=farm?.day.eventId;
+      const invalidWeather=typeof weatherEventId==='string' ? at('life','invalidSources',weatherEventId) : undefined;
+      const mode=at('life','spirit','mode');
+      return {legacy:{
+        farm,farmVisit:at('legacy','farmVisit')??undefined,farmSeedBundles:at('legacy','farmSeedBundles'),
+        wallet:{balance:at('legacy','wallet','balance'),frozen:at('legacy','wallet','frozen')},
+        worksite:at('legacy','worksite'),labor:{contracts:at('legacy','labor','contracts')},
+        config:{autonomousPaused:at('legacy','config','autonomousPaused'),costs:{riceSeed:at('legacy','config','costs','riceSeed')}},
+        growth:{stopAt:at('legacy','growth','stopAt')}
+      },humanity:{
+        helperReady:at('humanity','helperReady'),restrained:at('humanity','restrained'),
+        sleeping:at('humanity','sleeping'),restingUntil:at('humanity','restingUntil')
+      },life:{
+        constraints:{paused:at('life','constraints','paused')===true},
+        ...(mode?{spirit:{mode}}:{}),
+        invalidSources:invalidWeather===undefined?{}:{[weatherEventId]:invalidWeather}
+      }};
+    });
   }
 
   loadEnvelope(petId: string): Promise<CanonicalEnvelope | null> {

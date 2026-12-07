@@ -142,7 +142,7 @@ function setWeather(draft:CanonicalEnvelope, farm:Farm, weather:FarmWeather, at:
   record(draft,'farm.weather',description,at,{date,weather,water,rain:active?.rain??0,loss},eventId,rain > 0 || loss > 0,manual);
 }
 
-export function needsFarmAdvance(draft:CanonicalEnvelope, at:number) {
+export function needsFarmAdvance(draft:Pick<CanonicalEnvelope,'legacy'>, at:number) {
   const farm = storage(draft).farm;
   return !farm || farm.day.date < farmDay(at);
 }
@@ -189,7 +189,7 @@ export function changeFarmWeather(draft:CanonicalEnvelope, weather:FarmWeather, 
   if (farm.day.weather !== weather) setWeather(draft,farm,weather,at,true);
 }
 
-export function farmFacts(draft:CanonicalEnvelope, at = Date.now()) {
+export function farmFacts(draft:Pick<CanonicalEnvelope,'legacy'>&{life:Pick<CanonicalEnvelope['life'],'invalidSources'>}, at = Date.now()) {
   const farm = storage(draft).farm;
   if (!farm) return null;
   const {crop,day,rawBowls,lastHarvest} = farm;
@@ -216,7 +216,7 @@ export function farmFacts(draft:CanonicalEnvelope, at = Date.now()) {
     expectedBowls:crop ? Math.max(0,6 - crop.loss - crop.dayLoss) : null,operation};
 }
 
-export function farmActionTarget(draft:CanonicalEnvelope, {operation,seedPurchase}:FarmAction, at:number) {
+export function farmActionTarget(draft:Parameters<typeof farmFacts>[0], {operation,seedPurchase}:FarmAction, at:number) {
   const facts = farmFacts(draft,at);
   if (facts?.weatherBlocked) throw Error(FARM_WEATHER_BLOCKED);
   if (operation === 'plant' && facts?.stage === 'empty') {
