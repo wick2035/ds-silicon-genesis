@@ -24,7 +24,7 @@ const humidityChoices={dry:'干燥 · 30%',moderate:'适中 · 50%',humid:'潮�
 const bodyGrades={'健全':'well','轻伤':'mild','受损':'injured','重伤':'severe','危重':'critical'};
 const careOptions=(choices,selected)=>Object.entries(choices).map(([id,label])=>`<option value="${id}"${id===selected?' selected':''}>${label}</option>`).join('');
 
-export function renderBodyHealth(health,fold){
+export function renderBodyHealth(health,detailed=false){
   if(!health)return '';
   const {status,label,warmth,moisture,feel,wetness,reasons=[],sheltered,settings}=health;
   const needsCare=status==='warning'||status==='critical';
@@ -46,7 +46,7 @@ export function renderBodyHealth(health,fold){
       <meter aria-label="${esc(part.label)}健康值" min="0" max="100" value="${value}"></meter>
       <p>今日最低 ${esc(part.low)}${part.cause?` · 最近受伤 ${esc(part.cause)}`:''}</p></li>`;
   }).join('')}</ul></section>`;
-  const environment=fold&&settings?`<form class="body-health-environment" data-body-environment data-revision="${esc(settings.revision)}">
+  const environment=detailed&&settings?`<form class="body-health-environment" data-body-environment data-revision="${esc(settings.revision)}">
     <div><h3>桌面环境</h3>${sheltered?'<p>设置会在结束休养后生效。</p>':health.exposure!=='桌面环境'?'<p>设置会在她回到桌面后生效。</p>':''}</div>
     <label>温度<select name="temperature">${careOptions(temperatureChoices,settings.temperature)}</select></label>
     <label>湿度<select name="humidity">${careOptions(humidityChoices,settings.humidity)}</select></label>
@@ -55,8 +55,11 @@ export function renderBodyHealth(health,fold){
   return `<div class="body-health" data-body-health data-health-status="${esc(status)}">
     <div data-health-summary>${summary}${alert}</div>
     <p class="body-health-feedback" role="status"></p>
-    ${fold?fold('身体部位与器官','companion-parts',`<div class="body-health-detail" data-health-parts>${list('身体部位',health.parts||[])}${list('主要器官',health.organs||[])}</div>`):''}
-    ${environment?fold('桌面环境','companion-environment',environment):''}
+    ${detailed?`<div class="body-health-detail" data-health-parts>
+      ${list('身体部位',health.parts||[])}
+      ${list('主要器官',health.organs||[])}
+    </div>`:''}
+    ${environment}
   </div>`;
 }
 
@@ -164,7 +167,7 @@ export function renderCompanion(data,fold){
   ${versions?`<details data-disclosure="companion-persona-history"><summary>人格变化记录</summary>${versions}</details>`:''}`;
   return `<div class="grid companion-grid">
     ${card('日常照料',`<p class="card-sub">手动照料和探索不扣模拟饭钱。</p><div class="care-actions">${renderCareActions(snapshot.body)}</div>`,'companion-care')}
-    ${h.health?card('身体健康',renderBodyHealth(h.health,fold),'companion-health-card'):''}
+    ${h.health?fold('身体健康','companion-health',renderBodyHealth(h.health,true),'',true):''}
     ${fold('手动调整身体','companion-adjust',bodyAdjustment)}
     ${fold('日记与整理','companion-diary',diary)}
     ${fold('记住一件事','companion-memory',memory)}

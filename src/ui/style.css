@@ -425,8 +425,8 @@ main { flex: 1 1 auto; }
 .disclosure-body { padding: 14px 18px 18px; border-block-start: 1px solid var(--life-line); }
 .disclosure-body > :first-child { margin-block-start: 0; }
 .disclosure-body > :last-child { margin-block-end: 0; }
-.disclosure-body .spirit-adjust, .disclosure-body .body-health-environment { padding-block-start: 0; border-block-start: 0; }
-.body-health .disclosure, .finance-work .disclosure { margin-block-start: 10px; background: #f9fcfe; }
+.disclosure-body .spirit-adjust { padding-block-start: 0; border-block-start: 0; }
+.finance-work .disclosure { margin-block-start: 10px; background: #f9fcfe; }
 .companion-care .care-actions { margin-block-start: 10px; }
 .companion-options { display: flex; flex-wrap: wrap; gap: 6px 20px; }
 .companion-grid [data-companion-form=config] h3 { font-size: 14px; margin-block-end: 8px; }

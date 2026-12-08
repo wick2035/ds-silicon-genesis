@@ -13,7 +13,7 @@ let page='current',requestId=0,currentVersion=null,paused=null,pendingCommand=nu
 let growthSection='moments',chatMoment='';
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const head=p=>`<div class="page-head"><h1>${esc(p[1])}</h1></div>`;
-const fold=(title,key,body,summary='')=>`<details class="disclosure full" data-disclosure="${key}">
+const fold=(title,key,body,summary='',open=false)=>`<details class="disclosure full" data-disclosure="${key}"${open?' open':''}>
   <summary><span>${esc(title)}</span>${summary?`<small>${esc(summary)}</small>`:''}</summary>
   <div class="disclosure-body">${body}</div>
 </details>`;
@@ -576,7 +576,7 @@ async function pollCompanionHealth(){
     syncCareAvailability(view,data.body);
     if(!panel?.isConnected)return;
     const holder=document.createElement('div');
-    holder.innerHTML=renderBodyHealth(data.body?.health,fold);
+    holder.innerHTML=renderBodyHealth(data.body?.health,true);
     const next=holder.firstElementChild;
     if(!next)return;
     if(panel.dataset.healthStatus!==next.dataset.healthStatus)panel.querySelector('.body-health-feedback').textContent='';
