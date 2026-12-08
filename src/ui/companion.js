@@ -5,9 +5,9 @@ const button=(op,value,label,extra='')=>`<button type="button" class="secondary"
 const field=(name,label,value,min,max)=>`<label class="companion-field"><span>${esc(label)}</span><input name="${name}" type="number" min="${min}" max="${max}" step="1" value="${esc(value)}" required></label>`;
 const careActions=[['feed','喂饭'],['water','喝水'],['pet','摸头'],['accompany','陪伴'],['play','一起玩'],['soothe','安慰'],['rest','休息'],['wake','叫醒'],['explore','探索']];
 
-export function renderCareActions(body,{quick=false}={}){
+function renderCareActions(body){
   const disabled=!body||body.health?.status==='unconscious';
-  return (quick?careActions.slice(0,3):careActions).map(([action,label])=>
+  return careActions.map(([action,label])=>
     button('care',action,label,disabled?'data-care-unavailable disabled':'')).join('');
 }
 

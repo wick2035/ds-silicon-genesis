@@ -1,5 +1,5 @@
 import {renderFinance,installFinance} from './finance.js';
-import {renderCompanion,installCompanion,renderCareActions,syncCareAvailability,renderBodyHealth,installBodyHealth} from './companion.js';
+import {renderCompanion,installCompanion,syncCareAvailability,renderBodyHealth,installBodyHealth} from './companion.js';
 import {renderModel,installModel} from './model.js';
 import {memoryGraphMarkup,setupMemoryGraph} from './memory-graph.js';
 import {renderGroupPeople,installGroupPeople} from './group-people.js';
@@ -30,7 +30,9 @@ const sourceDetails=(ids,sources)=>Array.isArray(ids)&&ids.length?`<details clas
 const countSources=v=>Array.isArray(v)?`${v.length} 条来源`:'来源未标注';
 const rows=(arr,render,msg='还没有记录。')=>Array.isArray(arr)?arr.length?`<div class="list">${arr.map(render).join('')}</div>`:empty(msg):empty('数据暂不可用。');
 const line=(name,detail,right='')=>`<article class="row"><div><strong>${esc(name)}</strong>${detail?`<p>${detail}</p>`:''}</div>${right?`<span class="tag">${esc(right)}</span>`:''}</article>`;
-const metric=(label,value,cls='')=>`<div class="measure${cls?` ${cls}`:''}"><div class="metric-label"><span>${esc(label)}</span><b>${esc(num(value))}</b></div>${typeof value==='number'&&Number.isFinite(value)?`<div class="bar"><i style="width:${Math.max(0,Math.min(100,value))}%"></i></div>`:''}</div>`;
+const metricBar=value=>Number.isFinite(value)?
+  `<div class="bar" aria-hidden="true"><i style="width:${Math.max(0,Math.min(100,value))}%"></i></div>`:'';
+const metric=(label,value)=>`<div class="measure"><div class="metric-label"><span>${esc(label)}</span><b>${esc(num(value))}</b></div>${metricBar(value)}</div>`;
 function goalsList(goals,editable=false,sources={},plans=[]){
   const titles=new Map((goals??[]).map(goal=>[goal.id,goal.title]));
   return rows(goals,goal=>{
@@ -78,11 +80,11 @@ function currentHealth(body){
   return `${renderBodyHealth(body.health)}${flags.length?`<p class="current-flags">${flags.join(' · ')}</p>`:''}`;
 }
 
-function bodyMetrics(body,spirit){
+function bodyMetrics(body){
+  if(!body)return empty('身体状态暂不可用。');
   const labels={energy:'精力',stamina:'体力',hunger:'饥饿',hydration:'水分',comfort:'舒适',pain:'痛苦'};
-  const items=body?Object.entries(labels).map(([key,label])=>metric(label,body[key])):[];
-  if(spirit)items.unshift(metric('精神力',spirit.value,'measure-spirit'));
-  return items.length?`<div class="metrics body-metrics">${items.join('')}</div>`:'';
+  const items=Object.entries(labels).map(([key,label])=>metric(label,body[key]));
+  return `<div class="metrics body-metrics">${items.join('')}</div>`;
 }
 
 function emotionList(emotions){
@@ -114,6 +116,7 @@ function spiritControls(s){
   const description=s.mode==='sleep'?`已睡 ${num(elapsed)} 小时。${s.sleepRecoveryAt?'从调整后的精神力继续恢复。':`睡满 ${num(s.config.sleepHours)} 小时回满。`}`:
     s.mode==='nap'?'正在小憩，慢慢恢复精神。':`连续睡满 ${num(s.config.sleepHours)} 小时回满。`;
   return `<div class="section-line"><h2>精神力与休息</h2><span>${mode} · ${num(s.value)} / 100</span></div>
+    ${metricBar(s.value)}
     <p class="state-note">${description}</p>
     <div class="actions spirit-actions">
       <button class="secondary" data-spirit="/休息" ${s.mode!=='awake'?'disabled':''}>睡一觉</button>
@@ -154,14 +157,10 @@ function current(d={}){
         <img src="/assets/main-character.png" alt="" onerror="this.hidden=true">
       </div>
       <div data-current-live="health">${currentHealth(d.body)}</div>
-      <div class="current-quick">
-        <button type="button" class="primary" data-open-chat>打开聊天</button>
-        ${renderCareActions(d.body,{quick:true})}
-      </div>
       <div class="current-metrics">
         <section class="current-metric-group" aria-labelledby="current-body-title">
           <h2 id="current-body-title">身体指标</h2>
-          <div data-current-live="metrics">${bodyMetrics(d.body,d.spirit)||empty('身体状态暂不可用。')}</div>
+          <div data-current-live="metrics">${bodyMetrics(d.body)}</div>
         </section>
         <section class="current-metric-group" aria-labelledby="current-emotion-title">
           <h2 id="current-emotion-title">情绪</h2>
@@ -407,7 +406,7 @@ function replaceView(html){
 
 function markStale(stale){
   view.toggleAttribute('data-stale',stale);
-  if(stale)view.querySelectorAll('button:not([data-growth-section], [data-open-chat]),input,select,textarea').forEach(control=>{control.disabled=true});
+  if(stale)view.querySelectorAll('button:not([data-growth-section]),input,select,textarea').forEach(control=>{control.disabled=true});
 }
 
 function showPlaceholder(title,message){
@@ -424,7 +423,7 @@ function showPage(data,{stale=false}={}){
   replaceView(render(data));
   view.dataset.pageKey=pageKey();
   markStale(stale);
-  if(isCarePage())companionFeedback.syncControls();
+  if(page==='companion')companionFeedback.syncControls();
   if(page==='chat')setupChat();
   if(page==='growth'&&growthSection==='archive')setupOpenGraph();
 }
@@ -472,8 +471,7 @@ view.addEventListener('submit',async event=>{
   } finally {button.disabled=false;}
 });
 installFinance(view,()=>load(),()=>page==='finance');
-const isCarePage=()=>page==='current'||page==='companion';
-const companionFeedback=installCompanion(view,()=>page==='current'?refreshHeader():load(),isCarePage);
+const companionFeedback=installCompanion(view,()=>load(),()=>page==='companion');
 installBodyHealth(view,()=>load());
 installModel(view,()=>load(),()=>page==='settings');
 const dialog=document.querySelector('#edit-dialog'),form=document.querySelector('#edit-form'),save=document.querySelector('#edit-save');
@@ -548,7 +546,6 @@ function syncCurrent(data){
   if(spiritValue&&data.spirit&&spiritValue!==document.activeElement&&spiritValue.value===spiritValue.defaultValue){
     spiritValue.defaultValue=num(data.spirit.value);
   }
-  if(!view.querySelector('[data-current-live="health"] [aria-busy="true"]'))syncCareAvailability(view,data.body);
 }
 
 async function refreshHeader(){
@@ -620,7 +617,7 @@ document.querySelector('#close-life').addEventListener('click',()=>{document.que
 document.querySelector('#close-cancel').addEventListener('click',()=>closeDialog.close());
 closeConfirm.addEventListener('click',async()=>{closeConfirm.disabled=true;closeConfirm.textContent='正在关闭…';try{await window.lifeApi.shutdown();closeDialog.close();document.querySelector('#connection').textContent='正在关闭';document.querySelector('#connection-detail').textContent='新版实例正在退出';notice.textContent='已收到关闭请求。';notice.hidden=false;document.querySelector('#close-life').disabled=true}catch(error){document.querySelector('#close-error').textContent=error.message||'关闭请求未完成，请重试。'}finally{closeConfirm.disabled=false;closeConfirm.textContent='确认关闭'}});
 function navigate(nextPage){
-  if(nextPage!=='companion'&&nextPage!=='current')companionFeedback.hide();
+  if(nextPage!=='companion')companionFeedback.hide();
   page=nextPage;
   document.querySelectorAll('.life-nav button[data-page]').forEach(button=>{
     const active=button.dataset.page===page;
@@ -633,11 +630,6 @@ function navigate(nextPage){
   return load('navigate');
 }
 view.addEventListener('click',async event=>{
-  if(event.target.closest('[data-open-chat]')){
-    await navigate('chat');
-    if(page==='chat')view.querySelector('#chat-text:not(:disabled)')?.focus({preventScroll:true});
-    return;
-  }
   const section=event.target.closest('[data-growth-section]');
   if(section&&section.dataset.growthSection!==growthSection){
     growthSection=section.dataset.growthSection;

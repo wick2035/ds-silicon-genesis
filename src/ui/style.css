@@ -338,8 +338,7 @@ main { flex: 1 1 auto; }
 .current-overview .body-health { margin-block-start: 14px; }
 .current-overview .body-health-summary { padding: 10px 14px; }
 .current-flags { margin: 8px 0 0; font-size: 13px; color: #785121; }
-.current-quick { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 20px 0; }
-.current-quick :is(.primary,.secondary), .companion-care .secondary { min-block-size: 44px; font-size: 14px; }
+.companion-care .secondary { min-block-size: 44px; font-size: 14px; }
 .current-metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -361,7 +360,6 @@ main { flex: 1 1 auto; }
   gap: 10px 16px;
   margin: 0;
 }
-.measure-spirit { grid-column: 1 / -1; }
 .current-metrics .metric-label { color: var(--life-muted); gap: 4px; }
 .current-metrics .metric-label span { white-space: nowrap; }
 .emotion-list div {
@@ -519,8 +517,6 @@ main { flex: 1 1 auto; }
   .app .body-health-senses dd { font-size: 13px; }
   .app .body-health-label { font-size: 14px; }
   .app .body-health-alert { flex-direction: row; align-items: center; gap: 8px; }
-  .current-quick { display: grid; grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr)); gap: 5px; padding: 10px 12px 0; }
-  .current-quick :is(.primary,.secondary) { padding-inline: 4px; white-space: nowrap; }
   .current-metrics { margin: 10px 12px 0; padding-block: 10px 12px; }
   .current-metric-group { padding-inline-end: 10px; }
   .current-metric-group + .current-metric-group { padding-inline-start: 10px; }
@@ -557,28 +553,7 @@ main { flex: 1 1 auto; }
   .chat-messages { padding: 12px; }
 }
 
-@media (min-width: 1080px) {
-  .current-overview {
-    display: grid;
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  }
-  .current-intro, .current-metrics,
-  .current-overview:has(.body-health-alert, .current-flags) > [data-current-live=health],
-  .current-overview:has(.body-health-alert, .current-flags) > .current-quick {
-    grid-column: 1 / -1;
-  }
-  .current-overview:not(:has(.body-health-alert, .current-flags)) [data-current-live=health] { padding-inline-end: 10px; }
-  .current-overview:not(:has(.body-health-alert, .current-flags)) .current-quick {
-    display: grid;
-    grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr));
-    align-content: center;
-    padding-inline-start: 10px;
-  }
-  .current-quick :is(.primary,.secondary) { white-space: nowrap; padding-inline: 9px; }
-}
-
 @media (max-width: 360px) {
-  .current-quick :is(.primary,.secondary) { font-size: 13px; }
   .finance-wallet .finance-balance { grid-template-columns: minmax(0, 1fr) minmax(0, 106px); }
   .finance-wallet .finance-form .price-input span { display: none; }
 }
