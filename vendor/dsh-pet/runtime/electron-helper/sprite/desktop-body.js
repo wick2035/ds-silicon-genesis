@@ -14,8 +14,9 @@
   proto.playIdle=function(...args){if(this.bodyProtected || this.bodyExecuting || this.phoneUsing)return;if(this.playAngerPose()||this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
   proto.switchTo=function(name,...args){
     if(this.priorityCare)return;
-    if(this.bodyProtected&&name!=='工作状态-垂头叹气冒汗')return;
-    if(this.phoneUsing&&!this.bodyProtected&&name!==phonePose)return;
+    const sleepAsset=this.sleeping&&name===this.sleepSet?.[this.sleepPhase];
+    if(!sleepAsset&&this.bodyProtected&&name!=='工作状态-垂头叹气冒汗')return;
+    if(!sleepAsset&&this.phoneUsing&&!this.bodyProtected&&name!==phonePose)return;
     if(name!==this.activeAngerPose)this.activeAngerPose=null;
     for(const video of [this.videoA,this.videoB])if(video){video.defaultPlaybackRate=this.affectIdleRate||1;video.playbackRate=this.affectIdleRate||1;}
     return old.switchTo.call(this,name,...args);
@@ -100,15 +101,25 @@
       if(!res.ok)return;const data=await res.json(),c=data.world?.command;
       if(data.world)this.syncPhoneBody(data.world);
       if(data.world)this.syncAffectBody(data.world);
-      // Rehydrate only a committed sleep state after the helper reconnects.
-      if(data.world?.confirmedSleep===true&&!this.sleeping&&!this.bodyExecuting&&!this.sleepReportPending){const set=(this.animations.sleep||[]).find(s=>s?.start?.length&&s?.loop?.length&&s?.end?.length);if(set){this.sleeping=true;this.sleepSet={start:set.start[0],loop:set.loop[0],end:set.end[0]};this.sleepPhase='loop';this.stopMove();this.switchTo(this.sleepSet.loop,false);}}
+      const confirmedSleep=data.world?.confirmedSleep;
+      if(this.restAction&&c?.id!==this.restAction.id&&typeof confirmedSleep==='boolean'&&!this.sleepReportPending){
+        this.restAction=null;
+        this.sleeping=false;this.sleepPhase=null;this.sleepSet=null;
+        if(!confirmedSleep){
+          this.pending=null;
+          if(this.humanity)this.syncPainState(this.humanity);
+          if(!this.dragState.active)this.playIdle();
+        }
+      }
+      // Rehydrate a committed sleep after a reconnect or interrupted wake.
+      if(confirmedSleep===true&&!this.sleeping&&!this.bodyExecuting&&!this.sleepReportPending){const set=(this.animations.sleep||[]).find(s=>s?.start?.length&&s?.loop?.length&&s?.end?.length);if(set){this.sleeping=true;this.sleepSet={start:set.start[0],loop:set.loop[0],end:set.end[0]};this.sleepPhase='loop';this.stopMove();this.stopPainReaction?.();this.switchTo(this.sleepSet.loop,false);}}
       const thought=data.world?.body?.phase!=='well'?data.world?.body?.label:c?.source==='curiosity'?data.world.questions.at(-1)?.text:'';
       if(thought && thought!==this.lastInnerThought){this.lastInnerThought=thought;this.showInnerThought(thought);}
       if(c?.source==='silicon-rest'){
         if(this.bodySeen===c.id+':0')return;
         this.bodySeen=c.id+':0';
         const hasSleepSet=(this.animations.sleep||[]).some(s=>s?.start?.length&&s?.loop?.length&&s?.end?.length);
-        if(this.bodyExecuting||this.dragState.active||this.frozen||!hasSleepSet||this.sleeping===(c.restKind==='sleep')){
+        if(this.bodyExecuting||this.dragState.active||this.throwRef!=null||this.frozen||!hasSleepSet||this.sleeping===(c.restKind==='sleep')){
           await window.petBridge.reportActionReceipt({id:c.id,actionId:c.id,restKind:c.restKind,index:0,surface:'desktop',status:'interrupted',played:false});
           return;
         }

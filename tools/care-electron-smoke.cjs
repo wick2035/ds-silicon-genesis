@@ -14,7 +14,11 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(),'silicon-care-smoke-'));
 const page = path.join(profile,'test.html');
 app.setPath('userData',profile);
 fs.writeFileSync(page,'<!doctype html><style>.pet-stage{position:relative;width:240px;height:240px}.pet-video{position:absolute;opacity:0}.pet-video.is-front{opacity:1}</style>');
-const deadline = setTimeout(()=>{console.error('Care smoke test timed out');app.exit(1);},45000);
+fs.mkdirSync(path.join(profile,'humanity'));
+for(const [name,asset] of [['cry.png','humanity-cry.png'],['curled.png','body-curled.png']]){
+  fs.copyFileSync(path.join(root,'vendor/dsh-pet/assets',asset),path.join(profile,'humanity',name));
+}
+const deadline = setTimeout(()=>{console.error('Care smoke test timed out');app.exit(1);},60000);
 
 async function until(check) {
   for(let attempt=0;attempt<300;attempt++){
@@ -27,6 +31,7 @@ async function until(check) {
 app.whenReady().then(async()=>{
   const receipts=[];
   ipcMain.handle('pet:action-receipt',(_event,receipt)=>{receipts.push(receipt);return {ok:true};});
+  ipcMain.handle('pet:interaction',()=>({ok:true,state:{body:{phase:'guarded'},cryingUntil:Date.now()+8000}}));
   const win=new BrowserWindow({show:false,webPreferences:{
     preload:path.join(helper,'preload.js'),backgroundThrottling:false,
   }});
@@ -37,7 +42,7 @@ app.whenReady().then(async()=>{
   });
   const assetBase=pathToFileURL(path.join(root,'vendor/dsh-pet/assets/webm')+path.sep).href;
   await render(`
-    const BASE='http://care.test', S={}, config={}, isOpenShortcut=()=>false, playClickSound=()=>{};
+    const BASE=${JSON.stringify(pathToFileURL(profile).href)}, S={}, config={}, isOpenShortcut=()=>false, playClickSound=()=>{};
     const actions={eat:['吃白饭'],pet:['点击回应-挠痒咯咯笑']};
     let full=false, command=null, requestId=null, finishRequest=null, message='';
     const respond=(body,status=200)=>new Response(JSON.stringify(body),{status});
@@ -72,6 +77,7 @@ app.whenReady().then(async()=>{
     await render(fs.readFileSync(path.join(helper,'sprite',name),'utf8')+'\n;void 0;');
   }
   await win.webContents.insertCSS(fs.readFileSync(path.join(helper,'sprite/rice-interaction.css'),'utf8'));
+  await win.webContents.insertCSS(fs.readFileSync(path.join(helper,'sprite/crying.css'),'utf8'));
   await render(`
     const sprite=new PetSprite();
     sprite.painStage.classList.add('has-begging-art');
@@ -110,6 +116,30 @@ app.whenReady().then(async()=>{
   assert.equal(receipts.length,6);
   assert.equal(await render('sprite.riceProp.hidden'),false);
   console.log('full pet refused before playback');
+
+  await render(`
+    Object.defineProperty(document,'hidden',{get:()=>false});
+    sprite.sleeping=false;sprite.frozen=false;sprite.phoneUsing=false;
+    sprite.initPainVisual(sprite.painStage);
+  `);
+  await until(()=>render("sprite.painStage.classList.contains('has-cry-art')&&sprite.painStage.classList.contains('has-pain-art')"));
+  await render(`sprite.throwRef=1;sprite.reportBoundaryPain({edge:'left',speed:1450},'user-throw');`);
+  await until(()=>render(`sprite.painStage.dataset.impactStage==='rebound'&&getComputedStyle(sprite.painStage.querySelector('.pet-cry-portrait')).display==='block'`));
+  await render('sprite.throwRef=null;sprite.finishBoundaryPain();');
+  assert.equal(await render(`sprite.painStage.dataset.bodyPhase==='curled'&&getComputedStyle(sprite.painStage.querySelector('.pet-cry-portrait')).display==='none'&&getComputedStyle(sprite.painStage.querySelector('.pet-pain-portrait')).display==='block'`),true);
+  console.log('original crying pose during rebound, curled pose after landing');
+
+  await render(`
+    sprite.animations.sleep=[{start:['睡觉-开始'],loop:['睡觉-循环'],end:['睡觉-起来']}];
+    command={id:'exhausted-sleep',source:'silicon-rest',restKind:'sleep'};
+    void sprite.pollBody();
+  `);
+  await until(()=>render(`sprite.sleepPhase==='loop'&&sprite.anim==='睡觉-循环'&&!sprite.pending&&!(sprite.front===0?sprite.videoA:sprite.videoB).paused`));
+  await until(()=>receipts.at(-1)?.id==='exhausted-sleep');
+  assert.equal(receipts.at(-1).id,'exhausted-sleep');
+  assert.equal(receipts.at(-1).played,true);
+  assert.equal(await render("sprite.painStage.classList.contains('is-crying')"),false);
+  console.log('sleep animation played from the curled pose');
   win.destroy();
   clearTimeout(deadline);
   app.exit(0);

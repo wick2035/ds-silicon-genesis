@@ -226,6 +226,7 @@ Object.assign(PetSprite.prototype, {
     this.sleepSet = { start: state.start, loop: state.loop, end: state.end };
     this.sleepPhase = 'start';
     this.stopMove();
+    this.stopPainReaction?.();
     // 与占用锁同一口径：进睡就把任务状态气泡收掉（醒来不补亮，等下一次状态变化再对齐）
     if (this.workTimer !== null) window.clearTimeout(this.workTimer);
     this.workTimer = null;
@@ -246,6 +247,19 @@ Object.assign(PetSprite.prototype, {
     const sets=(this.animations.sleep||[]).filter(s=>s?.start?.length&&s?.loop?.length&&s?.end?.length);
     if(!sets.length || this.sleeping || this.dragState.active || this.bodyExecuting)return;
     const set=sets[0];this.setSleep({sleeping:true,start:set.start[0],loop:set.loop[0],end:set.end[0]});
+  },
+
+  reportSleepPlayback(kind) {
+    const action = this.restAction?.kind === kind ? this.restAction : null;
+    this.sleepReportPending = true;
+    const report = action
+      ? window.petBridge.reportActionReceipt({id:action.id,actionId:action.id,restKind:kind,index:0,surface:'desktop',status:'completed',played:true})
+      : window.petBridge.reportInteraction(kind,{});
+    void report.then(result => {
+      if (!result?.ok) throw Error(result?.message || '桌宠休息状态未确认');
+      if (this.restAction === action) this.restAction = null;
+    }).catch(error => console.warn('[大肥鱼] 休息状态未保存',error.message))
+      .finally(() => { this.sleepReportPending = false; });
   },
 
   // 动画链（纯逻辑在 shared）
@@ -307,18 +321,20 @@ Object.assign(PetSprite.prototype, {
     if (this.sleeping) {
       const set = this.sleepSet;
       if (set && this.sleepPhase === 'start') {
+        if (this.pending || this.anim !== set.start) return;
         this.sleepPhase = 'loop';
         // 循环段：loop=true；万一素材提前 ended，restartLoop 原地续播，不进 handleEnded。
         this.switchTo(set.loop, false);
-        this.sleepReportPending=true;void (this.restAction?.kind==='sleep'?window.petBridge.reportActionReceipt({id:this.restAction.id,actionId:this.restAction.id,restKind:'sleep',index:0,surface:'desktop',status:'completed',played:true}):window.petBridge.reportInteraction('sleep',{})).catch(e=>console.warn('[大肥鱼] 睡眠状态未保存',e.message)).finally(()=>{this.sleepReportPending=false;this.restAction=null;});
+        this.reportSleepPlayback('sleep');
         return;
       }
       if (this.sleepPhase === 'end') {
+        if (this.pending || this.anim !== set?.end) return;
         // 醒来收尾：先清睡觉态再回随机链，否则 playIdle 会被自己的门禁挡住
         this.sleeping = false;
         this.sleepSet = null;
         this.sleepPhase = null;
-        this.sleepReportPending=true;void (this.restAction?.kind==='wake'?window.petBridge.reportActionReceipt({id:this.restAction.id,actionId:this.restAction.id,restKind:'wake',index:0,surface:'desktop',status:'completed',played:true}):window.petBridge.reportInteraction('wake',{})).catch(e=>console.warn('[大肥鱼] 唤醒状态未保存',e.message)).finally(()=>{this.sleepReportPending=false;this.restAction=null;});
+        this.reportSleepPlayback('wake');
         this.playIdle();
         return;
       }

@@ -87,6 +87,8 @@
 .pet-stage.is-crying.has-cry-art[data-crying-active="true"] .pet-pain-portrait { display: none; }
 .pet-stage.is-crying.has-cry-art[data-crying-active="true"] .pet-cry-portrait { display: block; animation: pet-sob 1100ms ease-in-out infinite; }
 .pet-stage.is-crying.has-cry-art[data-crying-active="true"] .pet-pain-drop { display: block; }
+.pet-stage.is-crying.has-pain-art[data-impact-stage="settled"] .pet-pain-portrait { display: block; }
+.pet-stage.is-crying.has-pain-art[data-impact-stage="settled"] .pet-cry-portrait { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .pet-stage.is-crying.has-cry-art .pet-cry-portrait { animation: none; }
 }

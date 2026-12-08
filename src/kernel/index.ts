@@ -59,7 +59,9 @@ export function validateProposal(state: LifeState, proposal: ActionProposal): vo
     assert(!capability.requiresPermission || state.constraints.permissions.includes(capability.requiresPermission), `Permission denied: ${name}`);
     if (capability.physical) {
       const limits = capability.name==='service.eat-rice' ? {allowInjured:true,minStamina:-1,maxPain:101,...capability.bodyLimits} : capability.bodyLimits ?? {};
-      assert((limits.allowSleeping || !state.body.sleeping) && (limits.allowRestrained || !state.body.restrained) && (limits.allowInjured || !state.body.injured) && state.body.pain < (limits.maxPain ?? 80) && state.body.stamina > (limits.minStamina ?? 5), 'Physical action blocked by capability body limits');
+      // Rest transitions remain possible when saved body limits predate stamina debt.
+      const canRest = capability.name==='body.sleep' || capability.name==='body.wake';
+      assert((limits.allowSleeping || !state.body.sleeping) && (limits.allowRestrained || !state.body.restrained) && (limits.allowInjured || !state.body.injured) && state.body.pain < (limits.maxPain ?? 80) && (canRest || state.body.stamina > (limits.minStamina ?? 5)), 'Physical action blocked by capability body limits');
     }
   }
 }

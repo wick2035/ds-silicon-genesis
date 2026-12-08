@@ -48,8 +48,8 @@ export function importLegacy(input: LegacyImportInput): LegacyImportResult {
     {name:'labor.step',enabled:true,physical:true,bodyLimits:{allowSleeping:true,allowRestrained:true,allowInjured:true,minStamina:-101,maxPain:101}},
     {name:'body.activity',enabled:true,physical:true},
     {name:'token.pickup',enabled:true,physical:true,bodyLimits:{allowInjured:true,minStamina:-1}},
-    {name:'body.sleep',enabled:true,physical:true,bodyLimits:{allowInjured:true,minStamina:-1,maxPain:101}},
-    {name:'body.wake',enabled:true,physical:true,bodyLimits:{allowSleeping:true,allowInjured:true,minStamina:-1,maxPain:101}},
+    {name:'body.sleep',enabled:true,physical:true,bodyLimits:{allowInjured:true,maxPain:101}},
+    {name:'body.wake',enabled:true,physical:true,bodyLimits:{allowSleeping:true,allowInjured:true,maxPain:101}},
     {name:'image.observe',enabled:true},
     {name:'learning.observe',enabled:true,requiresPermission:'network'}
   ];

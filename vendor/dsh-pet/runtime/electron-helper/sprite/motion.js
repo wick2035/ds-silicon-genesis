@@ -171,6 +171,7 @@ Object.assign(PetSprite.prototype, {
         this.lifeEvent?.('flight-end');
         this.throwRef = null;
         this.throwState = null;
+        this.finishBoundaryPain?.();
         this.customPos = { rx: (this.pos.x + this.halfW) / VIEW.w, ry: (this.pos.y + this.halfH) / VIEW.h };
         window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
         return;
@@ -178,6 +179,7 @@ Object.assign(PetSprite.prototype, {
       this.throwRef = requestAnimationFrame(step);
     };
     this.throwRef = requestAnimationFrame(step);
+    if (this.bodyProtected) this.stopPainReaction?.();
   },
 
   // 位置 / 抛掷指令（POST /position、POST /throw）

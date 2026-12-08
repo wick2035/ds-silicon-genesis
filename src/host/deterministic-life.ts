@@ -15,6 +15,8 @@ import type {PetGate,UnitOfWork,OutboxDispatcher} from '../storage/uow.js';
 import type {ActionCoordinator} from './action-coordinator.js';
 import {randomUUID} from 'node:crypto';
 
+const REST_RETRY_MS=120000;
+
 /** Biological time, recovery and authorized work advance without model polling.
  * New purchases, meals and cooking belong to comprehensive cognition. */
 export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader:{loadEnvelope(id:string):Promise<CanonicalEnvelope|null>},service:(id:string,input:Record<string,unknown>,origin?:'user'|'autonomous')=>Promise<unknown>,
@@ -60,15 +62,28 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
     if(signal.aborted||await runWorksite(petId,signal,allowAutonomous))return;
     if(signal.aborted || !allowAutonomous || human.restrained || human.helperReady!==true)return;
     const resting=await reader.loadEnvelope(petId);
-    if(!resting||farmVisit(resting))return;
+    if(!resting||resting.life.constraints.paused||farmVisit(resting))return;
     const pet=resting.legacy as Record<string,any>;
-    if(!human.sleeping && !pet.worksite?.inside && pet.tokens?.coins?.some((c:any)=>c.status==='floor' && c.surface==='desktop')){
+    const now=Date.now(), spirit=advanceSpirit(resting.life,now);
+    const conversation=hasActiveConversation(resting,now);
+    const working=pet.labor?.contracts?.some((c:any)=>c.status==='working'&&c.workPermit);
+    const shouldWake=human.sleeping&&(spirit.mode==='sleep'&&spirit.value>=100||spirit.mode==='nap'&&now-spirit.sleepStartedAt!>=1200000);
+    const shouldSleep=!human.sleeping&&!(human.restingUntil>now)&&spirit.value<=2&&!pet.worksite?.inside&&!working;
+    if((shouldWake||shouldSleep)&&!conversation){
+      const restPending=resting.life.actions.some(a=>['body.sleep','body.wake'].includes(a.actionType)&&['PENDING','DISPATCHED'].includes(a.status));
+      if(!restPending){
+        // Reuse an idempotency key within the retry window, even across host restarts.
+        const attempt=Math.floor(now/REST_RETRY_MS);
+        await service(petId,shouldWake?{key:`auto-wake:${spirit.sleepStartedAt}:${attempt}`,command:'/醒来'}:{key:`auto-sleep:${attempt}`,command:'/休息'},'autonomous');
+      }
+      return;
+    }
+    if(human.sleeping)return;
+    if(!pet.worksite?.inside && pet.tokens?.coins?.some((c:any)=>c.status==='floor' && c.surface==='desktop')){
       if(await pickup(petId,signal))return;
     }
-    if(hasActiveConversation(resting)&&!pet.worksite?.inside&&!resting.life.actions.some(a=>a.actionType==='labor.step'&&a.status==='PENDING'))return;const spirit=advanceSpirit(resting.life);
-    if(human.sleeping){if(spirit.mode==='sleep' && spirit.value>=100 || spirit.mode==='nap' && Date.now()-spirit.sleepStartedAt!>=1200000)await service(petId,{key:'auto-wake:'+spirit.sleepStartedAt,command:'/醒来'},'autonomous');return;}
-    if(spirit.value<=2 && !(resting.legacy as any).worksite?.inside && !(resting.legacy as any).labor?.contracts?.some((c:any)=>c.status==='working'&&c.workPermit)){await service(petId,{key:'auto-sleep:'+Math.floor(Date.now()/3600000),command:'/休息'},'autonomous');return;}
-    if(Number.isFinite(human.restingUntil) && human.restingUntil>Date.now()&&!(resting.legacy as any).labor?.contracts?.some((c:any)=>c.status==='working'&&c.workPermit))return;
+    if(conversation&&!pet.worksite?.inside&&!resting.life.actions.some(a=>a.actionType==='labor.step'&&a.status==='PENDING'))return;
+    if(Number.isFinite(human.restingUntil) && human.restingUntil>now&&!working)return;
     const state=await reader.loadEnvelope(petId);
     if(signal.aborted || !state || state.life.constraints.paused)return;
     const legacy=state.legacy as Record<string,any>;

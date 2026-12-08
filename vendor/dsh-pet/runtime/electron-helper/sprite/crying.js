@@ -37,7 +37,9 @@ Object.assign(PetSprite.prototype, {
     // after another each leave their own pain instead of being swallowed.
     if ((this.lastPainContact ?? -Infinity) + 60 > now) return;
     this.lastPainContact = now;
-    if (!this.sleeping) this.showPainReaction(hit.speed);
+    this.pendingBoundaryPain = Math.max(this.pendingBoundaryPain || 0, hit.speed);
+    if (this.throwRef == null) this.finishBoundaryPain();
+    else if (this.painStage?.dataset.impactStage !== 'rebound') this.showPainReaction(hit.speed, undefined, 'rebound');
     window.petBridge.reportInteraction('collision',{edge:hit.edge,speed:hit.speed,origin}).then(async (data) => {
       if (!data.ok) throw new Error(data.message || '碰撞状态未保存');
       this.humanity = data.state;
@@ -45,36 +47,58 @@ Object.assign(PetSprite.prototype, {
     }).catch(error => console.warn('[dsh-pet] 碰撞状态未同步', error));
   },
 
-  showPainReaction(speed, duration) {
-    if (!this.painStage || this.priorityCare || this.sleeping || document.hidden) return;
+  finishBoundaryPain() {
+    if (!this.pendingBoundaryPain || this.throwRef != null || this.dragState?.active) return false;
+    if (!this.showPainReaction(this.pendingBoundaryPain, undefined, 'settled')) return false;
+    this.pendingBoundaryPain = 0;
+    return true;
+  },
+
+  showPainReaction(speed, duration, impactStage) {
+    if (!this.painStage || this.priorityCare || this.sleeping || document.hidden) return false;
     this.painStage.classList.add('is-crying');
-    this.painStage.dataset.bodyPhase = 'startled';
+    if (impactStage) this.painStage.dataset.impactStage = impactStage;
+    else delete this.painStage.dataset.impactStage;
+    this.painStage.dataset.bodyPhase = impactStage === 'settled' ? 'curled' : 'startled';
     this.bodyProtected = true;
     this.stopMove();
     this.cancelBody?.();
     this.painStage.dataset.cryingActive = 'true';
     this.painStage.dataset.cry = speed >= 1200 ? 'loud' : 'soft';
-    this.painUntil = performance.now() + (duration ?? Math.min(12000, 4500 + speed * 2));
+    this.painUntil = performance.now() + (duration ?? Math.min(14000, 4750 + speed * 2.25));
     if (this.painTimer) clearTimeout(this.painTimer);
-    // A local impact gets a protective pose immediately. Only a real state sample
-    // releases it; an expired cry sound must never restore cheerful idle.
+    // Preserve a witnessed landing while the host is still settling its report.
     this.painTimer = setTimeout(() => {
+      this.painTimer = null;
+      this.painUntil = 0;
+      if (this.painStage.dataset.impactStage !== 'rebound') delete this.painStage.dataset.impactStage;
       if (this.humanity) this.syncPainState(this.humanity);
-    }, Math.max(1000, this.painUntil - performance.now()));
+      else this.stopPainReaction();
+    }, Math.max(100, this.painUntil - performance.now()));
     this.playSobSound();
+    return true;
   },
 
   syncPainState(state) {
     // Keep the recorded injury while the care animation owns the visible body.
-    if (this.careVisual) return;
-    if (this.sleeping) { this.stopPainReaction(); return; }
+    if (this.careVisual || this.throwRef != null) return;
+    if (this.sleeping) {
+      if (state.sleeping===true) this.pendingBoundaryPain = 0;
+      this.stopPainReaction();
+      return;
+    }
+    if (this.finishBoundaryPain()) return;
+    const localCry = (this.painUntil ?? 0) > performance.now();
     if (!state.body) {
+      if (localCry) return;
       const remaining=state.cryingUntil-Date.now();
       if (!state.crying || !Number.isFinite(remaining) || remaining<=0) { this.stopPainReaction(); return; }
       this.showPainReaction(state.collision?.speed || 550, remaining);return;
     }
-    const phase = state.body?.phase || (state.crying ? 'curled' : 'well');
-    const crying = Number.isFinite(state.cryingUntil) && state.cryingUntil > Date.now();
+    const landed = localCry && this.painStage?.dataset.impactStage === 'settled';
+    const phase = landed ? 'curled' : state.body?.phase || (state.crying ? 'curled' : 'well');
+    const crying = localCry || Number.isFinite(state.cryingUntil) && state.cryingUntil > Date.now();
+    if (phase === 'well' && localCry) return;
     if (phase === 'well' && !crying) { this.stopPainReaction(); return; }
     const changed = this.painStage?.dataset.bodyPhase !== phase;
     this.bodyProtected = crying || phase !== 'recovering';
@@ -92,9 +116,9 @@ Object.assign(PetSprite.prototype, {
     this.painTimer = null;
     this.painUntil = 0;
     this.painStage?.classList.remove('is-crying');
-    if (this.painStage) {delete this.painStage.dataset.bodyPhase;delete this.painStage.dataset.cryingActive;}
+    if (this.painStage) {delete this.painStage.dataset.bodyPhase;delete this.painStage.dataset.cryingActive;delete this.painStage.dataset.impactStage;}
     this.bodyProtected = false;
-    if(wasProtected&&!this.sleeping&&!this.ac?.signal.aborted)this.playIdle?.();
+    if(wasProtected&&!this.sleeping&&this.throwRef==null&&!this.ac?.signal.aborted)this.playIdle?.();
     if (this.sobTimer) clearTimeout(this.sobTimer);
     this.sobTimer = null;
     if (this.sobContext) { void this.sobContext.close().catch(() => {}); this.sobContext = null; }

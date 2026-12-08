@@ -4,6 +4,63 @@ import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import {createDesktopCommandChannel} from '../dist/host/desktop-command-channel.js';
 import {budgetView} from '../dist/host/budget-view.js';
+import {createDeterministicLife} from '../dist/host/deterministic-life.js';
+import {createInitialState,validateProposal} from '../dist/kernel/index.js';
+import {ensureSpirit,setSpiritRest} from '../dist/kernel/spirit.js';
+import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
+
+test('saved stamina limits allow sleep and wake even at maximum exhaustion',()=>{
+  const life=createInitialState('main',new Date().toISOString());
+  life.constraints.paused=false;
+  life.body.stamina=-100;
+  life.body.pain=100;
+  life.body.injured=true;
+  for(const actionType of ['body.sleep','body.wake']){
+    const waking=actionType==='body.wake';
+    life.body.sleeping=waking;
+    life.constraints.capabilities=[{name:actionType,enabled:true,physical:true,bodyLimits:{allowInjured:true,allowSleeping:waking,minStamina:-1,maxPain:101}}];
+    const proposal={id:'rest-test',petId:'main',expectedStateVersion:0,actionType,parameters:{},priority:60,interruptPolicy:'safe-point',requiredCapabilities:[actionType],sourceIds:[]};
+    assert.doesNotThrow(()=>validateProposal(life,proposal));
+    life.body.restrained=true;
+    assert.throws(()=>validateProposal(life,proposal),/body limits/);
+    life.body.restrained=false;
+    life.constraints.capabilities[0].enabled=false;
+    assert.throws(()=>validateProposal(life,proposal),/Capability unavailable/);
+  }
+});
+
+test('exhausted pets retry interrupted sleep and wake with new idempotency keys',async t=>{
+  const start=Date.parse('2026-12-08T01:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const signal=new AbortController().signal,life=createInitialState('main',new Date().toISOString());
+  life.constraints.paused=false;
+  ensureSpirit(life).value=0;
+  const humanity=Object.assign(createHumanity(start),{helperReady:true,restrained:false});
+  const state={petId:'main',life,humanity,legacy:{tokens:{coins:[{status:'floor',surface:'desktop'}]}}};
+  const calls=[],gate={run:async(_id,fn)=>fn()};
+  const deterministic=createDeterministicLife({get:async()=>humanity},{loadEnvelope:async()=>structuredClone(state)},
+    async(_id,input,origin)=>{assert.equal(origin,'autonomous');calls.push(input);return {status:'cancelled'};},gate,{}, {}, {},async()=>{});
+  const run=()=>deterministic.run('main',signal,{allowAutonomous:true});
+  await run();await run();
+  assert.equal(calls[0].command,'/休息');
+  assert.equal(calls[0].key,calls[1].key);
+  t.mock.timers.tick(120000);
+  life.actions.push({actionType:'body.sleep',status:'DISPATCHED'});
+  await run();
+  assert.equal(calls.length,2);
+  life.actions[0].status='CANCELLED';
+  await run();
+  assert.notEqual(calls[1].key,calls[2].key);
+  humanity.sleeping=true;
+  setSpiritRest(life,'nap',Date.now());
+  t.mock.timers.tick(1200000);
+  await run();
+  assert.equal(calls[3].command,'/醒来');
+  t.mock.timers.tick(120000);
+  await run();
+  assert.equal(calls[4].command,'/醒来');
+  assert.notEqual(calls[3].key,calls[4].key);
+});
 
 test('80 daily calls preserves usage and reserves two calls for records',()=>{
  const pet={config:{learning:{dailyModelCalls:80}},usage:{'2026-11-15':{totalCalls:18,interactiveCalls:236}}};
@@ -26,7 +83,7 @@ for(const kind of ['body.sleep','body.wake','care.feed','care.water'])test(`trus
 
 test('rest commands report an interruption when busy or unavailable instead of silently disappearing',async()=>{
  const source=await fs.readFile(new URL('../vendor/dsh-pet/runtime/electron-helper/sprite/desktop-body.js',import.meta.url),'utf8');
- for(const scenario of ['busy','dragging','frozen','missing-assets','already-asleep','ready']){
+ for(const scenario of ['busy','dragging','flying','frozen','missing-assets','already-asleep','ready']){
   const receipts=[],calls=[];
   class Sprite{}
   const command={id:'sleep-action',source:'silicon-rest',restKind:'sleep'};
@@ -37,9 +94,25 @@ test('rest commands report an interruption when busy or unavailable instead of s
   const sprite=new Sprite();
   Object.assign(sprite,{ac:new AbortController(),pet:{id:'main'},syncPhoneBody(){},syncAffectBody(){},postSleepAction:kind=>calls.push(kind),
    animations:{sleep:scenario==='missing-assets'?[]:[{start:['start'],loop:['loop'],end:['end']}]},
-   dragState:{active:scenario==='dragging'},bodyExecuting:scenario==='busy',frozen:scenario==='frozen',sleeping:scenario==='already-asleep'});
+   dragState:{active:scenario==='dragging'},throwRef:scenario==='flying'?1:null,bodyExecuting:scenario==='busy',frozen:scenario==='frozen',sleeping:scenario==='already-asleep'});
   await sprite.pollBody();await sprite.pollBody();
   if(scenario==='ready'){assert.deepEqual(calls,['sleep']);assert.equal(receipts.length,0);}
   else{assert.equal(receipts.length,1,scenario);assert.equal(receipts[0].status,'interrupted');assert.equal(receipts[0].played,false);assert.equal(calls.length,0);}
  }
+});
+
+test('a cancelled sleep command releases the renderer for the next attempt',async()=>{
+ const source=await fs.readFile(new URL('../vendor/dsh-pet/runtime/electron-helper/sprite/desktop-body.js',import.meta.url),'utf8');
+ class Sprite{}
+ let idle=0;
+ vm.runInNewContext(source,{PetSprite:Sprite,BASE:'http://localhost',AbortSignal,console,
+  fetch:async()=>({ok:true,json:async()=>({ok:true,world:{confirmedSleep:false,body:{phase:'well'}}})})});
+ const sprite=Object.assign(new Sprite(),{ac:new AbortController(),pet:{id:'main'},dragState:{active:false},
+  sleeping:true,sleepPhase:'start',restAction:{id:'cancelled',kind:'sleep'},pending:{anim:'start'},
+  syncPhoneBody(){},syncAffectBody(){},playIdle(){idle++;}});
+ await sprite.pollBody();
+ assert.equal(sprite.sleeping,false);
+ assert.equal(sprite.restAction,null);
+ assert.equal(sprite.pending,null);
+ assert.equal(idle,1);
 });
