@@ -136,7 +136,7 @@ test('the desktop at -10°C allows more time to get help before the collapse tim
   assert.equal(f.view.collapseSeconds,undefined);
   assert.equal(episodeEvents(f.state).filter(kind=>kind==='help').length,1);
   f.advance(1);
-  assert.equal(f.view.collapseSeconds,300);
+  assert.equal(f.view.collapseSeconds,900);
 });
 
 test('rain wets the surface gradually and high humidity slows drying',()=>{
@@ -210,8 +210,8 @@ test('one core at 20 stops work, and two zeros are required to start the coma ti
   assert.equal(f.view.collapseSeconds,undefined);
   s.humanity.health.health.heart=s.humanity.health.health.lungs=0;
   syncBodyExposure(s,f.now);
-  assert.equal(f.view.collapseSeconds,300);
-  f.advance(4);
+  assert.equal(f.view.collapseSeconds,900);
+  f.advance(14);
   assert.equal(f.view.collapseSeconds,60);
   enterBodyShelter(s,f.now);
   f.advance(1);
@@ -248,7 +248,7 @@ test('unconscious work and ordinary wake are blocked, and an episode is rescued 
   s.legacy.labor={contracts:[{id:'kept',status:'working',forced:true,workPermit:true,carrying:true,done:2,trips:3}]};
   s.humanity.health.health.heart=s.humanity.health.health.lungs=0;
   syncBodyExposure(s,f.now);
-  f.advance(4);
+  f.advance(14);
   assert.equal(f.view.status,'critical');
   assert.equal(f.view.collapseSeconds,60);
   f.advance(1);

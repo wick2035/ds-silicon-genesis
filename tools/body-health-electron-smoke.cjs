@@ -90,8 +90,8 @@ async function smoke() {
 
     await uow.applyCurrent('main',draft=>{draft.humanity.health.health.heart=draft.humanity.health.health.lungs=0;});
     await evalPage('document.querySelector("[data-page=companion]").click()');
-    await until(async()=>/约 5 分钟后昏迷/.test(await evalPage('document.querySelector("[data-health-summary]")?.textContent')));
-    now+=5*minute;
+    await until(async()=>/约 15 分钟后昏迷/.test(await evalPage('document.querySelector("[data-health-summary]")?.textContent')));
+    now+=15*minute;
     await uow.applyCurrent('main',()=>{});
     await evalPage('document.querySelector("#refresh").click()');
     await until(async()=>await status()==='unconscious');

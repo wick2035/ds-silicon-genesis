@@ -3,7 +3,7 @@ import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {promptData} from './prompt-data.js';
 
 const minute = 60_000;
-const collapseDelay = 5 * minute;
+const collapseDelay = 15 * minute;
 const dayClock = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Hong_Kong', year:'numeric', month:'2-digit', day:'2-digit'});
 const temperatures = {cool:14, moderate:23, hot:37} as const;
 const humidities = {dry:30, moderate:50, humid:85} as const;
