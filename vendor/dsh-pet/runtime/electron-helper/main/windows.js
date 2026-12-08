@@ -170,10 +170,11 @@ function createWindows({
       const busy = inputBusy.get(win.id) === true;
       const point = dpi.currentPointer();
       const margin = winMargins.get(win.id);
-      const zone = pointerZone(bounds, point, margin);
+      const input = inputRegions.get(win.id);
+      const zone = pointerZone(bounds, point, margin, input?.body);
       const nextMs = !busy && zone === 'margin' ? (offBodyMs.get(win.id) ?? 0) + POINTER_POLL_MS : 0;
       offBodyMs.set(win.id, nextMs);
-      const next = decideWindowIgnore(bounds, point, ignoring, busy, nextMs, inputRegions.get(win.id), margin);
+      const next = decideWindowIgnore(bounds, point, ignoring, busy, nextMs, input, margin);
       if (next !== ignoring) setWindowIgnore(win, next);
     }, POINTER_POLL_MS);
     return () => clearInterval(pointerTimer);

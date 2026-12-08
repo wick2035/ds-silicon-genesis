@@ -233,10 +233,10 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, hostReq
   ipcMain.on('pet:input-regions', (event, input) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed() || !input || !Array.isArray(input.rects)) return;
-    const rects = input.rects.filter(
-      (r) => r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0,
-    );
-    petWindows.state.inputRegions.set(win.id, { dragging: input.dragging === true, rects });
+    const validRect = (r) => r && [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width > 0 && r.height > 0;
+    const rects = input.rects.filter(validRect);
+    const body = validRect(input.body) ? input.body : undefined;
+    petWindows.state.inputRegions.set(win.id, { dragging: input.dragging === true, rects, body });
   });
 
   // 文本输入框拿到 DOM 焦点不等于窗口拿到键盘焦点：窗口是 showInactive 显示的，从不主动请求焦点，

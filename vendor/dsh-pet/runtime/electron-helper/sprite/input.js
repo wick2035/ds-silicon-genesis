@@ -18,9 +18,10 @@ function isOverPetHead(sprite, event) {
 Object.assign(PetSprite.prototype, {
   onPointerDown(e) {
     // 只认左键：右键进入拖拽判定会与右键菜单打架
-    if (e.button !== 0 || this.unconscious) return;
+    if (e.button !== 0) return;
+    const placeOnly = this.unconscious === true;
     this.lifeTap = null;
-    const lifePress = this.hasLifeScenes?.() ? {
+    const lifePress = !placeOnly && this.hasLifeScenes?.() ? {
       id: e.pointerId,
       at: performance.now(),
       dozing: this.lifeScene?.kind === 'doze' && this.frontGen === this.lifeScene.generation,
@@ -45,7 +46,7 @@ Object.assign(PetSprite.prototype, {
     // 抓取速度日志：stopThrow 之前读，否则飞行速度就没了；静止时记录 0
     const grabState = this.throwState;
     this.petGestureReady = false;
-    const petPress = !grabState && !this.sleeping && !this.priorityCare &&
+    const petPress = !placeOnly && !grabState && !this.sleeping && !this.priorityCare &&
       !isOpenShortcut(e) && isOverPetHead(this, e)
       ? {id:e.pointerId, at:performance.now()} : null;
     console.log(
@@ -64,7 +65,7 @@ Object.assign(PetSprite.prototype, {
     // pressScoreFired 标记本次按下已触发，松开的 click 据此不再重复弹、也不再播普通点击动画。
     this.pressScoreFired = false;
     // 修饰键+点击是「呼出 DSH」快捷键：不弹积分，避免快捷键顺手刷分
-    if (grabState && !isOpenShortcut(e)) {
+    if (!placeOnly && grabState && !isOpenShortcut(e)) {
       const grabSpeed = Math.hypot(grabState.vx, grabState.vy);
       if (grabSpeed >= S.SCORE_MIN_SPEED) {
         this.pressScoreFired = true;
@@ -97,8 +98,8 @@ Object.assign(PetSprite.prototype, {
     // 弹弓：按下时记时刻、按下时比对——间隔 = 两次按下之间的距离，与这次拖了多久无关，
     // 也没有「待拉」状态或超时清理。
     const pressNow = performance.now();
-    const sling = pressNow - this.lastPressAt < S.SLINGSHOT_DOUBLE_MS;
-    this.lastPressAt = sling ? 0 : pressNow; // 命中就清掉，免得连点三下弹两次
+    const sling = !placeOnly && pressNow - this.lastPressAt < S.SLINGSHOT_DOUBLE_MS;
+    this.lastPressAt = sling || placeOnly ? 0 : pressNow; // 命中就清掉，免得连点三下弹两次
     this.hit.classList.add('dragging');
     // 收起悬浮提示：拖拽期间指针始终在身体内，不主动收提示会跟着宠物一路飘（松手后由 onPointerUp 复位）
     this.setTip(false);
@@ -113,6 +114,7 @@ Object.assign(PetSprite.prototype, {
     this.dragState = {
       active: true,
       dragging: false,
+      placeOnly,
       sx: toLocal(e.screenX),
       sy: toLocal(e.screenY),
       petX: this.pos.x,
@@ -133,7 +135,7 @@ Object.assign(PetSprite.prototype, {
 
   onPointerMove(e) {
     const d = this.dragState;
-    if (!d.active || this.priorityCare) return;
+    if (!d.active || (this.priorityCare && !d.placeOnly)) return;
     // 阈值判定用屏幕坐标增量（clientX 会随窗口移动变化，屏幕坐标稳定）；÷scale 进 CSS 系
     const dx = toLocal(e.screenX) - d.sx;
     const dy = toLocal(e.screenY) - d.sy;
@@ -141,15 +143,17 @@ Object.assign(PetSprite.prototype, {
       if (Math.hypot(dx, dy) < S.DRAG_THRESHOLD) return;
       d.dragging = true;
       // 睡觉：位置照常跟手，但不换拖拽动画——睡姿循环整段归睡觉状态机，顶掉就回不来了。
-      if (this.animations.drag.length && !this.sleeping) {
+      if (!d.placeOnly && this.animations.drag.length && !this.sleeping) {
         this.playOnce(S.pick(this.animations.drag));
       }
       this.syncInputBusy(); // 拖拽成立：主进程兜底通道闭嘴（见 inputBusy）
     }
     // 记录指针轨迹（screenX/Y 采样，速度一致；初速估算用；÷scale 进 CSS 系）
-    const now = performance.now();
-    this.dragTrail.push({ t: now, x: toLocal(e.screenX), y: toLocal(e.screenY) });
-    this.dragTrail = S.trimTrail(this.dragTrail, now);
+    if (!d.placeOnly) {
+      const now = performance.now();
+      this.dragTrail.push({ t: now, x: toLocal(e.screenX), y: toLocal(e.screenY) });
+      this.dragTrail = S.trimTrail(this.dragTrail, now);
+    }
     // 弹簧目标 = 按下时的宠物位置 + 指针屏幕增量（窗口怎么动都不影响坐标），由 rAF 逐帧追赶
     this.dragTarget = { x: d.petX + dx, y: d.petY + dy };
     this.startDragFollow();
@@ -165,7 +169,16 @@ Object.assign(PetSprite.prototype, {
     this.hit.classList.remove('dragging');
     this.stopDragFollow(); // 弹簧跟随立即停（位置定格在实时 this.pos）
     this.syncInputBusy(); // 拖拽结束：交还给常规判定（幂等，非拖拽时多调一次不发 IPC）
-    if(this.unconscious){this.petGestureReady=false;this.dragTrail=[];return;}
+    if (wasDragging) {
+      this.justDragged = true;
+      setTimeout(() => { this.justDragged = false; }, 100);
+    }
+    if (d.placeOnly || this.unconscious) {
+      this.petGestureReady = false;
+      this.dragTrail = [];
+      if (wasDragging) this.finishDragPlacement(this.pos.x, this.pos.y);
+      return;
+    }
     const press = d.petPress;
     this.petGestureReady = Boolean(press && !wasDragging && e?.type === 'pointerup' &&
       e.pointerId === press.id && !this.sleeping && !this.priorityCare && !isOpenShortcut(e) &&
@@ -186,10 +199,6 @@ Object.assign(PetSprite.prototype, {
       this.setTip(px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h);
     }
     if (wasDragging) {
-      this.justDragged = true;
-      setTimeout(() => {
-        this.justDragged = false;
-      }, 100);
       if (e && Number.isFinite(e.screenX)) {
         // 原始输入留痕（实机排查用：验证指针屏幕坐标与窗口位移是否一致，如 DPI 缩放问题）
         window.__dshPetDebug.lastDragRaw = {
@@ -253,11 +262,7 @@ Object.assign(PetSprite.prototype, {
           );
           this.startThrow(px, py, vel.vx, vel.vy, 'user-throw');
         } else {
-          // customPos 语义 = 宠物中心的比例（position() 用 rx*W - halfW 还原左上角），松手无边界夹取
-          this.customPos = { rx: (px + this.halfW) / VIEW.w, ry: (py + this.halfH) / VIEW.h };
-          this.position();
-          // 释放后的最终窗口位置：冒烟断言「释放不位移」用
-          window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
+          this.finishDragPlacement(px, py);
         }
       }
     }
@@ -269,6 +274,12 @@ Object.assign(PetSprite.prototype, {
       if (tap) this.lifeTap = { at: performance.now(), dozing: lifePress.dozing };
       else if (lifePress.dozing && this.anim === desktopLifeScenes.doze) this.playIdle();
     }
+  },
+
+  finishDragPlacement(x, y) {
+    this.customPos = { rx: (x + this.halfW) / VIEW.w, ry: (y + this.halfH) / VIEW.h };
+    this.position();
+    window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
   },
 
   /**
@@ -345,6 +356,10 @@ Object.assign(PetSprite.prototype, {
       }
     }
     const input = { dragging: this.dragState.active || !!this.riceDragging, rects };
+    if (this.unconscious) {
+      const { x, y, width, height } = this.hit.getBoundingClientRect();
+      input.body = { x: toScreen(x), y: toScreen(y), width: toScreen(width), height: toScreen(height) };
+    }
     const key = JSON.stringify(input);
     if (key === this._inputRegions) return;
     this._inputRegions = key;
@@ -357,6 +372,13 @@ Object.assign(PetSprite.prototype, {
     this._interactive = next;
     window.__dshPetDebug.interactive = next;
     if (window.petBridge) window.petBridge.setInteractive(next);
+  },
+
+  currentHitRect() {
+    if (!this.unconscious) return this.hitRect;
+    const body = this.hit.getBoundingClientRect();
+    const sprite = this.el.getBoundingClientRect();
+    return { x: body.x - sprite.x, y: body.y - sprite.y, w: body.width, h: body.height };
   },
 
   /**
@@ -384,7 +406,7 @@ Object.assign(PetSprite.prototype, {
       this.setTip(false); // 菜单/弹窗期间提示让位，不跟浮层抢注意力
       return;
     }
-    const r = this.hitRect;
+    const r = this.currentHitRect();
     // forwarded 事件坐标以窗口为原点；转换到 sprite 坐标要扣减本体在窗口内的偏移。异常时退回屏幕坐标推导：
     // ÷scale 后减去窗口屏幕原点即窗口内坐标（hitRect/pos 均为 CSS 系）。
     const wx = Number.isFinite(e.clientX) ? e.clientX : toLocal(e.screenX) - (this.pos.x + VIEW.x - this.winOffset.x);
@@ -400,7 +422,7 @@ Object.assign(PetSprite.prototype, {
     const overCoin=this.tokenScene?.nodes.size && document.elementFromPoint(wx,wy)?.closest('.pet-token-coin:not(:disabled)');
     this.setInteractive(inBody || !!overCoin);
     // 悬浮提示与可交互判定同源（同一个 inBody）：进身体出现，离开收起
-    this.setTip(inBody);
+    this.setTip(inBody && !this.unconscious);
     // 跟随光标：位置依赖光标，每次移动都要重摆（setTip 只在显隐变化时渲染）
     if (this.tipOn) this.renderTip();
   },

@@ -52,7 +52,7 @@
   };
   proto.onPointerDown=function(e){
     old.onPointerDown.call(this,e);
-    if(e.button!==0||!this.dragState.active||this.sleeping)return;
+    if(e.button!==0||!this.dragState.active||this.dragState.placeOnly||this.sleeping)return;
     this.tokenPointer=[toLocal(e.screenX),toLocal(e.screenY)];
     this.tokenSpaceWatch=++nextSpaceWatch;
     window.petBridge?.watchTokenSpace?.(this.tokenSpaceWatch,true);

@@ -49,6 +49,18 @@ const spriteSource = (): string =>
 const bounds = { x: 1000, y: 500, width: 924, height: 743 };
 
 describe('decideWindowIgnore —— 兜底通道的判定规则（issue #55 报告者实测表）', () => {
+  test('侧躺时以实际姿势替代站立命中区，松手前保持输入', () => {
+    const body = { x: 315, y: 340, width: 295, height: 155 };
+    const byHerHair = { x: bounds.x + 325, y: bounds.y + 440 };
+    const aboveHer = { x: bounds.x + 455, y: bounds.y + 300 };
+    const input = { dragging: false, rects: [], body };
+    assert.equal(pointerZone(bounds, byHerHair), 'margin');
+    assert.equal(pointerZone(bounds, aboveHer), 'body');
+    assert.equal(decideWindowIgnore(bounds, byHerHair, true, false, 0, input), false);
+    assert.equal(decideWindowIgnore(bounds, aboveHer, false, false, OFF_BODY_RELEASE_MS, input), true);
+    assert.equal(decideWindowIgnore(bounds, aboveHer, true, true, 0, { ...input, dragging: true }), false);
+  });
+
   test('光标在宠物身体上 → 不穿透（可交互）', () => {
     const r = spriteHitRect(bounds);
     const center = { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
@@ -271,10 +283,11 @@ describe('源码守卫 —— helper 的两个兜底必须在位', () => {
       (main.match(/setWindowIgnore\(/g) ?? []).length >= 3,
       '所有翻转必须走 setWindowIgnore（创建 / IPC / 兜底轮询），镜像状态才不失步',
     );
-    assert.ok(
-      !/win\.setIgnoreMouseEvents\(/.test(main.replace(/function setWindowIgnore[\s\S]*?\n}/, '')),
-      '不得再有绕过出口的直接调用',
-    );
+    const petWindowInput = ['main.js', 'main/windows.js', 'main/ipc.js'].map(file => readSource(helper + file)).join('\n');
+    const ignoreSetter = /function setWindowIgnore[\s\S]*?\n {2}\}/;
+    assert.match(petWindowInput, ignoreSetter);
+    assert.doesNotMatch(petWindowInput.replace(ignoreSetter, ''), /win\.setIgnoreMouseEvents\(/,
+      '桌宠窗口的穿透切换必须统一走 setWindowIgnore');
     assert.ok(/clearInterval\(pointerTimer\)/.test(main), '窗口关闭时必须停掉轮询');
   });
 

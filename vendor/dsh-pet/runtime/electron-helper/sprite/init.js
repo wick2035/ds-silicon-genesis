@@ -158,10 +158,10 @@ Object.assign(PetSprite.prototype, {
     }
     this.hit = document.createElement('div');
     this.hit.className = 'pet-hit';
-    this.hit.style.left = (S.HIT_BOX.x0 / 640) * 100 + '%';
-    this.hit.style.top = (S.HIT_BOX.y0 / 360) * 100 + '%';
-    this.hit.style.width = ((S.HIT_BOX.x1 - S.HIT_BOX.x0) / 640) * 100 + '%';
-    this.hit.style.height = ((S.HIT_BOX.y1 - S.HIT_BOX.y0) / 360) * 100 + '%';
+    this.hit.style.setProperty('--pet-hit-left', (S.HIT_BOX.x0 / 640) * 100 + '%');
+    this.hit.style.setProperty('--pet-hit-top', (S.HIT_BOX.y0 / 360) * 100 + '%');
+    this.hit.style.setProperty('--pet-hit-width', ((S.HIT_BOX.x1 - S.HIT_BOX.x0) / 640) * 100 + '%');
+    this.hit.style.setProperty('--pet-hit-height', ((S.HIT_BOX.y1 - S.HIT_BOX.y0) / 360) * 100 + '%');
     // 命中层挂 aria-label：原生 title 已换成自绘浮层，但无障碍名称不能跟着丢
     this.hit.setAttribute('aria-label', this.pet.name);
     this.bubble = document.createElement('div');

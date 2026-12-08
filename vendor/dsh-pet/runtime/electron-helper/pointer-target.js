@@ -47,6 +47,11 @@ const POINTER_POLL_MS = 60;
 /** 光标停在窗口余量区（非 busy）的最长保持时间（ms）：超过即恢复穿透 */
 const OFF_BODY_RELEASE_MS = 400;
 
+function containsWindowRect(bounds, point, rect) {
+  return point.x >= bounds.x + rect.x && point.x < bounds.x + rect.x + rect.width &&
+    point.y >= bounds.y + rect.y && point.y < bounds.y + rect.y + rect.height;
+}
+
 /**
  * 光标相对窗口的分区：'outside' | 'body' | 'margin'。
  *
@@ -55,15 +60,17 @@ const OFF_BODY_RELEASE_MS = 400;
  * @param bounds - 窗口矩形（DIP）。
  * @param point - 真实光标位置（DIP）。
  * @param margins - 渲染端上报的左/上偏移（DIP），见 spriteHitRect。
+ * @param body - 特殊姿势的实际命中区，相对于窗口原点（DIP）。
  * @returns 分区。
  */
-function pointerZone(bounds, point, margins) {
+function pointerZone(bounds, point, margins, body) {
   const inWindow =
     point.x >= bounds.x &&
     point.x < bounds.x + bounds.width &&
     point.y >= bounds.y &&
     point.y < bounds.y + bounds.height;
   if (!inWindow) return 'outside';
+  if (body) return containsWindowRect(bounds, point, body) ? 'body' : 'margin';
   const r = spriteHitRect(bounds, margins);
   const inSprite = point.x >= r.left && point.x <= r.right && point.y >= r.top && point.y <= r.bottom;
   return inSprite ? 'body' : 'margin';
@@ -82,14 +89,8 @@ function pointerZone(bounds, point, margins) {
  */
 function decideWindowIgnore(bounds, point, ignoring, busy, offBodyMs = 0, input, margins) {
   if (busy && (!input || input.dragging)) return false; // 拖拽租约不受位置判定打断
-  const inControl = input?.rects?.some(
-    (r) =>
-      point.x >= bounds.x + r.x &&
-      point.x < bounds.x + r.x + r.width &&
-      point.y >= bounds.y + r.y &&
-      point.y < bounds.y + r.y + r.height,
-  );
-  const zone = pointerZone(bounds, point, margins);
+  const inControl = input?.rects?.some((rect) => containsWindowRect(bounds, point, rect));
+  const zone = pointerZone(bounds, point, margins, input?.body);
   if (busy) return !inControl && zone !== 'body';
   if (zone === 'outside') return true; // 窗外：恢复穿透
   if (zone === 'body' || inControl) return false; // 身体和地上的饭钱等控件可交互

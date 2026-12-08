@@ -38,6 +38,9 @@
         pointer-events: none;
       }
       .pet-stage {
+        --collapse-left: 18%;
+        --collapse-bottom: 7%;
+        --collapse-width: 64%;
         position: relative;
         width: var(--pet-size, 462px);
         height: calc(var(--pet-size, 462px) * 9 / 16);
@@ -63,10 +66,14 @@
       .pet-collapse {
         display: none;
         position: absolute;
-        left: 18%;
-        bottom: 7%;
-        width: 64%;
         transform-origin: 78% 100%;
+      }
+      .pet-collapse,
+      .is-unconscious .pet-hit {
+        left: var(--collapse-left);
+        bottom: var(--collapse-bottom);
+        width: var(--collapse-width);
+        aspect-ratio: 840 / 457;
       }
       .pet-collapse img {
         display: block;
@@ -78,7 +85,8 @@
         visibility: hidden;
       }
       .is-unconscious .pet-hit {
-        cursor: default;
+        top: auto;
+        height: auto;
       }
       .is-unconscious .pet-collapse {
         display: block;
@@ -102,6 +110,10 @@
       }
       .pet-hit {
         position: absolute;
+        left: var(--pet-hit-left);
+        top: var(--pet-hit-top);
+        width: var(--pet-hit-width);
+        height: var(--pet-hit-height);
         pointer-events: auto;
         cursor: grab;
         z-index: 1;

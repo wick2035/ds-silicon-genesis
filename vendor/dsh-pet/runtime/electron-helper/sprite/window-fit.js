@@ -14,7 +14,7 @@ Object.assign(PetSprite.prototype, {
    * 上/下按「命中区的另一条边」留：挂在上方时留的是底边，挂在下方时留的是顶边。
    */
   reachInset() {
-    const hit = this.hitRect;
+    const hit = this.currentHitRect();
     const keep = S.MIN_REACHABLE_PX;
     return {
       left: hit.x + hit.w - keep,

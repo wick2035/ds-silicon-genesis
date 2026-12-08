@@ -25,6 +25,7 @@ const receipts = [];
 let sleepingReports = 0, wakeReports = 0, releaseWake, holdWake = false;
 let balancePercent = 0, failedAsset, idleSince = Date.now() - 16000;
 let coins = [coin], tokenVersion = 1, win;
+let inputRegions, worksiteDrops = 0;
 
 app.setPath('userData', profile);
 process.env.SILICON_HELPER_EPOCH = 'b'.repeat(32);
@@ -155,6 +156,8 @@ const safety = setTimeout(() => { console.error('Desktop life scenes smoke timed
 
 app.whenReady().then(async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  ipcMain.on('pet:input-regions', (_event, input) => { inputRegions = input; });
+  ipcMain.handle('pet:drop-worksite', () => { worksiteDrops++; return {entered: false}; });
   ipcMain.handle('pet:desktop-idle', () => {
     const sampledAt = Date.now();
     return {seconds: Math.floor((sampledAt - idleSince) / 1000), sampledAt};
@@ -338,9 +341,43 @@ app.whenReady().then(async () => {
     const {data} = await win.webContents.debugger.sendCommand('Page.captureScreenshot', {clip});
     fs.writeFileSync(process.env.SILICON_COLLAPSE_CAPTURE, Buffer.from(data, 'base64'));
   }
+  await waitFor(() => inputRegions?.body, '已上报侧躺姿势的命中区');
+  await run(`Promise.all(document.querySelector('.pet-collapse').getAnimations().map(animation => animation.finished))`);
+  const grip = await run(`(() => {
+    const s = sprites[0];
+    const r = document.querySelector('.pet-collapse img').getBoundingClientRect();
+    const x = Math.round(r.left + r.width * .14), y = Math.round(r.top + r.height * .65);
+    const target = document.elementFromPoint(x, y);
+    const outsideStandingBox = x < s.winOffset.x + s.hitRect.x;
+    return {x, y, hit:target === s.hit, target:target?.className, outsideStandingBox, start:s.pos};
+  })()`);
+  assert.ok(grip.hit && grip.outsideStandingBox, `侧躺时可抓住原站立命中区以外的头发 (${JSON.stringify(grip)})`);
+  const pointer = (type, x, y, buttons) => run(`(() => {
+    const target = ${type === 'pointerdown' ? `document.elementFromPoint(${grip.x}, ${grip.y})` : 'sprites[0].hit'};
+    target.dispatchEvent(new PointerEvent(${JSON.stringify(type)}, {
+      bubbles: true, pointerId: 4, button: 0, buttons: ${buttons},
+      clientX: ${x}, clientY: ${y}, screenX: toScreen(${x}), screenY: toScreen(${y}),
+    }));
+  })()`);
+  await pointer('pointerdown', grip.x, grip.y, 1);
+  assert.ok(await run(`sprites[0].dragState.active && sprites[0].dragState.placeOnly`));
+  await pointer('pointermove', grip.x - 94, grip.y - 48, 1);
+  await waitFor(() => run(`sprites[0].pos.x < ${grip.start.x - 55} && sprites[0].pos.y < ${grip.start.y - 25}`), '昏迷的桌宠跟随鼠标移动');
+  await pointer('pointerup', grip.x - 94, grip.y - 48, 0);
+  const placement = () => run(`(() => {
+    const s = sprites[0];
+    return {x:s.pos.x, y:s.pos.y, active:s.dragState.active, thrown:s.throwRef !== null};
+  })()`);
+  const placed = await placement();
+  await delay(300);
+  assert.deepEqual(await placement(), placed);
+  assert.equal(placed.active || placed.thrown, false);
+  assert.equal(worksiteDrops, 0);
+  assert.ok(await collapseArt());
   world.unconscious = false;
   await playing('待机呼吸休闲');
   assert.equal(await collapseArt(), false);
+  assert.equal(inputRegions?.body, undefined);
   assert.equal(sleepingReports, oldSleepReports);
   assert.equal(wakeReports, oldWakeReports);
 

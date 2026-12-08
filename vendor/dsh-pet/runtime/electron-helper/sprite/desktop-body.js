@@ -101,8 +101,10 @@
     if(unconscious===!!this.unconscious)return;
     this.unconscious=unconscious;
     this.el.classList.toggle('is-unconscious',unconscious);
+    this.syncInputRegions();
     if(!unconscious)return;
 
+    this.setTip(false);
     this.cancelLifeScene?.();
     this.cancelBody?.();
     this.onPointerUp();
