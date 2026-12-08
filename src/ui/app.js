@@ -213,14 +213,14 @@ function renderGrowth(data,placeholder){
   </div>${placeholder??(showMoments?momentsFeed(data?.moments):growth(data||{},fold('记忆星图','growth-graph',memoryGraphMarkup())))}`;
 }
 const deferredDayRecords=new Map();
-function dailyRows(items,render,timestamp,label){
+function dailyRows(items,renderDay,timestamp,label){
   if(!Array.isArray(items))return empty('数据暂不可用。');
   const today=recordDay(new Date()),groups=new Map([[today,[]]]);
   for(const item of items){const time=Date.parse(item[timestamp]),day=recordDay(time);if(!day)continue;if(!groups.has(day))groups.set(day,[]);groups.get(day).push({item,time});}
   const earliest=[...groups.keys()].sort()[0];
   for(let day=today;day>earliest;){const previous=new Date(day+'T00:00:00Z');previous.setUTCDate(previous.getUTCDate()-1);day=previous.toISOString().slice(0,10);if(!groups.has(day))groups.set(day,[]);}
   const days=[...groups].sort(([a],[b])=>b.localeCompare(a)).map(([day,entries],index)=>{
-    const content=()=>entries.length?rows(entries.sort((a,b)=>b.time-a.time),entry=>render(entry.item)):empty(day===today?'今天还没有'+label+'记录。新记录会在这里显示。':'这一天没有'+label+'记录。');
+    const content=()=>entries.length?renderDay(entries.sort((a,b)=>b.time-a.time).map(({item})=>item)):empty(day===today?'今天还没有'+label+'记录。新记录会在这里显示。':'这一天没有'+label+'记录。');
     if(index!==0)deferredDayRecords.set(day,content);
     return `<details class="record-day" data-record-day="${day}" data-disclosure="record-${label}-${day}"${index===0?' open':''}><summary><span>${day===today?'今天 · ':''}<time datetime="${day}">${day}</time></span><span class="record-count">${entries.length} 条${label}</span></summary>${index===0?content():''}</details>`;
   });
@@ -241,13 +241,34 @@ view.addEventListener('toggle',event=>{
   deferredDayRecords.delete(day);
   if(view.hasAttribute('data-stale'))details.querySelectorAll('button').forEach(button=>{button.disabled=true});
 },true);
-function timeline(data){return dailyRows(data,e=>line(e.description||e.type||'未命名事件',`${esc(date(e.occurredAt))} · ${esc(evidence(e.evidenceLevel))}${e.source?' · 来源：'+esc(e.source):''}${e.actorId?' · 参与者：'+esc(e.actorId):''}`,e.qqStatus),'occurredAt','轨迹')}
+const timelineClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+function timelineDay(events){
+  const groups=[];
+  for(const event of events){
+    const title=event.description||event.type||'未命名事件';
+    const detail=`${esc(date(event.occurredAt))} · ${esc(evidence(event.evidenceLevel))}${event.source?' · 来源：'+esc(event.source):''}${event.actorId?' · 参与者：'+esc(event.actorId):''}`;
+    const key=JSON.stringify([event.type,title,detail,event.qqStatus]);
+    const previous=groups.at(-1);
+    if(previous?.key===key)previous.times.push(event.occurredAt);
+    else groups.push({key,title,detail,qqStatus:event.qqStatus,times:[event.occurredAt]});
+  }
+  return rows(groups,({title,detail,qqStatus,times})=>times.length===1?line(title,detail,qqStatus):`
+    <details class="row timeline-repeat">
+      <summary>
+        <span class="timeline-repeat-text"><strong>${esc(title)}</strong><span>${detail}</span></span>
+        ${qqStatus?`<span class="tag">${esc(qqStatus)}</span>`:''}
+        <span class="record-count">共 ${times.length} 条</span>
+      </summary>
+      <ol class="timeline-repeat-times">${times.map(at=>`<li><time datetime="${esc(at)}">${esc(timelineClock.format(new Date(at)))}</time></li>`).join('')}</ol>
+    </details>`);
+}
+function timeline(data){return dailyRows(data,timelineDay,'occurredAt','轨迹')}
 function relations(data){const names=new Map((data?.people||[]).map(p=>[p.actorId,p.displayName]));return rows(data?.items??data,r=>line(names.get(r.personId)||readable(r.personId)||'未命名人物',`熟悉度 ${esc(num(r.familiarity))} · 信任度 ${esc(num(r.trust))} · ${esc(countSources(r.sourceIds))}`),'还没有关系记录。')}
 function growth(d,graph=''){
   const diaryDates=new Map(Object.entries(d.diaryDates||{}));
   const memories=Array.isArray(d.memories)?d.memories.map(m=>({...m,diaryDate:diaryDates.get(m.id),
     recordedAt:diaryDates.has(m.id)?diaryDates.get(m.id)+'T04:00:00Z':m.createdAt})):d.memories;
-  const history=dailyRows(memories,m=>`<article class="row">
+  const history=dailyRows(memories,entries=>rows(entries,m=>`<article class="row">
     <div><strong>${esc(m.content||'未填写内容')}</strong>
       <p>${m.diaryDate?'日记 · '+esc(m.diaryDate)+' · 整理于 ':esc(kind(m.kind))+' · '}${esc(date(m.createdAt))}${m.evidenceLevel?' · '+esc(evidence(m.evidenceLevel)):''} · ${esc(countSources(m.sourceIds))}</p>
       ${m.valid?`<div class="entry-actions">
@@ -255,7 +276,7 @@ function growth(d,graph=''){
         <button class="secondary" data-command="memory-delete" data-id="${esc(m.id)}" data-expected="${esc(m.content)}">删除</button>
       </div>`:''}</div>
     ${m.valid===false?'<span class="tag">已失效</span>':''}
-  </article>`,'recordedAt','记忆');
+  </article>`),'recordedAt','记忆');
   const interests=rows(d.selfModel?.interests,i=>line(i.label||'兴趣',`${esc(i.value||'')} · ${esc(countSources(i.sourceIds))}`,i.valid===false?'已失效':''),'还没有经过证据支持的兴趣。');
   const plans=rows(d.plans,p=>`<article class="row"><div><strong>${esc(p.steps?.[0]?.description||'生活计划')}</strong>
     <p>${esc(status(p.status))}${p.reason?' · '+esc(p.reason):''}</p>${sourceDetails(p.sourceIds,d.sources)}
