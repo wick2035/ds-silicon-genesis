@@ -1,8 +1,7 @@
 /**
- * dsh-pet 桌面 Helper 主进程：每只桌面宠物一个透明置顶小窗，窗口跟随渲染端上报的包围盒移动，进程内
- * 还负责托盘、bridge 数据转发与宿主存活判定；不负责渲染与命中判定（renderer.js / sprite.js）。
- * 必须保持局部小窗：Windows DWM 视频黑屏需四项同时成立——透明置顶、非点击穿透、可聚焦且已聚焦、
- * 完整盖住视频窗；本进程恰好凑齐前三项，小窗则几乎不可能满足第四项，且默认整窗点击穿透。
+ * dsh-pet 桌面 Helper 主进程管理透明置顶窗口、托盘、bridge 转发与宿主存活判定。
+ * Windows 独立宿主使用固定桌面画布，其余模式使用跟随角色包围盒移动的小窗。
+ * 透明区域默认点击穿透，渲染与命中判定见 renderer.js / sprite.js。
  * 依赖宿主注入的环境变量与同目录的纯判定模块。
  * @module dsh-pet/runtime/electron-helper/main
  */
@@ -147,12 +146,14 @@ if (!DPI_PROBE && HOST_PID > 0) {
   }, HOST_POLL_MS).unref?.();
 }
 
-// Windows 透明分层窗口（WS_EX_LAYERED）在 DWM 硬件加速合成下有缺陷：拖拽移动时窗口四周出现黑边、
-// 大透明窗移动覆盖小透明窗时后者内容丢失。本进程只渲染轻量宠物动画（640×360），改走软件合成；
-// 非 Windows 合成路径不同，保留硬件加速。
+// 独立宿主在固定的透明画布内移动角色，可交给 Chromium 选择硬件合成。
+// 旧宿主拖动原生透明窗口时可能出现黑边或遮掉其他透明窗，保留软件合成。
+const fixedDesktopCanvas = process.platform === 'win32' && !!process.env.SILICON_HELPER_EPOCH;
 if (process.platform === 'win32') {
-  app.disableHardwareAcceleration();
-  // 它只关硬件 GL、不会去掉 Chromium 的 GPU 进程：装了虚拟显示器（ToDesk / 远程桌面 IDD 之类）时，
+  if (!fixedDesktopCanvas || process.env.SILICON_SOFTWARE_RENDERING === '1') {
+    app.disableHardwareAcceleration();
+  }
+  // 即使使用软件合成，Chromium 也会启动 GPU 进程：装了虚拟显示器（ToDesk / 远程桌面 IDD 之类）时，
   // GPU 进程沙箱会在初始化阶段以 STATUS_BREAKPOINT 反复崩掉，浏览器进程随即以 0x80000003 退出，
   // helper 每起必崩而宿主只看到一行无信息量的退出码。关掉 GPU 沙箱即可恢复（单测过：
   // --disable-gpu 与 --use-angle 无效，--disable-gpu-sandbox 有效）。本进程只渲染本地素材、
@@ -231,6 +232,7 @@ const bridge = createBridge({ isBridge: BRIDGE, prefix: BRIDGE_PREFIX, origin: O
 const petWindows = createWindows({
   BrowserWindow,
   screen,
+  fixedDesktopCanvas,
   buildDeskGeometry,
   dpi,
   helperDir: __dirname,

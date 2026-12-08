@@ -19,6 +19,7 @@ const POINTER_POLL_MS = 60;
  *
  * @param deps.BrowserWindow - Electron BrowserWindow 构造器。
  * @param deps.screen - Electron screen（逐屏几何）。
+ * @param deps.fixedDesktopCanvas - 使用固定的桌面画布，在窗口内部移动角色。
  * @param deps.buildDeskGeometry - desktop-geometry.js 的纯函数（屏幕列表 → 几何）。
  * @param deps.dpi - DPI/指针能力（petScale 与 currentPointer）。
  * @param deps.helperDir - runtime/electron-helper 的绝对目录（index.html、preload.js、图标都在里面）。
@@ -32,6 +33,7 @@ const POINTER_POLL_MS = 60;
 function createWindows({
   BrowserWindow,
   screen,
+  fixedDesktopCanvas,
   buildDeskGeometry,
   dpi,
   helperDir,
@@ -229,8 +231,6 @@ function createWindows({
       },
     };
   }
-
-  const fixedDesktopCanvas = platform === 'win32' && !!process.env.SILICON_HELPER_EPOCH;
 
   /** 一只宠物一个窗口；返回窗口，泵与清理都在这里装好。 */
   function createPetWindow(pet, geo, scale) {

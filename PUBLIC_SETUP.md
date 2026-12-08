@@ -13,6 +13,15 @@ npm run build
 
 `npm ci` 使用仓库锁文件。生产运行入口使用目录内运行时，需要另行准备 `runtime/node/node.exe`、`runtime/electron/electron.exe`（同目录包含完整 Electron 发行文件）、`runtime/python311/python.exe` 与 Python 3.11 标准库。不得把运行时或 `node_modules` 提交进仓库。桌宠图像和宿主源码位于 `vendor/dsh-pet`；各第三方组件使用其随附许可证。
 
+Windows 桌宠默认由 Chromium 选择显卡进行窗口合成。如果拖动角色时出现黑边，或透明窗口重叠时画面消失，可在项目目录的 PowerShell 中用以下命令开启软件渲染。
+
+```powershell
+$env:SILICON_SOFTWARE_RENDERING = '1'
+.\启动大肥鱼.cmd
+```
+
+关闭该 PowerShell 后，正常双击启动即恢复默认设置。
+
 ## 本地数据和 B 站服务
 
 在 `data/dsh/dsh-pet/companion/` 建立 `postgres.json`，以 `examples/postgres.example.json` 为格式填入自己的数据库连接；在 `data/model-config.json` 以 `examples/model-config.example.json` 为格式填入自己的服务商、模型和密钥。将自己的完整角色配置放到 `data/dsh/dsh-pet/main-config.jsonc`；示例仅说明 `pets` 数组和 `main` 的角色描述位置，并非完整的旧角色档案。为整个 `data` 目录设置只允许当前用户和系统访问的权限。
