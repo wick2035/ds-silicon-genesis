@@ -3,6 +3,7 @@ import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {promptData} from './prompt-data.js';
 
 const minute = 60_000;
+const collapseDelay = 5 * minute;
 const dayClock = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Hong_Kong', year:'numeric', month:'2-digit', day:'2-digit'});
 const temperatures = {cool:14, moderate:23, hot:37} as const;
 const humidities = {dry:30, moderate:50, humid:85} as const;
@@ -117,8 +118,9 @@ function thermalRisk(temperature:number) {
   const severe = cold ? temperature <= 0 : temperature >= 42;
   const level = extreme ? 2 : severe ? 1 : 0;
   const distance = cold ? -temperature : temperature - 42;
+  const baseRate = extreme ? Math.min(40, 16 + Math.max(0, distance) * .3) : severe ? 5 + Math.max(0, distance) * .4 : 2;
   return {kind, level, warningAfter:extreme ? 0 : minute, damageAfter:extreme ? 0 : severe ? minute : 5 * minute,
-    rate:extreme ? Math.min(40, 16 + Math.max(0, distance) * .3) : severe ? 5 + Math.max(0, distance) * .4 : 2,
+    rate:severe ? baseRate * .75 : baseRate,
     cause:extreme ? cold ? '暴露在极寒中' : '暴露在极热中' : cold ? '持续受冷' : '持续受热'};
 }
 
@@ -165,7 +167,7 @@ function assess(draft:HealthDraft, health:BodyHealth, at:number, cause?:string) 
     health.collapseStarted = true;
     bodyEvent(draft, health, 'collapse-risk', '多个核心器官衰竭，大肥鱼进入濒危倒计时', at, cause);
   }
-  if (health.collapseMs >= 2 * minute) {
+  if (health.collapseMs >= collapseDelay) {
     health.status = 'unconscious';
     health.unconsciousId = bodyEvent(draft, health, 'unconscious', '多个核心器官衰竭，大肥鱼昏迷了，正在等待抢救', at, cause);
     draft.humanity.sleeping = false;
@@ -371,7 +373,7 @@ export function bodyHealthView(human:Record<string,unknown>, now=Date.now()) {
     warmth, moisture, feel:Math.round(temperature), wetness:Math.round(health.wetness),
     exposure:health.exposure.source, ambient:health.exposure.ambient, humidity, symptoms,
     settings:{temperature:airTemperature(health.settings.temperature), humidity:airHumidity(health.settings.humidity), revision:health.settings.revision}, status:health.status, label:labels[health.status], reasons:riskReasons(health), sheltered:health.shelter,
-    ...(showCountdown ? {collapseSeconds:Math.max(0,Math.ceil((2 * minute - health.collapseMs) / 1000))} : {}),
+    ...(showCountdown ? {collapseSeconds:Math.max(0,Math.ceil((collapseDelay - health.collapseMs) / 1000))} : {}),
     ...(health.status === 'unconscious' ? {unconsciousId:health.unconsciousId} : {}),
     ...(health.status === 'recovering' ? {recoveryMinutes:Math.max(0,Math.ceil((20 * minute - health.recoveryMs) / minute))} : {}),
     parts:(Object.keys(bodyParts) as Site[]).map(row), organs:organSites.map(row)

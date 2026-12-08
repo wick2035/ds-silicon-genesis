@@ -112,6 +112,8 @@ test('numeric exposure supports old presets and distinguishes extreme cold from 
   const hydration=hot.state.humanity.stats.hydration, stamina=cold.state.humanity.stats.stamina;
   cold.advance(1);
   hot.advance(1);
+  assert.equal(cold.view.organs.find(p=>p.id==='heart').value,70);
+  assert.equal(hot.view.organs.find(p=>p.id==='heart').value,74);
   assert.ok(cold.view.parts.find(p=>p.id==='tail').value<100);
   assert.ok(cold.state.humanity.stats.stamina<stamina);
   assert.ok(cold.state.humanity.stats.pain>0);
@@ -123,6 +125,18 @@ test('numeric exposure supports old presets and distinguishes extreme cold from 
   for(const patch of [{temperature:-101},{temperature:101},{humidity:-1},{humidity:101}]){
     assert.throws(()=>configureBodyEnvironment(cold.state,cold.now,{temperature:23,humidity:50,expectedRevision:2,...patch}),/温度|湿度/);
   }
+});
+
+test('the desktop at -10°C allows more time to get help before the collapse timer starts',()=>{
+  const f=fixture();
+  configureBodyEnvironment(f.state,f.now,{temperature:-10,humidity:50,expectedRevision:0});
+  assert.match(f.view.symptoms.join('、'),/发抖/);
+  f.advance(15);
+  assert.equal(f.view.organs.find(organ=>organ.id==='heart').value,6);
+  assert.equal(f.view.collapseSeconds,undefined);
+  assert.equal(episodeEvents(f.state).filter(kind=>kind==='help').length,1);
+  f.advance(1);
+  assert.equal(f.view.collapseSeconds,300);
 });
 
 test('rain wets the surface gradually and high humidity slows drying',()=>{
@@ -196,8 +210,8 @@ test('one core at 20 stops work, and two zeros are required to start the coma ti
   assert.equal(f.view.collapseSeconds,undefined);
   s.humanity.health.health.heart=s.humanity.health.health.lungs=0;
   syncBodyExposure(s,f.now);
-  assert.equal(f.view.collapseSeconds,120);
-  f.advance(1);
+  assert.equal(f.view.collapseSeconds,300);
+  f.advance(4);
   assert.equal(f.view.collapseSeconds,60);
   enterBodyShelter(s,f.now);
   f.advance(1);
@@ -234,7 +248,10 @@ test('unconscious work and ordinary wake are blocked, and an episode is rescued 
   s.legacy.labor={contracts:[{id:'kept',status:'working',forced:true,workPermit:true,carrying:true,done:2,trips:3}]};
   s.humanity.health.health.heart=s.humanity.health.health.lungs=0;
   syncBodyExposure(s,f.now);
-  f.advance(2);
+  f.advance(4);
+  assert.equal(f.view.status,'critical');
+  assert.equal(f.view.collapseSeconds,60);
+  f.advance(1);
   assert.equal(f.view.status,'unconscious');
   const locks=[];
   const care=createBodyCare(f.uow,id=>locks.push(id),()=>f.now);

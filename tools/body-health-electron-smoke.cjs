@@ -89,9 +89,11 @@ async function smoke() {
     assert.equal(await evalPage('document.querySelector("[data-body-operation]").textContent'),'送她去医院');
 
     await uow.applyCurrent('main',draft=>{draft.humanity.health.health.heart=draft.humanity.health.health.lungs=0;});
-    now+=2*minute;
-    await uow.applyCurrent('main',()=>{});
     await evalPage('document.querySelector("[data-page=companion]").click()');
+    await until(async()=>/约 5 分钟后昏迷/.test(await evalPage('document.querySelector("[data-health-summary]")?.textContent')));
+    now+=5*minute;
+    await uow.applyCurrent('main',()=>{});
+    await evalPage('document.querySelector("#refresh").click()');
     await until(async()=>await status()==='unconscious');
     assert.equal(await evalPage('document.querySelector("[data-companion=care][data-value=wake]").disabled'),true);
     assert.equal(await evalPage('document.querySelectorAll(".body-health-table li").length'),13);
