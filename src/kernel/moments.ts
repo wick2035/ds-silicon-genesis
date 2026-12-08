@@ -133,6 +133,16 @@ function matterIds(event: LifeEvent, events: Map<string, LifeEvent>): Set<string
   return ids;
 }
 
+export function observedMomentSources(history: MomentHistory, source: LifeEvent): LifeEvent[] {
+  const events = new Map(history.events.map(event => [event.eventId, event]));
+  return [...matterIds(source, events)].flatMap(id => {
+    const event = events.get(id);
+    if (!event || !['observed', 'verified'].includes(event.evidenceLevel) || !(byTime(event, source) <= 0)) return [];
+    const dependencies = [id, ...linkedSources(event), ...(event.causationId ? [event.causationId] : [])];
+    return dependencies.some(id => Object.hasOwn(history.invalidSources, id)) ? [] : [event];
+  });
+}
+
 /** Recent first-person feelings have their own context, even when their subject was already shared. */
 export function recentMomentFeelings(history: MomentHistory, now: number, topics: readonly LifeEvent[] = []): MomentFeeling[] {
   const today = hongKongDay.format(now);

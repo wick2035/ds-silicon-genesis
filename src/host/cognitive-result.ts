@@ -56,7 +56,7 @@ export class CognitiveResultCoordinator {
         }
         if(candidates.moment){
           try{appendMoment(life,petId,candidates.moment,'moment:'+randomUUID());}
-          catch{/* Sharing eligibility can expire without discarding unrelated thoughts. */}
+          catch{/* A draft rejected at publication must not discard the thought or action. */}
         }
         if([...candidates.goals,...candidates.plan,...candidates.interests,...candidates.selfModel].some(x=>!x.sourceIds.length||!x.sourceIds.every(valid))) throw new Error('认知来源无效');
         for(const candidate of candidates.goals){

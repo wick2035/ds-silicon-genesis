@@ -72,7 +72,7 @@ export function createDailyInitiative(store:{loadEnvelope(id:string):Promise<Can
         let text='';
         const timeout=AbortSignal.any([signal,AbortSignal.timeout(45_000)]);
         for await(const part of model.llm.stream({...model.agentDefaultModel.currentSelection(),signal:timeout,
-          system:COMPANION_PERSONALITY+'\n这是你自己安排生活的时间。田里有活、身体和饭钱允许时，优先动手照料。seedShop 给出库存、缺口、单价和本次最多能买几束。有闲钱而种子还没攒齐时，优先买得起的几束存起来，也可以留些饭钱。选择分次买就填 buySeeds 为 1 至 maxCount 的整数，farm 填 null。即使天气不适合进田，也可以先买种子。选择直接播种时只需补当前缺口。决定现在做就在 farm 填所给 operation，否则填 null。若决定分享，在 moment.id 填 experiences 中对应的经历编号。尚未执行的农活不能写成已经完成。可以只做其一，或都暂缓。只返回 JSON {"farm":null,"buySeeds":0,"moment":{"id":1,"text":"…"}}。分次买种和下田每轮只选其一，本轮不单独买种就填 0，不分享时 moment 填 null。'+'\n'+MOMENT_WRITING_RULE,
+          system:COMPANION_PERSONALITY+'\n这是你自己安排生活的时间。田里有活、身体和饭钱允许时，优先动手照料。seedShop 给出库存、缺口、单价和本次最多能买几束。有闲钱而种子还没攒齐时，优先买得起的几束存起来，也可以留些饭钱。选择分次买就填 buySeeds 为 1 至 maxCount 的整数，farm 填 null。即使天气不适合进田，也可以先买种子。选择直接播种时只需补当前缺口。决定现在做就在 farm 填所给 operation，否则填 null。若决定分享，在 moment.id 填 experiences 中对应的经历编号。可以只做其一，或都暂缓。只返回 JSON {"farm":null,"buySeeds":0,"moment":{"id":1,"text":"…"}}。分次买种和下田每轮只选其一，本轮不单独买种就填 0，不分享时 moment 填 null。'+'\n'+MOMENT_WRITING_RULE,
           messages:[{role:'user',content:JSON.stringify(input)}],maxTokens:1024,reasoningEffort:'low'})){
           if(part.type==='text')text+=part.text??'';
           if(text.length>5000)throw SyntaxError('生活决定过长');

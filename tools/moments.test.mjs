@@ -141,6 +141,39 @@ test('当天说说感受保留不同情绪，并排除前一日、未来和失�
   assert.deepEqual(recentMomentFeelings(history, now), readings);
 });
 
+test('说说拒绝未执行的浇水和喝水，只有所选经历的有效完成记录可以支持叙述', () => {
+  const now = Date.parse('2026-12-08T13:16:00+08:00');
+  const life = createInitialState('main', new Date(now).toISOString());
+  life.events.push(
+    event('hit','body.observed',now-5000,{event:'collision',detail:{edge:'left',speed:800}},{source:'helper'}),
+    event('rain','farm.weather',now-4000,{weather:'light-rain'}),
+    event('failed','action.receipt',now-3000,{actionType:'farm.tend',status:'FAILED'}),
+    event('fertilized','farm.tended',now-2000,{operation:'fertilize'}),
+  );
+  const post = (sourceId,text) => appendMoment(life,'main',{sourceId,text},'post',now);
+  for (const text of [
+    '本鱼被甩去撞了屏幕左边，不过稻子不能渴着，我去浇水。',
+    '本鱼今天在田里都抽穗了，先浇点水。渴得慌，先灌了两口水。',
+    '刚灌了几口水，舒服点了。太阳这么足，田该浇一浇——本鱼去忙活啦。',
+    '本鱼撞到了屏幕，刚给田里浇了水。',
+    '本鱼还没浇水但马上去浇水。',
+  ]) assert.throws(() => post('hit',text),/实际完成|完成记录/,text);
+  assert.throws(() => post('rain','本鱼给稻苗浇完水了。'),/完成记录/);
+  assert.throws(() => post('fertilized','本鱼给稻苗浇完水了。'),/完成记录/);
+  for (const text of ['本鱼灌了两口水。','本鱼刚喝了点水。']) assert.throws(() => post('hit',text),/完成记录/);
+  assert.ok(!life.events.some(event => event.type === momentEventType));
+
+  life.events.push(event('receipt','action.receipt',now-1500,{actionType:'farm.tend',status:'COMPLETED'}),
+    event('water','farm.tended',now-1500,{operation:'water',sourceIds:['receipt']}),
+    event('thought','self.thought',now-1000,{sourceIds:['water'],text:'田边的水光真好看。'}));
+  assert.throws(() => post('hit','本鱼浇完水了。'),/完成记录/);
+  assert.throws(() => post('thought','我这就去浇水。'),/实际完成/);
+  life.invalidSources.receipt = '执行依据失效';
+  assert.throws(() => post('thought','浇完水还想在田边多待一会儿。'),/完成记录/);
+  delete life.invalidSources.receipt;
+  assert.equal(post('thought','浇完水还想在田边多待一会儿。').status,'COMPLETED');
+});
+
 test('同一天可发第四条说说，发布间隔跨香港午夜继续计算', () => {
   const now = Date.parse('2026-11-19T23:53:00+08:00');
   const interval = 120_000;
@@ -207,6 +240,9 @@ test('说说沿用认知调用和成长接口，撤下来源失效的内容', as
   }};
   const projectBody = ()=>({body:state.body, emotions:state.emotions});
   const coordinator = new CognitiveResultCoordinator(reader, uow, gate, projectBody, {}, {});
+  await coordinator.accept('main', {...accepted,candidates:{...accepted.candidates,
+    moment:{sourceId:'thought',text:'本鱼给水稻施了肥。'}}}, signal);
+  assert.ok(!state.events.some(item=>item.type===momentEventType));
   await coordinator.accept('main', accepted, signal);
   await coordinator.accept('main', accepted, signal);
   const api = createLifeApi({authorize:()=>true, petId:()=>state.petId, getState:async()=>state});

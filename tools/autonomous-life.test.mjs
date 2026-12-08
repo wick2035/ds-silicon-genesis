@@ -71,7 +71,7 @@ function fixture(archive){
  return {get state(){return state;},gate,reader,uow,actions,dispatcher,coordinator,executors,dispatched,accept};
 }
 
-test('自主决定买齐缺种并播种，同时把照料写成当天第四条说说',async t=>{
+test('自主播种不受未执行说说影响，已有喝水经历仍可写成当天第四条说说',async t=>{
  const now=Date.parse('2026-12-08T12:00:00+08:00'),at=new Date(now).toISOString();
  t.mock.timers.enable({apis:['Date'],now});
  const f=fixture();
@@ -104,8 +104,11 @@ test('自主决定买齐缺种并播种，同时把照料写成当天第四条�
  const result=await run('main',f.gate.signal);
  assert.equal(result.proposal.actionType,'farm.tend');assert.deepEqual(result.proposal.sourceIds,[weather]);
  assert.equal(f.state.legacy.wallet.balance,100);
- await f.coordinator.accept('main',result,f.gate.signal);
+ await f.coordinator.accept('main',{...result,candidates:{...result.candidates,
+   moment:{...result.candidates.moment,text:'本鱼这就去播种。'}}},f.gate.signal);
  assert.ok(f.state.legacy.farm.crop);assert.equal(f.state.legacy.wallet.balance,79);assert.equal(f.state.legacy.farmSeedBundles,0);
+ assert.equal(f.state.life.events.filter(e=>e.type==='self.moment').length,3);
+ await f.coordinator.accept('main',{...result,proposal:null},f.gate.signal);
  const moments=f.state.life.events.filter(e=>e.type==='self.moment');
  assert.equal(moments.length,4);
  assert.deepEqual(moments.at(-1).payload.sourceIds,['drink']);
