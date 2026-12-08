@@ -1,5 +1,5 @@
 import {renderFinance,installFinance} from './finance.js';
-import {renderCompanion,installCompanion,syncCareAvailability,renderBodyHealth,installBodyHealth} from './companion.js';
+import {renderCompanion,installCompanion,syncCareAvailability,renderBodyHealth,installBodyHealth,syncCompanionHealth} from './companion.js';
 import {renderModel,installModel} from './model.js';
 import {memoryGraphMarkup,setupMemoryGraph} from './memory-graph.js';
 import {renderGroupPeople,installGroupPeople} from './group-people.js';
@@ -559,7 +559,7 @@ function syncCurrent(data){
     if(!target||target.matches(':focus-within')||target.querySelector('[aria-busy="true"], details[open]'))continue;
     const previousHealth=target.querySelector('[data-body-health]'),nextHealth=next.querySelector('[data-body-health]');
     if(previousHealth&&nextHealth?.dataset.healthStatus===previousHealth.dataset.healthStatus){
-      nextHealth.querySelector('.body-health-feedback').replaceWith(previousHealth.querySelector('.body-health-feedback'));
+      nextHealth.querySelector('[data-care-feedback]').replaceWith(previousHealth.querySelector('[data-care-feedback]'));
     }
     target.replaceWith(next);
   }
@@ -593,23 +593,7 @@ async function pollCompanionHealth(){
     if(panel?.matches('[aria-busy="true"]'))return;
     syncCareAvailability(view,data.body);
     if(!panel?.isConnected)return;
-    const holder=document.createElement('div');
-    holder.innerHTML=renderBodyHealth(data.body?.health,true);
-    const next=holder.firstElementChild;
-    if(!next)return;
-    if(panel.dataset.healthStatus!==next.dataset.healthStatus)panel.querySelector('.body-health-feedback').textContent='';
-    panel.dataset.healthStatus=next.dataset.healthStatus;
-    for(const key of ['[data-health-summary]','[data-health-parts]']){
-      const previous=panel.querySelector(key);
-      if(!previous.matches(':focus-within'))previous.replaceWith(next.querySelector(key));
-    }
-    const environment=panel.querySelector('[data-body-environment]');
-    if(environment&&!environment.matches(':focus-within')&&
-      Array.from(environment.querySelectorAll('input,select')).every(control=>
-        control instanceof HTMLSelectElement?control.selectedOptions[0]?.defaultSelected:control.value===control.defaultValue)){
-      const updatedEnvironment=next.querySelector('[data-body-environment]');
-      if(updatedEnvironment)environment.replaceWith(updatedEnvironment);
-    }
+    syncCompanionHealth(panel,data.body?.health);
   }catch{/* The next poll retries. */}
 }
 function pollHeader(){

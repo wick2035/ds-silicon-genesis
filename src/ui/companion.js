@@ -30,13 +30,14 @@ export function renderBodyHealth(health,detailed=false){
   const needsCare=status==='warning'||status==='critical';
   const detail=status==='unconscious'?'她会等你回来，随时可以抢救。':
     health.collapseSeconds!==undefined?`多个核心器官已衰竭，约 ${Math.max(1,Math.ceil(health.collapseSeconds/60))} 分钟后昏迷。`:
-    status==='recovering'?(health.recoveryMinutes>0?`还需休养至少 ${health.recoveryMinutes} 分钟，器官达到 60 后可恢复工作。`:'器官仍在恢复，全部达到 60 后可继续工作。'):
-    sheltered?'她在桌面休养区，离开后会恢复桌面环境设置。':'';
+    status==='recovering'?(health.recoveryMinutes>0?`还需住院至少 ${health.recoveryMinutes} 分钟，器官全部达到 60 后可出院。`:'器官仍在恢复，全部达到 60 后可出院。'):
+    sheltered&&!detailed?'她正在医院休养，出院后回到桌面。':'';
   const button=status==='unconscious'&&health.unconsciousId?`<button class="primary body-rescue" type="button" data-body-operation="body-rescue" data-episode="${esc(health.unconsciousId)}">抢救</button>`:
-    needsCare&&!sheltered?'<button class="primary" type="button" data-body-operation="body-shelter" data-sheltered="true">帮她避险</button>':
-    status==='stable'&&sheltered?'<button class="secondary" type="button" data-body-operation="body-shelter" data-sheltered="false">结束休养</button>':'';
+    needsCare&&!sheltered?'<button class="primary" type="button" data-body-operation="body-shelter" data-sheltered="true">送她去医院</button>':
+    status==='stable'&&sheltered?'<button class="secondary" type="button" data-body-operation="body-shelter" data-sheltered="false">出院</button>':'';
+  const exposure=sheltered?'医院':health.exposure;
   const summary=`<div class="body-health-summary">
-    <div class="body-health-state"><span class="body-health-label">${esc(label)}</span><span>${esc(health.exposure)}</span></div>
+    <div class="body-health-state"><span class="body-health-label">${esc(label)}</span><span>${esc(exposure)}</span></div>
     <dl class="body-health-senses"><div><dt>冷热</dt><dd>${esc(warmth)} <span>${esc(feel)}°C 体感</span></dd></div><div><dt>干湿</dt><dd>${esc(moisture)} <span>体表 ${esc(wetness)} / 100</span>${Number.isFinite(humidity)?`<span>空气 ${esc(humidity)}%</span>`:''}</dd></div></dl>
   </div>`;
   const alert=detail||reasons.length||symptoms.length||button?`<div class="body-health-alert"><div>${reasons.length?`<p>${reasons.map(esc).join('、')}</p>`:''}${symptoms.length?`<p>${symptoms.map(esc).join('、')}</p>`:''}${detail?`<p>${esc(detail)}</p>`:''}</div>${button}</div>`:'';
@@ -47,39 +48,79 @@ export function renderBodyHealth(health,detailed=false){
       <p>今日最低 ${esc(part.low)}${part.cause?` · 最近受伤 ${esc(part.cause)}`:''}</p></li>`;
   }).join('')}</ul></section>`;
   const numericEnvironment=Number.isFinite(settings?.temperature)&&Number.isFinite(settings?.humidity);
-  const environment=detailed&&settings?`<form class="body-health-environment" data-body-environment data-revision="${esc(settings.revision)}">
-    <div><h3>桌面环境</h3>${sheltered?'<p>设置会在结束休养后生效。</p>':health.exposure!=='桌面环境'?'<p>设置会在她回到桌面后生效。</p>':''}</div>
+  const environmentActive=exposure==='桌面环境';
+  const environmentNote=environmentActive?'温湿度影响当前体感，健康值随暴露时间变化。':
+    `当前在${exposure}${Number.isFinite(health.ambient)&&Number.isFinite(humidity)?`（${health.ambient}°C · ${humidity}%）`:''}。${sheltered?'出院':'回到桌面'}后使用桌面设置。`;
+  const environment=detailed&&settings?`<section>
+    <form class="body-health-environment" data-body-environment data-revision="${esc(settings.revision)}">
+    <div><h3>桌面环境</h3><p data-environment-note>${esc(environmentNote)}</p></div>
     ${numericEnvironment?`
       <label>温度（°C）<input name="temperature" type="number" min="-100" max="100" step="any" value="${esc(settings.temperature)}" required></label>
       <label>空气湿度（%）<input name="humidity" type="number" min="0" max="100" step="any" value="${esc(settings.humidity)}" required></label>`:
       `<label>温度<select name="temperature">${careOptions(temperatureChoices,settings.temperature)}</select></label>
       <label>空气湿度<select name="humidity">${careOptions(humidityChoices,settings.humidity)}</select></label>`}
     <button type="submit" class="secondary">保存环境</button>
-  </form>`:'';
-  return `<div class="body-health" data-body-health data-health-status="${esc(status)}">
+    </form>
+    <p class="body-health-feedback" data-environment-feedback role="status"></p>
+  </section>`:'';
+  return `<div class="body-health" data-body-health data-health-status="${esc(status)}" data-health-at="${esc(health.at)}" data-health-revision="${esc(settings?.revision)}">
     <div data-health-summary>${summary}${alert}</div>
-    <p class="body-health-feedback" role="status"></p>
+    <p class="body-health-feedback" data-care-feedback role="status"></p>
+    ${environment}
     ${detailed?`<div class="body-health-detail" data-health-parts>
       ${list('身体部位',health.parts||[])}
       ${list('主要器官',health.organs||[])}
     </div>`:''}
-    ${environment}
   </div>`;
+}
+
+export function syncCompanionHealth(panel,health,savedEnvironment=false){
+  if(!health||panel.dataset.healthAt>health.at||Number(panel.dataset.healthRevision)>health.settings?.revision)return;
+  const holder=document.createElement('div');
+  holder.innerHTML=renderBodyHealth(health,true);
+  const next=holder.firstElementChild;
+  if(panel.dataset.healthStatus!==next.dataset.healthStatus)panel.querySelector('[data-care-feedback]').textContent='';
+  panel.dataset.healthAt=next.dataset.healthAt;
+  panel.dataset.healthStatus=next.dataset.healthStatus;
+  panel.dataset.healthRevision=next.dataset.healthRevision;
+  for(const key of ['[data-health-summary]','[data-health-parts]']){
+    const previous=panel.querySelector(key);
+    if(!previous.matches(':focus-within'))previous.replaceWith(next.querySelector(key));
+  }
+  const environment=panel.querySelector('[data-body-environment]');
+  const updated=next.querySelector('[data-body-environment]');
+  if(!environment||!updated||Number(updated.dataset.revision)<Number(environment.dataset.revision))return;
+  if(savedEnvironment||(!environment.matches(':focus-within')&&Array.from(environment.querySelectorAll('input,select')).every(control=>
+    control instanceof HTMLSelectElement?control.selectedOptions[0]?.defaultSelected:control.value===control.defaultValue))){
+    environment.replaceWith(updated);
+  }else{
+    environment.querySelector('[data-environment-note]').textContent=updated.querySelector('[data-environment-note]').textContent;
+  }
 }
 
 export function installBodyHealth(view,reload){
   async function send(panel,button,input){
     if(panel.getAttribute('aria-busy')==='true'||view.hasAttribute('data-stale'))return;
+    const savingEnvironment=input.operation==='body-environment';
+    const form=savingEnvironment?button.form:null;
+    const fields=form?Array.from(form.querySelectorAll('input,select')):[];
     panel.setAttribute('aria-busy','true');
     button.disabled=true;
-    const feedback=panel.querySelector('.body-health-feedback');
+    for(const field of fields)field.disabled=true;
+    const feedback=panel.querySelector(savingEnvironment?'[data-environment-feedback]':'[data-care-feedback]');
     delete feedback.dataset.error;
     feedback.textContent='正在保存…';
     try{
       const result=await window.lifeApi.updateCompanion({...input,requestId:crypto.randomUUID()});
       if(!panel.isConnected)return;
+      if(savingEnvironment&&result.health){
+        const {temperature,humidity}=result.health.settings;
+        syncCompanionHealth(panel,result.health,true);
+        feedback.textContent=`已保存 ${temperature}°C · ${humidity}%`;
+        return;
+      }
       await reload();
-      const current=view.querySelector('.body-health-feedback');
+      const current=view.querySelector(savingEnvironment?'[data-environment-feedback]':'[data-care-feedback]');
       if(current)current.textContent=result.message;
     }catch(error){
       feedback.dataset.error='true';
@@ -87,6 +128,7 @@ export function installBodyHealth(view,reload){
     }finally{
       panel.removeAttribute('aria-busy');
       button.disabled=false;
+      for(const field of fields)field.disabled=false;
     }
   }
   view.addEventListener('click',event=>{

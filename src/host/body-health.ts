@@ -18,7 +18,7 @@ type Humidity = number | keyof typeof humidities;
 type Temperature = number | keyof typeof temperatures;
 type Status = 'stable' | 'warning' | 'critical' | 'unconscious' | 'recovering';
 type Hazard = 'cold' | 'heat';
-type Exposure = {scene:'desktop'|'farm'|'worksite'|'shelter'; ambient:number; humidity:Humidity; rain:number; source:string; ownerOnly?:boolean};
+type Exposure = {scene:'desktop'|'farm'|'worksite'|'shelter'; ambient:number; humidity:Humidity; rain:number; source:string};
 type Scores = Record<Site,number>;
 type HealthDraft = {petId:string; humanity:Record<string,unknown>; life:{events:LifeEvent[]}};
 type BodyHealth = {
@@ -43,7 +43,7 @@ type BodyHealth = {
 };
 
 const neutral:Exposure = {scene:'desktop', ambient:23, humidity:50, rain:0, source:'桌面环境'};
-const shelterExposure:Exposure = {...neutral, scene:'shelter', source:'桌面休养区'};
+const shelterExposure:Exposure = {...neutral, scene:'shelter', source:'医院'};
 const clamp = (number:number) => Math.max(0, Math.min(100, number));
 const freshScores = () => Object.fromEntries(sites.map(site => [site, 100])) as Scores;
 const getHealth = (human:Record<string,unknown>) => human.health as BodyHealth|undefined;
@@ -181,7 +181,7 @@ function assess(draft:HealthDraft, health:BodyHealth, at:number, cause?:string) 
   }
   health.status = status;
   if (status === 'stable') health.helpRequested = false;
-  else if (!health.helpRequested && (coreCritical || health.exposure.ownerOnly || draft.humanity.helperReady !== true || draft.humanity.restrained !== false || draft.humanity.sleeping === true)) {
+  else if (!health.helpRequested && !health.shelter) {
     health.helpRequested = true;
     bodyEvent(draft, health, 'help', reasons.join('、') + '，大肥鱼需要你帮她避险', at, cause);
   }
@@ -286,7 +286,7 @@ export function advanceBodyHealth(draft:HealthDraft, at:number) {
 
 function exposureFor(draft:CanonicalEnvelope, health:BodyHealth):Exposure {
   if (health.shelter) return shelterExposure;
-  const legacy = draft.legacy as {farmVisit?:unknown; farm?:{day?:{weather?:string}}; worksite?:{inside?:boolean; forced?:boolean}};
+  const legacy = draft.legacy as {farmVisit?:unknown; farm?:{day?:{weather?:string}}; worksite?:{inside?:boolean}};
   if (legacy.farmVisit) {
     const weather = legacy.farm?.day?.weather ?? 'sunny';
     const [ambient, humidity, rain, source] = weather === 'light-rain' ? [19,92,8,'稻田小雨'] :
@@ -294,7 +294,7 @@ function exposureFor(draft:CanonicalEnvelope, health:BodyHealth):Exposure {
       weather.includes('typhoon') ? [11,100,25,'稻田台风'] : [26,55,0,'稻田晴天'];
     return {scene:'farm', ambient, humidity, rain, source};
   }
-  if (legacy.worksite?.inside) return {scene:'worksite', ambient:26, rain:0, source:'搬砖工地', humidity:50, ownerOnly:legacy.worksite.forced};
+  if (legacy.worksite?.inside) return {scene:'worksite', ambient:26, rain:0, source:'搬砖工地', humidity:50};
   return {...neutral, ambient:airTemperature(health.settings.temperature), humidity:airHumidity(health.settings.humidity)};
 }
 
@@ -413,13 +413,13 @@ export function enterBodyShelter(draft:CanonicalEnvelope, at:number) {
   if (health.shelter) return;
   health.shelter = true;
   syncBodyExposure(draft, at);
-  bodyEvent(draft, health, 'shelter', '大肥鱼回到桌面休养区', at);
+  bodyEvent(draft, health, 'shelter', '大肥鱼被送到了医院', at);
 }
 
 export function leaveBodyShelter(draft:CanonicalEnvelope, at:number) {
   const health = advanceBodyHealth(draft, at);
   if (!health.shelter) return;
-  if (health.status !== 'stable') throw Error('她还需要休养，身体平稳后可以离开');
+  if (health.status !== 'stable') throw Error('她还需要住院休养，身体平稳后可以出院');
   health.shelter = false;
   syncBodyExposure(draft, at);
 }
@@ -449,13 +449,4 @@ export function rememberBodyRequest(draft:CanonicalEnvelope, id:string, signatur
   if (previous === signature) return false;
   health.requests[id] = signature;
   return true;
-}
-
-export function shouldSeekShelter(draft:CanonicalEnvelope) {
-  const human = draft.humanity, health = getHealth(human);
-  const legacy = draft.legacy as {config?:{autonomousPaused?:boolean}; growth?:{stopAt?:number}};
-  return !draft.life.constraints.paused && !legacy.config?.autonomousPaused && !legacy.growth?.stopAt &&
-    human.helperReady === true && human.restrained === false &&
-    human.sleeping !== true && !(Number(human.restingUntil) > (health?.at ?? 0)) &&
-    !!health && !health.shelter && !health.exposure.ownerOnly && ['warning','critical'].includes(health.status);
 }

@@ -3,7 +3,7 @@ import {setSpiritRest} from '../kernel/spirit.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {UnitOfWork} from '../storage/uow.js';
 import {advanceBodyHealth,bodyHealthView,configureBodyEnvironment,enterBodyShelter,isUnconscious,leaveBodyShelter,
-  rememberBodyRequest,rescueBody,shouldSeekShelter,workHealthBlock} from './body-health.js';
+  rememberBodyRequest,rescueBody,workHealthBlock} from './body-health.js';
 
 const operations = new Set(['body-environment','body-shelter','body-rescue']);
 export const isBodyCareOperation = (value:unknown) => typeof value === 'string' && operations.has(value);
@@ -75,14 +75,14 @@ export function createBodyCare(
         } else if (operation === 'body-shelter') {
           if (input.sheltered === false) {
             leaveBodyShelter(draft,now);
-            message = '大肥鱼已离开休养区';
+            message = '大肥鱼已出院';
           } else if (input.sheltered === true) {
             if (isUnconscious(draft.humanity)) throw Error('大肥鱼昏迷了，请先抢救');
             returnToDesktop(draft);
             enterBodyShelter(draft,now);
             moved = true;
-            message = '大肥鱼已经安置在桌面休养区';
-          } else throw Error('请选择安置或结束休养');
+            message = '大肥鱼已入院休养';
+          } else throw Error('请选择送医或出院');
         } else {
           rescueBody(draft,now,input.episodeId);
           returnToDesktop(draft);
@@ -90,7 +90,7 @@ export function createBodyCare(
           draft.humanity.restingUntil = 0;
           setSpiritRest(draft.life,'awake',now);
           moved = true;
-          message = '大肥鱼醒了，身体正在恢复';
+          message = '大肥鱼醒了，正在医院休养';
         }
         return {};
       });
@@ -104,16 +104,10 @@ export function createBodyCare(
         if (blocked.get(id) !== reason) interrupt(id);
         blocked.set(id,reason);
       } else blocked.delete(id);
-      const shouldAct = shouldSeekShelter(state) || (reason && activeUnsafeWork(state));
-      if (!shouldAct || pending.has(id)) return;
+      if (!reason || !activeUnsafeWork(state) || pending.has(id)) return;
       pending.add(id);
       return uow.applyCurrent(id,draft=>{
-        const now = clock();
         if (workHealthBlock(draft.humanity) && activeUnsafeWork(draft)) haltWork(draft);
-        if (shouldSeekShelter(draft)) {
-          returnToDesktop(draft);
-          enterBodyShelter(draft,now);
-        }
         return {};
       }).finally(()=>pending.delete(id));
     }

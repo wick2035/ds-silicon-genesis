@@ -206,7 +206,7 @@ test('one core at 20 stops work, and two zeros are required to start the coma ti
   assert.equal(episodeEvents(s).filter(kind=>kind==='help').length,1);
 });
 
-test('the host takes shelter without model calls when she can move',async()=>{
+test('weather danger asks for help and leaves her in the scene until the owner sends her to the hospital',async()=>{
   const f=fixture(), s=f.state;
   s.legacy.farmVisit={id:'rainy-visit'};
   s.legacy.farm.day.weather='heavy-rain';
@@ -215,9 +215,15 @@ test('the host takes shelter without model calls when she can move',async()=>{
   assert.equal(f.view.status,'warning');
   const care=createBodyCare(f.uow,()=>{},()=>f.now);
   await care.observe(s);
+  assert.ok(f.state.legacy.farmVisit);
+  assert.equal(f.view.sheltered,false);
+  assert.equal(f.view.exposure,'稻田大雨');
+  assert.equal(episodeEvents(f.state).filter(kind=>kind==='help').length,1);
+  assert.equal(episodeEvents(f.state).filter(kind=>kind==='shelter').length,0);
+  await care.write('main',{operation:'body-shelter',sheltered:true,requestId:randomUUID()});
   assert.equal(f.state.legacy.farmVisit,undefined);
   assert.equal(f.view.sheltered,true);
-  assert.equal(f.view.exposure,'桌面休养区');
+  assert.equal(f.view.exposure,'医院');
   assert.equal(episodeEvents(f.state).filter(kind=>kind==='shelter').length,1);
 });
 

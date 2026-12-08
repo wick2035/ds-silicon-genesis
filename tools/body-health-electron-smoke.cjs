@@ -79,13 +79,14 @@ async function smoke() {
     await uow.applyCurrent('main',draft=>{draft.humanity.health.health.heart=12;});
     await bodyCare.observe(state);
     assert.equal(state.legacy.worksite.workState,'stopped');
+    assert.equal(state.legacy.worksite.inside,true);
     assert.equal(state.legacy.labor.contracts[0].done,1);
     win=new BrowserWindow({show:false,width:1160,height:780,webPreferences:{backgroundThrottling:false}});
     await win.loadURL('http://127.0.0.1:'+server.address().port+'/life/');
     const evalPage=source=>win.webContents.executeJavaScript(source);
     const status=()=>evalPage('document.querySelector("[data-body-health]")?.dataset.healthStatus');
     await until(async()=>await status()==='critical');
-    assert.equal(await evalPage('document.querySelector("[data-body-operation]").textContent'),'帮她避险');
+    assert.equal(await evalPage('document.querySelector("[data-body-operation]").textContent'),'送她去医院');
 
     await uow.applyCurrent('main',draft=>{draft.humanity.health.health.heart=draft.humanity.health.health.lungs=0;});
     now+=2*minute;
@@ -108,7 +109,41 @@ async function smoke() {
     await uow.applyCurrent('main',()=>{});
     await evalPage('document.querySelector("#refresh").click()');
     await until(async()=>await status()==='stable');
-    assert.equal(await evalPage('document.querySelector("[data-body-operation=body-shelter]").textContent'),'结束休养');
+    assert.equal(await evalPage('document.querySelector("[data-body-operation=body-shelter]").textContent'),'出院');
+
+    const heart=()=>evalPage('document.querySelector(\'meter[aria-label="心健康值"]\').value');
+    const feedback=()=>evalPage('document.querySelector("[data-environment-feedback]")?.textContent');
+    const beforeSettings=await heart();
+    await evalPage(`{
+      const form=document.querySelector('[data-body-environment]');
+      form.elements.temperature.value=-100;
+      form.elements.humidity.value=12;
+      form.requestSubmit();
+    }`);
+    await until(async()=>await feedback()==='已保存 -100°C · 12%');
+    assert.match(await evalPage('document.querySelector("[data-environment-note]").textContent'),/医院.*23°C · 50%.*出院/);
+    assert.equal(await heart(),beforeSettings);
+    assert.equal(state.humanity.health.settings.temperature,-100);
+
+    await evalPage('document.querySelector("[data-body-operation=body-shelter]").click()');
+    await until(async()=>await status()==='warning');
+    assert.match(await evalPage('document.querySelector("[data-health-summary]").textContent'),/极寒/);
+    await bodyCare.observe(state);
+    assert.equal(state.humanity.health.exposure.scene,'desktop');
+    assert.equal(state.life.events.at(-1).payload.kind,'help');
+    assert.equal(await heart(),beforeSettings);
+    now+=minute;
+    await uow.applyCurrent('main',()=>{});
+    await evalPage('document.dispatchEvent(new Event("visibilitychange"))');
+    await until(async()=>await heart()<beforeSettings);
+
+    await evalPage(`{
+      const form=document.querySelector('[data-body-environment]');
+      form.dataset.revision='0';
+      form.requestSubmit();
+    }`);
+    await until(async()=>/环境已变化/.test(await feedback()));
+    assert.equal(await evalPage('document.querySelector("[data-environment-feedback]").dataset.error'),'true');
     console.log('Body health Electron smoke passed');
   }finally{
     win?.destroy();
