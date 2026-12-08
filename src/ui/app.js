@@ -30,7 +30,7 @@ const sourceDetails=(ids,sources)=>Array.isArray(ids)&&ids.length?`<details clas
 const countSources=v=>Array.isArray(v)?`${v.length} 条来源`:'来源未标注';
 const rows=(arr,render,msg='还没有记录。')=>Array.isArray(arr)?arr.length?`<div class="list">${arr.map(render).join('')}</div>`:empty(msg):empty('数据暂不可用。');
 const line=(name,detail,right='')=>`<article class="row"><div><strong>${esc(name)}</strong>${detail?`<p>${detail}</p>`:''}</div>${right?`<span class="tag">${esc(right)}</span>`:''}</article>`;
-const metric=(label,value)=>`<div class="measure"><div class="metric-label"><span>${esc(label)}</span><b>${esc(num(value))}</b></div>${typeof value==='number'&&Number.isFinite(value)?`<div class="bar"><i style="width:${Math.max(0,Math.min(100,value))}%"></i></div>`:''}</div>`;
+const metric=(label,value,cls='')=>`<div class="measure${cls?` ${cls}`:''}"><div class="metric-label"><span>${esc(label)}</span><b>${esc(num(value))}</b></div>${typeof value==='number'&&Number.isFinite(value)?`<div class="bar"><i style="width:${Math.max(0,Math.min(100,value))}%"></i></div>`:''}</div>`;
 function goalsList(goals,editable=false,sources={},plans=[]){
   const titles=new Map((goals??[]).map(goal=>[goal.id,goal.title]));
   return rows(goals,goal=>{
@@ -81,14 +81,16 @@ function currentHealth(body){
 function bodyMetrics(body,spirit){
   const labels={energy:'精力',stamina:'体力',hunger:'饥饿',hydration:'水分',comfort:'舒适',pain:'痛苦'};
   const items=body?Object.entries(labels).map(([key,label])=>metric(label,body[key])):[];
-  if(spirit)items.unshift(metric('精神力',spirit.value));
+  if(spirit)items.unshift(metric('精神力',spirit.value,'measure-spirit'));
   return items.length?`<div class="metrics body-metrics">${items.join('')}</div>`:'';
 }
 
 function emotionList(emotions){
   if(!emotions)return empty('情绪状态暂不可用。');
   const labels={joy:'喜悦',sadness:'悲伤',anger:'愤怒',fear:'害怕',love:'爱',aversion:'厌恶',longing:'思念',curiosity:'好奇',loneliness:'孤独'};
-  return `<div class="emotion-list">${Object.entries(labels).map(([k,v])=>`<div><span>${esc(v)}</span><strong>${esc(num(emotions[k]))}</strong></div>`).join('')}</div>`;
+  return `<dl class="emotion-list">${Object.entries(labels).map(([key,label])=>
+    `<div><dt>${esc(label)}</dt><dd>${esc(num(emotions[key]))}</dd></div>`
+  ).join('')}</dl>`;
 }
 
 function availableLinks(links){
@@ -156,11 +158,19 @@ function current(d={}){
         <button type="button" class="primary" data-open-chat>打开聊天</button>
         ${renderCareActions(d.body,{quick:true})}
       </div>
-      <div class="current-metrics" data-current-live="metrics">${bodyMetrics(d.body,d.spirit)}</div>
+      <div class="current-metrics">
+        <section class="current-metric-group" aria-labelledby="current-body-title">
+          <h2 id="current-body-title">身体指标</h2>
+          <div data-current-live="metrics">${bodyMetrics(d.body,d.spirit)||empty('身体状态暂不可用。')}</div>
+        </section>
+        <section class="current-metric-group" aria-labelledby="current-emotion-title">
+          <h2 id="current-emotion-title">情绪</h2>
+          <div data-current-live="emotions">${emotionList(d.emotions)}</div>
+        </section>
+      </div>
     </section>
     <section class="card full current-rest" data-current-live="spirit">${spiritControls(d.spirit)}</section>
     ${spiritAdjustment(d.spirit)}
-    ${fold('情绪明细','current-emotions',`<div data-current-live="emotions">${emotionList(d.emotions)}</div>`)}
     ${fold('目标与行动','current-activity',`<div data-current-live="activity">${currentActivity(d)}</div>`)}
     ${fold('分享图片','current-image',`<form id="image-form"><label for="image-file">选择图片</label> <input id="image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" required><div class="actions"><button type="submit" class="secondary">分享图片</button></div><p id="image-result" role="status"></p></form>`)}
     ${availableLinks(d.links)?`<div class="full">${availableLinks(d.links)}</div>`:''}
