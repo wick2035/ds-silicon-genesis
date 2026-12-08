@@ -61,34 +61,40 @@ try{
   const chat=new CanonicalChat(store,gate,uow,budget,model,async(id,q,s,signal)=>{
     phases.retrieval=now();try{return await retrieval.searchSnapshot(s,q,8,{desktop:true,signal});}finally{phases.retrieved=now();}
   });
-  let finish;
+  let finish,generationFailure;
+  const classify=error=>/timeout|timed out|超时/iu.test(String(error?.name)+' '+String(error?.message))?'timeout':'failed';
   // The same gateway handles the full sample burst, including send cooldown.
   const timedQQ={groupBlocked:qq.groupBlocked.bind(qq),pair:qq.pair.bind(qq),receive:async(...a)=>{
     phases.gateway=now();const r=await qq.receive(...a);phases.stored=now();return r;},enqueue:async(...a)=>{
     phases.sending=now();return qq.enqueue(...a);}};
   gateway=new CanonicalQQGateway({config:{enabled:true,petId:pet,appId:'test',appSecret:'fixture'},canonical:timedQQ,ingressAuthority:auth,signal:abort.signal,
-    onTurn:async(input,s)=>{phases.turn=now();const result=await chat.qqTurn(input,s);if(!result)finish('listened');return result;},
-    dispatch:async id=>{const r=await dispatcher.dispatch(id);finish(r.status);return r;}});
+    onTurn:async(input,s)=>{
+      phases.turn=now();
+      try{const result=await chat.qqTurn(input,s);if(!result)finish('listened');return result;}
+      catch(error){generationFailure=classify(error);throw error;}
+    },
+    dispatch:async id=>{const r=await dispatcher.dispatch(id);finish(generationFailure??r.status);return r;}});
   const prompts=['你喜欢晴天还是雨天？','你好，窗边的花开了。','你觉得蓝色好看吗？','今天心情怎么样？','早呀，跟我打个招呼吧。'];
-  for(let i=0;i<rounds;i++)for(const channel of ['desktop','c2c','group']){
+  samples: for(let i=0;i<rounds;i++)for(const channel of ['desktop','c2c','group']){
     for(const k of Object.keys(phases))delete phases[k];
     const start=now(),id=channel+i,text=prompts[i%prompts.length];
-    let status='completed',first=null,timer;
+    let status='completed',first=null,timer;generationFailure=undefined;
     try{
-      if(channel==='desktop')await chat.turn({petId:pet,requestId:id,actorId:'dad',channel,text,onPartial:v=>{if(v&&first===null)first=now()-start;}},AbortSignal.timeout(65000));
+      if(channel==='desktop'){const reply=await chat.turn({petId:pet,requestId:id,actorId:'dad',channel,text,onPartial:v=>{if(v&&first===null)first=now()-start;}},AbortSignal.timeout(65000));if(!reply||first===null)status='missed';}
       else{
-        const done=new Promise(resolve=>{finish=resolve;timer=setTimeout(()=>resolve('timeout'),70000);});
+        const done=new Promise(resolve=>{finish=resolve;timer=setTimeout(()=>{abort.abort();resolve('timeout');},70000);});
         await gateway.receive({id,content:text,timestamp:new Date().toISOString(),author:channel==='c2c'?{user_openid:'owner'}:{member_openid:'friend'},group_openid:'room'},channel,channel==='group'?'GROUP_AT_MESSAGE_CREATE':'C2C_MESSAGE_CREATE');
         status=await done;
       }
-    }catch(error){status='failed';console.error('fixture error',channel,error.message);}
+    }catch(error){status=classify(error);console.error('fixture error',channel,error.message);}
     finally{clearTimeout(timer);}
     const row={channel,ms:now()-start,first,status,stages:Object.fromEntries(Object.entries(phases).map(([key,val])=>[key,val-start]))};
     rows.push(row);console.log(JSON.stringify(row));
+    if(abort.signal.aborted)break samples;
   }
   const p95=values=>values.length?values.toSorted((a,b)=>a-b)[Math.ceil(values.length*.95)-1]:null;
   console.log(JSON.stringify({real,events:30000,rounds,summary:Object.fromEntries(['desktop','c2c','group'].map(c=>{
     const all=rows.filter(r=>r.channel===c),success=all.filter(r=>r.status==='completed');
-    return [c,{p95:p95(success.map(r=>c==='desktop'?r.first:r.ms).filter(Number.isFinite)),delivered:success.length,
-      timeouts:all.filter(r=>r.status==='timeout').length,listened:all.filter(r=>r.status==='listened').length,failed:all.filter(r=>!['completed','timeout','listened'].includes(r.status)).length}];}))}));
+    return [c,{p95:p95(success.map(r=>c==='desktop'?r.first:r.ms).filter(Number.isFinite)),delivered:success.length,notRun:rounds-all.length,missed:all.filter(r=>r.status==='missed').length,
+      timeouts:all.filter(r=>r.status==='timeout').length,listened:all.filter(r=>r.status==='listened').length,failed:all.filter(r=>!['completed','timeout','missed','listened'].includes(r.status)).length}];}))}));
 }finally{abort.abort();gateway?.stop();facade?.dispose?.();await db.end();}
