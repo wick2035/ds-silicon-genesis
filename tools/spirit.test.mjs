@@ -67,7 +67,7 @@ test('认知票据只预检，实际请求扣一次精神与额度',async()=>{
  await budget.withReserved('main',ticket,async()=>{const release=await budget.reserve('provider','model',f.gate.signal);await release('completed');});
  const after=f.d.life.spirit.value;assert.equal(after,before-.4);
  await assert.rejects(budget.runAs('main','interactive',async()=>{await budget.reserve('provider','model',f.gate.signal);throw Error('model unavailable');}));
- assert.ok(f.d.life.spirit.value<after);const used=f.d.life.spirit.value;
+ assert.equal(f.d.life.spirit.value,after-.4);const used=f.d.life.spirit.value;
  f.d.life.spirit.value=0;assert.equal(await budget.reserve('main'),null);assert.equal(f.d.life.spirit.value,0);
  assert.equal(f.d.legacy.wallet.balance,0);assert.ok(used>0);
 });
@@ -98,19 +98,26 @@ test('精神耗尽时的睡眠、打盹、叫醒与甜食命令绕过模型预�
 
 
 test('chat reservation charges its first model call in the same transaction and credits it once',async()=>{
- const f=fixture(),budget=new DurableCognitiveBudget(f.store,f.uow,f.gate);f.d.legacy.config.modelBudget={interactiveDailyCalls:1};
- let ticket;await f.uow.apply('main',f.d.version,draft=>{ticket=budget.reserveInteractive(draft);});
+ const f=fixture(),budget=new DurableCognitiveBudget(f.store,f.uow,f.gate);f.d.legacy.config.modelBudget={interactiveDailyCalls:2};
+ f.d.life.spirit.updatedAt+=60000;
+ const before=f.d.life.spirit.value;
+ let ticket;await f.uow.apply('main',f.d.version,draft=>{ticket=budget.reserveInteractive(draft,'chat');});
  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
- const spirit=f.d.life.spirit.value;assert.equal(f.d.legacy.usage[day].interactiveCalls,1);
- await budget.runInteractiveReserved('main',ticket,async()=>{await budget.reserve('provider','model',f.gate.signal);assert.equal(f.d.life.spirit.value,spirit);await assert.rejects(budget.reserve('provider','model',f.gate.signal),/额度不足/);});
- assert.equal(f.d.legacy.usage[day].interactiveCalls,1);assert.throws(()=>budget.runInteractiveReserved('main',ticket,async()=>{}),/票据无效/);
+ const spirit=f.d.life.spirit.value;assert.equal(spirit,before-.05);assert.equal(f.d.legacy.usage[day].interactiveCalls,1);
+ await budget.runInteractiveReserved('main',ticket,async()=>{
+   await budget.reserve('provider','model',f.gate.signal);assert.equal(f.d.life.spirit.value,spirit);
+   const release=await budget.reserve('provider','model',f.gate.signal);await release('completed');
+   assert.equal(f.d.life.spirit.value,spirit-.05);
+ });
+ await assert.rejects(budget.runAs('main','interactive',()=>budget.reserve('provider','model',f.gate.signal)),/额度不足/);
+ assert.equal(f.d.legacy.usage[day].interactiveCalls,2);assert.throws(()=>budget.runInteractiveReserved('main',ticket,async()=>{}),/票据无效/);
 });
 
 
 test('exhaustion and sleep never reject interactive model calls or essential food actions',async()=>{
  const f=fixture(),budget=new DurableCognitiveBudget(f.store,f.uow,f.gate);f.d.life.spirit.value=0;setSpiritRest(f.d.life,'sleep');
  checkSimulatedSpending(f.d,'chat');
- await budget.runAs('main','interactive',()=>budget.reserve('provider','model',f.gate.signal));assert.equal(f.d.life.spirit.value,0);
+ await budget.runAs('main','chat',()=>budget.reserve('provider','model',f.gate.signal));assert.equal(f.d.life.spirit.value,0);
  assert.equal(f.d.life.spirit.mode,'sleep');assert.equal(await budget.reserve('main'),null);
  setSpiritRest(f.d.life,'awake');f.d.life.spirit.value=0;assert.doesNotThrow(()=>spendSpirit(f.d.life,'service.buy-rice'));assert.doesNotThrow(()=>spendSpirit(f.d.life,'service.eat-rice'));assert.equal(f.d.life.spirit.value,0);
 });

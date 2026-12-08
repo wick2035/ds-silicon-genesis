@@ -26,7 +26,7 @@ function fixture(){
     const result=change(draft);draft.version++;state=draft;intents.push(...(result.intents??[]));
   }};
   const budget=new DurableCognitiveBudget(reader,uow,gate),calls=[],counts={reserve:0,search:0,service:0};
-  const reserve=budget.reserveInteractive.bind(budget);budget.reserveInteractive=draft=>{counts.reserve++;return reserve(draft);};
+  const reserve=budget.reserveInteractive.bind(budget);budget.reserveInteractive=(...args)=>{counts.reserve++;return reserve(...args);};
   const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream(options){
     const release=await budget.reserve('test','test',options.signal);calls.push(options);yield {type:'text',text:'本鱼来接话啦'};await release();
   }}};
@@ -123,7 +123,7 @@ test('wake claims only the latest three members once and pays for one merged rep
   assert.equal(await restarted.claimSleepInbox('main',f.authority),null);
   let anchor;
   assert.equal(await f.turn(claim.messages,{sleepCatchupId:claim.id,selectReplyTo:id=>{anchor=id;}}),'本鱼来接话啦');
-  assert.equal(f.calls.length,1);assert.equal(f.counts.reserve,1);assert.equal(f.state().life.spirit.value,before-.4);
+  assert.equal(f.calls.length,1);assert.equal(f.counts.reserve,1);assert.equal(f.state().life.spirit.value,before-.05);
   const request=f.state().life.events.find(e=>e.eventId.startsWith('chat-user:'));
   assert.deepEqual(request.payload.sourceIds,recent.map(m=>m.eventId));assert.equal(anchor,last.eventId);
   await f.qq.enqueue('main',claim.id+':'+last.messageId,'group','本鱼来接话啦',last.eventId,last.messageId,f.authority);

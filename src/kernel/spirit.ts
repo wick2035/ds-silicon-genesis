@@ -54,6 +54,7 @@ export function setSpiritRest(life:Life,mode:Spirit['mode'],now=Date.now()):void
 }
 export function spiritCost(kind:string):number {
   if(['body.sleep','body.wake','service.sweet','farm.buy-seeds','service.buy-rice','service.cook-rice','service.eat-rice','qq.send'].includes(kind)||kind.startsWith('care.'))return 0;
+  if(kind==='chat')return .05;
   if(kind==='learning.observe'||kind==='image.observe')return 4*CONSUMPTION_MULTIPLIER;
   if(kind==='labor.step')return 2*CONSUMPTION_MULTIPLIER;
   if(kind==='body.activity')return CONSUMPTION_MULTIPLIER;
@@ -70,7 +71,7 @@ export function spendSpirit(life:Life,kind:string,now=Date.now(),forcedLabor=fal
 }
 
 /** User-initiated conversation remains possible when exhausted; fatigue is retained. */
-export function spendConversationSpirit(life:Life,now=Date.now()):number {
-  const s=advanceSpirit(life,now),cost=spiritCost('thought')*fatigueMultiplier(s,now);
+export function spendConversationSpirit(life:Life,now=Date.now(),kind:'chat'|'thought'='thought'):number {
+  const s=advanceSpirit(life,now),cost=spiritCost(kind)*fatigueMultiplier(s,now);
   s.value=clamp(s.value-cost);return cost;
 }

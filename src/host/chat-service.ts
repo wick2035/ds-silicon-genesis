@@ -143,7 +143,7 @@ export class CanonicalChat {
         legacy.chatTurns[id]={fingerprint,status:'completed',reply,at:Date.now(),sources:[userId]};
         return {reply};
       }
-      if(!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft);legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
+      if(!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft,'chat');legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
     },true);
     void initialCommit.catch(()=>reservationAbort.abort());
     const initial=await Promise.race([initialCommit,prepared]);
@@ -330,7 +330,7 @@ export class CanonicalChat {
         if(group&&tooLong()){output='<qq-silent/>';meme=undefined;}
       };
       phase='generate';
-      const generateReply=modelTicket?this.budget.runInteractiveReserved(input.petId,modelTicket,generate):this.budget.runAs(input.petId,'interactive',generate);
+      const generateReply=modelTicket?this.budget.runInteractiveReserved(input.petId,modelTicket,generate):this.budget.runAs(input.petId,'chat',generate);
       await generateReply;
       phase='publish';
       const thought=extractThought(output);output=thought.reply;
