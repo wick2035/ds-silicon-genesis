@@ -60,6 +60,46 @@
       video.pet-video.is-front {
         opacity: 1;
       }
+      .pet-collapse {
+        display: none;
+        position: absolute;
+        left: 18%;
+        bottom: 7%;
+        width: 64%;
+        transform-origin: 78% 100%;
+      }
+      .pet-collapse img {
+        display: block;
+        width: 100%;
+        transform-origin: 50% 100%;
+      }
+      .is-unconscious .pet-stage > :not(.pet-collapse, .pet-hit),
+      .is-unconscious .pet-bubble {
+        visibility: hidden;
+      }
+      .is-unconscious .pet-hit {
+        cursor: default;
+      }
+      .is-unconscious .pet-collapse {
+        display: block;
+        animation: pet-collapse 380ms cubic-bezier(.37, .03, .72, .78) both;
+      }
+      .is-unconscious .pet-collapse img {
+        animation: pet-shallow-breath 4.6s ease-in-out 380ms infinite;
+      }
+      @keyframes pet-collapse {
+        0% { transform: translateY(-32%) rotate(23deg); }
+        76% { transform: translateY(1%) rotate(-1.5deg); }
+        100% { transform: none; }
+      }
+      @keyframes pet-shallow-breath {
+        0%, 100% { transform: scaleY(1); }
+        40% { transform: scaleY(1.015); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .is-unconscious .pet-collapse,
+        .is-unconscious .pet-collapse img { animation: none; }
+      }
       .pet-hit {
         position: absolute;
         pointer-events: auto;

@@ -207,7 +207,7 @@ Object.assign(PetSprite.prototype, {
    * @param state - `{ sleeping: true, start, loop, end }` 或 `{ sleeping: false }`。
    */
   setSleep(state) {
-    if (!state) return;
+    if (!state || this.unconscious) return;
     if (this.priorityCare) { this.deferredCareSleep = state; return; }
     if (state.sleeping && (this.throwRef != null || this.sleepReportPending && !this.sleeping)) return;
     const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;

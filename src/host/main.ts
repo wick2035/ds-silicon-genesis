@@ -397,7 +397,7 @@ export async function main():Promise<void> {
         observeCommits(reactToWorksite);
         validateWhisperSurface=(surface?:string)=>{const params=new URLSearchParams({pet:petId,...(surface?{surface}:{})});if(!deps.requirePet(params,()=>helpers.readAllConfig(deps.configPaths),{surface:true}).ok)throw Error('当前显示端不可用');};
         resolveWhisperImage=async(name:string,surface?:string)=>{const key=name.trim();if(!key||key.length>120||/[\/\\:\x00-\x1f]/.test(key)||key==='.'||key==='..')throw Error('表情名称无效');const params=new URLSearchParams({pet:petId,...(surface?{surface}:{})});const who=deps.requirePet(params,()=>helpers.readAllConfig(deps.configPaths),{surface:true});if(!who.ok)throw Error('当前显示端不可用');const memes=who.conf?.memes;if(!memes||!Object.hasOwn(memes,key)||typeof memes[key]!=='string'||!memes[key].trim())throw Error('表情不在当前素材池');for(const dir of deps.memeDirsFor(who.entry)){try{const base=await realpath(dir),file=await realpath(join(dir,key+'.png')),rel=relative(base,file);if(!rel||rel==='..'||rel.startsWith('..'+(process.platform==='win32'?'\\':'/'))||isAbsolute(rel))continue;const info=await stat(file);if(info.isFile())return key;}catch{}}throw Error('表情图片不可用');};
-        const sync=(state:any)=>{if(state.petId!==petId)return;const sleeping=isUnconscious(state.humanity)||projectBody(state).body.sleeping;
+        const sync=(state:any)=>{if(state.petId!==petId)return;const sleeping=!isUnconscious(state.humanity)&&projectBody(state).body.sleeping;
           if(sleeping && !deps.sleep.sleeping(petId)) {
             const who=deps.requirePet(new URLSearchParams({pet:petId}),()=>helpers.readAllConfig(deps.configPaths));
             const names=who.ok?helpers.pickSleepNames(who.conf.animations):null;

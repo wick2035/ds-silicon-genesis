@@ -36,7 +36,7 @@ export function projectDesktopWorld(envelope:DesktopWorldState, now=Date.now()) 
   const labor=projectLabor(p);
   const unconscious=isUnconscious(envelope.humanity);
   const soft={scenes:Object.entries(SOFT_SCENES).map(([id,s])=>({id,label:s.label,pose:s.pose})),current:p.world?.soft?.current?.expires>now?p.world.soft.current:null};
-  const world={...(p.world||{}),command:null,soft,activity:null,body:h.body||null,...(unconscious?{unconscious}:{}),sleeping:unconscious||!!(h.sleeping||h.resting),confirmedSleep:unconscious||envelope.humanity.sleeping===true,space:p.space||null,paused:envelope.life.constraints.paused,actions:{...BODY_ACTIONS,drink:['喝水','喝水'],pet:['点击回应-挠痒咯咯笑','被摸摸'],soothe:['点击回应-害羞惊讶','被安慰'],accompany:['待机呼吸休闲','安静陪伴']},affect:deriveAffect(h),services:service,labor};
+  const world={...(p.world||{}),command:null,soft,activity:null,body:h.body||null,unconscious,sleeping:!unconscious&&!!(h.sleeping||h.resting),confirmedSleep:!unconscious&&envelope.humanity.sleeping===true,space:p.space||null,paused:envelope.life.constraints.paused,actions:{...BODY_ACTIONS,drink:['喝水','喝水'],pet:['点击回应-挠痒咯咯笑','被摸摸'],soothe:['点击回应-害羞惊讶','被安慰'],accompany:['待机呼吸休闲','安静陪伴']},affect:deriveAffect(h),services:service,labor};
   return {...world,chatActive:hasRunningChat(envelope,now)};
 }
 

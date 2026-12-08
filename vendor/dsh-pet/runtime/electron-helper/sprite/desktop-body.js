@@ -5,15 +5,15 @@
   const phonePose='待机呼吸休闲';
   const sulkPose='点击回应-傲娇生气', tailSlap='用鲸鱼尾巴拍打地面';
   const affectBlocked=(sprite,w)=>!w||w.paused||w.sleeping||w.activity||w.soft?.current||w.labor?.current?.status==='working'||
-    sprite.sleeping||sprite.frozen||sprite.bodyProtected||sprite.phoneUsing||sprite.bodyExecuting||sprite.dragState.active||sprite.playback||
+    sprite.sleeping||sprite.unconscious||sprite.frozen||sprite.bodyProtected||sprite.phoneUsing||sprite.bodyExecuting||sprite.dragState.active||sprite.playback||
     w.command&&['queued','running'].includes(w.command.status);
   // Spoken words live in the serialized chat. The overhead bubble is thought only.
   proto.showWhisper=function(...args){if(this.renderingInnerThought)return old.whisper.apply(this,args);};
   proto.showInnerThought=function(text){if(Date.now()<(this.careBubbleUntil||0))return;this.renderingInnerThought=true;try{return this.showWhisper(text,undefined,undefined,6500,false);}finally{this.renderingInnerThought=false;}};
   proto.showCareReaction=function(text,duration=12000,anim=false){this.careBubbleUntil=Date.now()+duration;this.renderingInnerThought=true;const play=anim===true&&!this.sleeping&&!this.bodyExecuting&&!this.bodyProtected&&!this.phoneUsing&&!this.dragState?.active&&!this.playback&&this.animations?.events?.whisper?.length>0;try{return this.showWhisper(text,undefined,undefined,duration,play);}finally{this.renderingInnerThought=false;}};
-  proto.playIdle=function(...args){if(this.bodyProtected || this.bodyExecuting || this.phoneUsing || this.lifeScene)return;if(this.playAngerPose()||this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
+  proto.playIdle=function(...args){if(this.unconscious || this.bodyProtected || this.bodyExecuting || this.phoneUsing || this.lifeScene)return;if(this.playAngerPose()||this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
   proto.switchTo=function(name,...args){
-    if(this.priorityCare)return;
+    if(this.unconscious||this.priorityCare)return;
     const sleepAsset=this.sleeping&&name===this.sleepSet?.[this.sleepPhase];
     if(!sleepAsset&&this.bodyProtected&&name!=='工作状态-垂头叹气冒汗')return;
     if(!sleepAsset&&this.phoneUsing&&!this.bodyProtected&&name!==phonePose)return;
@@ -97,26 +97,52 @@
     if(on){this.cancelBody?.();this.stopMove();this.switchTo(phonePose,false);this.showInnerThought('这个小问题，我想自己弄明白……');}
     else if(!this.bodyProtected&&!this.sleeping)this.playIdle();
   };
+  proto.syncCollapsePose=function(unconscious){
+    if(unconscious===!!this.unconscious)return;
+    this.unconscious=unconscious;
+    this.el.classList.toggle('is-unconscious',unconscious);
+    if(!unconscious)return;
+
+    this.cancelLifeScene?.();
+    this.cancelBody?.();
+    this.onPointerUp();
+    this.stopThrow();
+    this.stopMove();
+    this.stopPainReaction?.();
+    this.sleeping=false;
+    this.sleepPhase=null;
+    this.sleepSet=null;
+    this.restAction=null;
+    this.deferredCareSleep=null;
+    this.pending=null;
+    if(this.playback){
+      this.reportPlayback(this.playback,'cancelled','superseded');
+      this.playback=null;
+    }
+    // Take both video layers out of the composition so an old sleep frame cannot flash on rescue.
+    for(const video of [this.videoA,this.videoB]){
+      video.onended=null;
+      video.pause();
+      video.classList.remove('is-front');
+    }
+  };
   proto.pollBody=async function(){
     if(this.bodyPolling||this.ac.signal.aborted)return;this.bodyPolling=true;
     const throwToken=this.throwToken;
     try{
       const res=await fetch(BASE+'/humanity/companion/world?pet='+encodeURIComponent(this.pet.id),{cache:'no-store',signal:AbortSignal.any([this.ac.signal,AbortSignal.timeout(5000)])});
-      if(!res.ok)return;const data=await res.json(),c=data.world?.command;
-      const unconscious=data.world?.unconscious===true;
-      if(unconscious&&!this.unconscious){
-        this.unconscious=true;
-        this.cancelBody?.();this.onPointerUp();this.stopThrow();this.stopMove();this.stopPainReaction?.();
-      }else if(!unconscious&&this.unconscious){
-        this.unconscious=false;
-        if(data.world?.confirmedSleep===false){
-          this.sleeping=false;this.sleepPhase=null;this.sleepSet=null;this.playIdle();
-        }
-      }
-      if(data.world)this.syncPhoneBody(data.world);
-      if(data.world)this.syncAffectBody(data.world);
+      if(!res.ok)return;
+      const data=await res.json(),world=data.world,c=world?.command;
+      if(!world)return;
+      const unconscious=world.unconscious===true;
+      const revived=this.unconscious&&!unconscious;
+      this.syncCollapsePose(unconscious);
+      if(unconscious){this.affectWorld=world;return;}
+      this.syncPhoneBody(world);
+      this.syncAffectBody(world);
+      if(revived&&!this.pending&&world.confirmedSleep!==true)this.playIdle();
       void this.pollLifeScenes?.();
-      const confirmedSleep=data.world?.confirmedSleep;
+      const confirmedSleep=world.confirmedSleep;
       if(this.restAction&&c?.id!==this.restAction.id&&typeof confirmedSleep==='boolean'&&!this.sleepReportPending){
         this.restAction=null;
         this.sleeping=false;this.sleepPhase=null;this.sleepSet=null;
@@ -136,8 +162,7 @@
         }
       }
       const thought=data.world?.body?.phase!=='well'?data.world?.body?.label:c?.source==='curiosity'?data.world.questions.at(-1)?.text:'';
-      if(!this.unconscious && thought && thought!==this.lastInnerThought){this.lastInnerThought=thought;this.showInnerThought(thought);}
-      if(this.unconscious)return;
+      if(thought && thought!==this.lastInnerThought){this.lastInnerThought=thought;this.showInnerThought(thought);}
       if(c?.source==='silicon-rest'){
         if(this.bodySeen===c.id+':0')return;
         this.bodySeen=c.id+':0';

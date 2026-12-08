@@ -187,6 +187,14 @@ Object.assign(PetSprite.prototype, {
     stage.appendChild(this.videoA);
     stage.appendChild(this.videoB);
     this.initPainVisual(stage);
+    const collapse = document.createElement('div');
+    collapse.className = 'pet-collapse';
+    const portrait = document.createElement('img');
+    portrait.alt = '';
+    portrait.draggable = false;
+    portrait.src = '../../assets/body-unconscious.webp';
+    collapse.appendChild(portrait);
+    stage.appendChild(collapse);
     stage.appendChild(this.hit);
     this.el.appendChild(this.bubble);
     this.el.appendChild(this.tip);

@@ -310,11 +310,49 @@ app.whenReady().then(async () => {
   }
   assert.equal(whispers.size, 0);
 
+  const collapseArt = () => run(`(() => {
+    const pose = document.querySelector('.pet-collapse');
+    const image = pose.querySelector('img');
+    const sprite = sprites[0];
+    return getComputedStyle(image).visibility === 'visible' && image.naturalWidth > 0 && image.getBoundingClientRect().width > 0 &&
+      !sprite.sleeping && !sprite.restAction && [sprite.videoA, sprite.videoB].every(video =>
+        video.paused && getComputedStyle(video).visibility === 'hidden');
+  })()`);
+  world.confirmedSleep = world.sleeping = true;
+  await playing('睡觉-循环');
+  const oldSleepReports = sleepingReports, oldWakeReports = wakeReports;
+  world.unconscious = true;
+  world.confirmedSleep = world.sleeping = false;
+  await waitFor(collapseArt, '昏迷姿势已替换睡眠视频');
+  assert.ok(await run(`document.querySelector('.pet-collapse img').getAnimations().some(animation =>
+    animation.animationName === 'pet-shallow-breath')`));
+  await run(`sprites[0].postSleepAction('sleep'); sprites[0].postSleepAction('wake')`);
+  assert.ok(await collapseArt());
   win.webContents.debugger.attach();
+  if (process.env.SILICON_COLLAPSE_CAPTURE) {
+    await delay(400);
+    const clip = await run(`(() => {
+      const {x, y, width, height} = document.querySelector('.pet-collapse').getBoundingClientRect();
+      return {x: x - 12, y: y - 12, width: width + 24, height: height + 24, scale: 1};
+    })()`);
+    const {data} = await win.webContents.debugger.sendCommand('Page.captureScreenshot', {clip});
+    fs.writeFileSync(process.env.SILICON_COLLAPSE_CAPTURE, Buffer.from(data, 'base64'));
+  }
+  world.unconscious = false;
+  await playing('待机呼吸休闲');
+  assert.equal(await collapseArt(), false);
+  assert.equal(sleepingReports, oldSleepReports);
+  assert.equal(wakeReports, oldWakeReports);
+
   await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
     features: [{name: 'prefers-reduced-motion', value: 'reduce'}],
   });
   await waitFor(() => run(`matchMedia('(prefers-reduced-motion: reduce)').matches`), '减少动态效果');
+  world.unconscious = true;
+  await waitFor(collapseArt, '减少动态效果时仍显示昏迷姿势');
+  assert.equal(await run(`document.querySelector('.pet-collapse').getAnimations({subtree:true}).length`), 0);
+  world.unconscious = false;
+  await playing('待机呼吸休闲');
   await wake();
   await playing('待机呼吸休闲');
   assert.equal((await current()).scene, undefined);

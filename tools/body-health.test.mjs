@@ -9,6 +9,7 @@ import {advanceBodyHealth,bodyHealthView,configureBodyEnvironment,enterBodyShelt
 import {createBodyCare} from '../dist/host/body-care.js';
 import {CanonicalHumanityAdapter,describeHumanitySnapshot} from '../dist/host/humanity-adapter.js';
 import {projectBody} from '../dist/host/body-projection.js';
+import {projectDesktopWorld} from '../dist/host/legacy-snapshot.js';
 import {CanonicalChat} from '../dist/host/chat-service.js';
 import {checkFarmBody} from '../dist/host/farm-scene.js';
 import {createWorksite} from '../dist/host/worksite.js';
@@ -253,6 +254,8 @@ test('unconscious work and ordinary wake are blocked, and an episode is rescued 
   assert.equal(f.view.collapseSeconds,60);
   f.advance(1);
   assert.equal(f.view.status,'unconscious');
+  const {unconscious,sleeping,confirmedSleep}=projectDesktopWorld(f.state,f.now);
+  assert.deepEqual({unconscious,sleeping,confirmedSleep},{unconscious:true,sleeping:false,confirmedSleep:false});
   const locks=[];
   const care=createBodyCare(f.uow,id=>locks.push(id),()=>f.now);
   await care.observe(f.state);

@@ -55,7 +55,7 @@ Object.assign(PetSprite.prototype, {
   },
 
   showPainReaction(speed, duration, impactStage) {
-    if (!this.painStage || this.priorityCare || this.sleeping || document.hidden) return false;
+    if (!this.painStage || this.priorityCare || this.sleeping || this.unconscious || document.hidden) return false;
     this.painStage.classList.add('is-crying');
     if (impactStage) this.painStage.dataset.impactStage = impactStage;
     else delete this.painStage.dataset.impactStage;
@@ -82,7 +82,7 @@ Object.assign(PetSprite.prototype, {
 
   syncPainState(state) {
     // Keep the recorded injury while the care animation owns the visible body.
-    if (this.careVisual || this.throwRef != null) return;
+    if (this.careVisual || this.unconscious || this.throwRef != null) return;
     if (this.sleeping) {
       if (state.sleeping===true) this.pendingBoundaryPain = 0;
       this.stopPainReaction();
