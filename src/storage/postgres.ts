@@ -85,7 +85,7 @@ export class PostgresKernelStore implements KernelStore {
         growth:{stopAt:at('legacy','growth','stopAt')}
       },humanity:{
         helperReady:at('humanity','helperReady'),restrained:at('humanity','restrained'),
-        sleeping:at('humanity','sleeping'),restingUntil:at('humanity','restingUntil')
+        sleeping:at('humanity','sleeping'),restingUntil:at('humanity','restingUntil'),health:at('humanity','health')
       },life:{
         constraints:{paused:at('life','constraints','paused')===true},
         ...(mode?{spirit:{mode}}:{}),

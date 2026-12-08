@@ -3,6 +3,82 @@ const card=(title,description,body,cls='')=>`<section class="card ${cls}"><h2>${
 const stats={stamina:'体力',energy:'精力',satiety:'饱腹',hydration:'水分',comfort:'舒适',pain:'痛苦',stress:'压力',security:'安全感',affection:'亲密'};
 const button=(op,value,label,extra='')=>`<button type="button" class="secondary" data-companion="${op}" data-value="${esc(value)}" ${extra}>${esc(label)}</button>`;
 const field=(name,label,value,min,max)=>`<label class="companion-field"><span>${esc(label)}</span><input name="${name}" type="number" min="${min}" max="${max}" step="1" value="${esc(value)}" required></label>`;
+const temperatureChoices={cool:'偏冷 · 14°C',moderate:'适中 · 23°C',hot:'炎热 · 37°C'};
+const humidityChoices={dry:'干燥 · 30%',moderate:'适中 · 50%',humid:'潮湿 · 85%'};
+const bodyGrades={'健全':'well','轻伤':'mild','受损':'injured','重伤':'severe','危重':'critical'};
+const careOptions=(choices,selected)=>Object.entries(choices).map(([id,label])=>`<option value="${id}"${id===selected?' selected':''}>${label}</option>`).join('');
+
+export function renderBodyHealth(health,detailed=false){
+  if(!health)return '';
+  const {status,label,warmth,moisture,feel,wetness,reasons=[],sheltered,settings}=health;
+  const needsCare=status==='warning'||status==='critical';
+  const detail=status==='unconscious'?'她会等你回来，随时可以抢救。':
+    health.collapseSeconds!==undefined?`多个核心器官已衰竭，约 ${Math.max(1,Math.ceil(health.collapseSeconds/60))} 分钟后昏迷。`:
+    status==='recovering'?(health.recoveryMinutes>0?`还需休养至少 ${health.recoveryMinutes} 分钟，器官达到 60 后可恢复工作。`:'器官仍在恢复，全部达到 60 后可继续工作。'):
+    sheltered?'她在桌面休养区，离开后会恢复桌面环境设置。':'';
+  const button=status==='unconscious'&&health.unconsciousId?`<button class="primary body-rescue" type="button" data-body-operation="body-rescue" data-episode="${esc(health.unconsciousId)}">抢救</button>`:
+    needsCare&&!sheltered?'<button class="primary" type="button" data-body-operation="body-shelter" data-sheltered="true">帮她避险</button>':
+    status==='stable'&&sheltered?'<button class="secondary" type="button" data-body-operation="body-shelter" data-sheltered="false">结束休养</button>':'';
+  const summary=`<div class="body-health-summary">
+    <div class="body-health-state"><span class="body-health-label">${esc(label)}</span><span>${esc(health.exposure)}</span></div>
+    <dl class="body-health-senses"><div><dt>冷热</dt><dd>${esc(warmth)} <span>${esc(feel)}°C 体感</span></dd></div><div><dt>干湿</dt><dd>${esc(moisture)} <span>${esc(wetness)} / 100</span></dd></div></dl>
+  </div>`;
+  const alert=detail||reasons.length||button?`<div class="body-health-alert"><div>${reasons.length?`<p>${reasons.map(esc).join('、')}</p>`:''}${detail?`<p>${esc(detail)}</p>`:''}</div>${button}</div>`:'';
+  const list=(title,items)=>`<section class="body-health-table"><h3>${title}</h3><ul>${items.map(part=>{
+    const value=Math.max(0,Math.min(100,Number(part.value)||0));
+    return `<li data-grade="${bodyGrades[part.grade]||'well'}"><div class="body-health-part"><strong>${esc(part.label)}</strong><span>${esc(part.grade)}</span><b>${value}<small> / 100</small></b></div>
+      <meter aria-label="${esc(part.label)}健康值" min="0" max="100" value="${value}"></meter>
+      <p>今日最低 ${esc(part.low)}${part.cause?` · 最近受伤 ${esc(part.cause)}`:''}</p></li>`;
+  }).join('')}</ul></section>`;
+  const environment=settings?`<form class="body-health-environment" data-body-environment data-revision="${esc(settings.revision)}">
+    <div><h3>桌面环境</h3>${sheltered?'<p>设置会在结束休养后生效。</p>':health.exposure!=='桌面环境'?'<p>设置会在她回到桌面后生效。</p>':''}</div>
+    <label>温度<select name="temperature">${careOptions(temperatureChoices,settings.temperature)}</select></label>
+    <label>湿度<select name="humidity">${careOptions(humidityChoices,settings.humidity)}</select></label>
+    <button type="submit" class="secondary">保存环境</button>
+  </form>`:'';
+  return `<div class="body-health" data-body-health data-health-status="${esc(status)}">${summary}${alert}
+    <p class="body-health-feedback" role="status"></p>
+    ${detailed?`<div class="body-health-detail">${list('身体部位',health.parts||[])}${list('主要器官',health.organs||[])}</div>${environment}`:''}</div>`;
+}
+
+export function installBodyHealth(view,reload){
+  async function send(panel,button,input){
+    if(panel.getAttribute('aria-busy')==='true'||view.hasAttribute('data-stale'))return;
+    panel.setAttribute('aria-busy','true');
+    button.disabled=true;
+    const feedback=panel.querySelector('.body-health-feedback');
+    delete feedback.dataset.error;
+    feedback.textContent='正在保存…';
+    try{
+      const result=await window.lifeApi.updateCompanion({...input,requestId:crypto.randomUUID()});
+      if(!panel.isConnected)return;
+      await reload();
+      const current=view.querySelector('.body-health-feedback');
+      if(current)current.textContent=result.message;
+    }catch(error){
+      feedback.dataset.error='true';
+      feedback.textContent=error.message||'操作未完成，请重试';
+    }finally{
+      panel.removeAttribute('aria-busy');
+      button.disabled=false;
+    }
+  }
+  view.addEventListener('click',event=>{
+    const button=event.target.closest('[data-body-operation]');
+    if(!button)return;
+    const {bodyOperation:operation,sheltered,episode:episodeId}=button.dataset;
+    const input=operation==='body-rescue'?{operation,episodeId}:{operation,sheltered:sheltered==='true'};
+    void send(button.closest('[data-body-health]'),button,input);
+  });
+  view.addEventListener('submit',event=>{
+    const form=event.target;
+    if(!form.hasAttribute('data-body-environment'))return;
+    event.preventDefault();
+    const fields=new FormData(form);
+    void send(form.closest('[data-body-health]'),event.submitter||form.querySelector('button'),
+      {operation:'body-environment',temperature:fields.get('temperature'),humidity:fields.get('humidity'),expectedRevision:Number(form.dataset.revision)});
+  });
+}
 const status=s=>({pending:'待处理',granted:'已授权',deferred:'暂缓',denied:'已拒绝',revoked:'已撤销',dismissed:'已取消',done:'已完成'}[s]||s||'待处理');
 function budgetCard(learning){
   if(!learning || !Number.isInteger(learning.limit))return card('自主额度','额度记录暂不可用。','', 'full');
@@ -17,12 +93,12 @@ let snapshot;
 const diaryGuard=day=>snapshot.diaryRevisionGuard?{expectedRevision:Number(snapshot.diaries?.[day]?.revision)||0}:{expectedText:snapshot.diaries?.[day]?.text};
 export function renderCompanion(data){
   snapshot=data||{};const h=snapshot.body||{},c=snapshot.config||{},a=snapshot.abilities||{},w=snapshot.wishes||[],diaries=snapshot.diaries||{},persona=snapshot.persona||{};
-  const care=[['feed','喂饭'],['water','喝水'],['pet','摸摸'],['accompany','陪伴'],['play','一起玩'],['soothe','安慰'],['rest','休息'],['wake','叫醒'],['explore','探索']].map(([v,l])=>button('care',v,l)).join('');
+  const care=[['feed','喂饭'],['water','喝水'],['pet','摸摸'],['accompany','陪伴'],['play','一起玩'],['soothe','安慰'],['rest','休息'],['wake','叫醒'],['explore','探索']].map(([v,l])=>button('care',v,l,h.health?.status==='unconscious'?'disabled':'')).join('');
   const abilities=Object.entries(a).map(([id,item])=>`<article class="companion-item"><div><strong>${esc(item.title||id)}</strong><span class="tag">${esc(status(item.status))}</span></div><div class="entry-actions">${[['grant','授权'],['defer','暂缓'],['deny','拒绝'],['revoke','撤销']].filter(([x])=>({grant:'granted',defer:'deferred',deny:'denied',revoke:'revoked'}[x]!==item.status)).map(([x,l])=>button('ability',x,l,`data-id="${esc(id)}"`)).join('')}</div></article>`).join('');
   const wishes=Array.isArray(w)?w.slice().reverse().map(x=>`<article class="companion-item"><div><strong>${esc(x.topic)}</strong><span class="tag">${esc(status(x.status))}</span></div><p>${esc(a[x.ability]?.title||x.ability||'探索')}</p>${x.status==='pending'?`<div class="entry-actions">${button('explore',x.id,'开始探索')}${button('dismiss',x.id,'取消念想')}</div>`:''}</article>`).join(''):'';
   const entries=Object.entries(diaries).sort(([a],[b])=>b.localeCompare(a)).map(([day,d])=>`<details class="diary-entry"><summary>${esc(day)}</summary><form data-companion-form="diary" data-date="${esc(day)}"><textarea name="text" maxlength="5000" required>${esc(d.text||'')}</textarea><div class="entry-actions"><button class="primary" type="submit">保存日记</button>${button('delete-diary',day,'删除日记')}</div></form></details>`).join('');
   const versions=(persona.versions||[]).filter(v=>!v.reverted).slice().reverse().map(v=>`<article class="companion-item"><div><strong>${esc(v.reason||'人格变化')}</strong>${button('rollback',v.id,'回退至此之前')}</div></article>`).join('');
-  return `<div class="grid companion-grid">${budgetCard(snapshot.learning)}${card('好好照顾她','你主动点击的照顾与探索不扣她的饭钱，仍会检查真实状态。',`<div class="care-actions">${care}</div>`,'full')}${card('调整身体状态','只提交改动的指标；其他地方的调整会触发冲突提醒。',`<form data-companion-form="body"><div class="companion-fields">${Object.entries(stats).map(([k,l])=>field(k,l,Math.round(h.stats?.[k]??0),0,100)).join('')}</div><div class="actions"><button class="primary">保存身体调整</button></div></form>`,'full')}${card('能力与联网','联网开关和各项能力共同决定能否使用网络。',`<div class="form-row"><div><strong>联网学习</strong><small>${c.networkLearning?'已开启':'已关闭'}</small></div>${button('network',String(!c.networkLearning),c.networkLearning?'关闭联网':'开启联网')}</div><div class="companion-list">${abilities||'<p class="card-sub">暂无能力信息</p>'}</div>`,'two-thirds')}${card('成长节奏','调整认知与自动整理，不会替她虚构经历。',`<form data-companion-form="config"><label class="check-line"><input type="checkbox" name="intelligenceEnabled" ${c.intelligenceEnabled?'checked':''}> 启用自定义聪明程度</label><label class="check-line"><input type="checkbox" name="diaryEnabled" ${c.diaryEnabled?'checked':''}> 自动整理日记</label><div class="companion-fields">${field('intelligence','聪明程度',c.intelligence??70,0,100)}${field('riceAppeal','白饭吸引力 %',c.riceAppeal??100,100,500)}${field('exploration.dailyRuns','每日探索次数',c.exploration?.dailyRuns??10,0,10)}${field('exploration.dailySearches','每日联网搜索次数',c.exploration?.dailySearches??20,0,20)}${field('exploration.dailyModelCalls','探索模型次数',c.exploration?.dailyModelCalls??20,0,20)}${field('learning.dailyModelCalls','自主模型每日次数',c.learning?.dailyModelCalls??20,0,80)}${field('begging.minRounds','请求饭钱最少轮数',c.begging?.minRounds??3,1,30)}${field('begging.maxRounds','请求饭钱最多轮数',c.begging?.maxRounds??5,1,30)}${field('begging.intervalMinutes','请求间隔（分钟）',c.begging?.intervalMinutes??10,10,1440)}${field('begging.hourlyMax','每小时请求上限',c.begging?.hourlyMax??4,0,4)}</div><div class="actions"><button class="primary">保存设置</button></div></form><div class="form-row"><div><strong>人格变化</strong><small>${persona.frozen?'已冻结':'允许随经历变化'}</small></div>${button('freeze',String(!persona.frozen),persona.frozen?'恢复变化':'冻结变化')}</div>${versions?`<details><summary>查看人格变化记录</summary>${versions}</details>`:''}`,'third')}${card('念想','记录好奇的事，获得授权后可发起探索。',`<form data-companion-form="wish" class="wish-form"><label>想知道什么<input name="topic" maxlength="120" required placeholder="写下你想和她一起弄明白的问题"></label><label>使用能力<select name="ability">${Object.entries(a).map(([id,x])=>`<option value="${esc(id)}">${esc(x.title||id)}</option>`).join('')}</select></label><button class="primary">添加念想</button></form><div class="companion-list">${wishes||'<p class="card-sub">还没有念想。</p>'}</div>`,'two-thirds')}${card('记住一件事','明确告诉她需要记住的内容。',`<form data-companion-form="memory"><label class="companion-text-label">内容<textarea name="text" maxlength="350" required placeholder="写下想让她记住的事"></textarea></label><div class="actions"><button class="primary">添加记忆</button></div></form>`,'third')}${card('日记与整理','手动整理需要真实经历和可用模型，可能消耗模拟饭钱。',`<div class="care-actions">${button('job','diary','整理今日日记')}${button('job','reflect','整理成长反思')}</div><form data-companion-form="diary-job" class="diary-job"><label>指定日期 <input type="date" name="date" required></label><button class="secondary">整理这天的日记</button></form><div class="diary-list">${entries||'<p class="card-sub">还没有日记。</p>'}</div>`,'full')}</div>`;
+  return `<div class="grid companion-grid">${h.health?card('身体健康','当前体感和今天的健康记录',renderBodyHealth(h.health,true),'full companion-health-card'):''}${budgetCard(snapshot.learning)}${card('好好照顾她','你主动点击的照顾与探索不扣她的饭钱，仍会检查真实状态。',`<div class="care-actions">${care}</div>`,'full')}${card('调整身体状态','只提交改动的指标；其他地方的调整会触发冲突提醒。',`<form data-companion-form="body"><div class="companion-fields">${Object.entries(stats).map(([k,l])=>field(k,l,Math.round(h.stats?.[k]??0),0,100)).join('')}</div><div class="actions"><button class="primary">保存身体调整</button></div></form>`,'full')}${card('能力与联网','联网开关和各项能力共同决定能否使用网络。',`<div class="form-row"><div><strong>联网学习</strong><small>${c.networkLearning?'已开启':'已关闭'}</small></div>${button('network',String(!c.networkLearning),c.networkLearning?'关闭联网':'开启联网')}</div><div class="companion-list">${abilities||'<p class="card-sub">暂无能力信息</p>'}</div>`,'two-thirds')}${card('成长节奏','调整认知与自动整理，不会替她虚构经历。',`<form data-companion-form="config"><label class="check-line"><input type="checkbox" name="intelligenceEnabled" ${c.intelligenceEnabled?'checked':''}> 启用自定义聪明程度</label><label class="check-line"><input type="checkbox" name="diaryEnabled" ${c.diaryEnabled?'checked':''}> 自动整理日记</label><div class="companion-fields">${field('intelligence','聪明程度',c.intelligence??70,0,100)}${field('riceAppeal','白饭吸引力 %',c.riceAppeal??100,100,500)}${field('exploration.dailyRuns','每日探索次数',c.exploration?.dailyRuns??10,0,10)}${field('exploration.dailySearches','每日联网搜索次数',c.exploration?.dailySearches??20,0,20)}${field('exploration.dailyModelCalls','探索模型次数',c.exploration?.dailyModelCalls??20,0,20)}${field('learning.dailyModelCalls','自主模型每日次数',c.learning?.dailyModelCalls??20,0,80)}${field('begging.minRounds','请求饭钱最少轮数',c.begging?.minRounds??3,1,30)}${field('begging.maxRounds','请求饭钱最多轮数',c.begging?.maxRounds??5,1,30)}${field('begging.intervalMinutes','请求间隔（分钟）',c.begging?.intervalMinutes??10,10,1440)}${field('begging.hourlyMax','每小时请求上限',c.begging?.hourlyMax??4,0,4)}</div><div class="actions"><button class="primary">保存设置</button></div></form><div class="form-row"><div><strong>人格变化</strong><small>${persona.frozen?'已冻结':'允许随经历变化'}</small></div>${button('freeze',String(!persona.frozen),persona.frozen?'恢复变化':'冻结变化')}</div>${versions?`<details><summary>查看人格变化记录</summary>${versions}</details>`:''}`,'third')}${card('念想','记录好奇的事，获得授权后可发起探索。',`<form data-companion-form="wish" class="wish-form"><label>想知道什么<input name="topic" maxlength="120" required placeholder="写下你想和她一起弄明白的问题"></label><label>使用能力<select name="ability">${Object.entries(a).map(([id,x])=>`<option value="${esc(id)}">${esc(x.title||id)}</option>`).join('')}</select></label><button class="primary">添加念想</button></form><div class="companion-list">${wishes||'<p class="card-sub">还没有念想。</p>'}</div>`,'two-thirds')}${card('记住一件事','明确告诉她需要记住的内容。',`<form data-companion-form="memory"><label class="companion-text-label">内容<textarea name="text" maxlength="350" required placeholder="写下想让她记住的事"></textarea></label><div class="actions"><button class="primary">添加记忆</button></div></form>`,'third')}${card('日记与整理','手动整理需要真实经历和可用模型，可能消耗模拟饭钱。',`<div class="care-actions">${button('job','diary','整理今日日记')}${button('job','reflect','整理成长反思')}</div><form data-companion-form="diary-job" class="diary-job"><label>指定日期 <input type="date" name="date" required></label><button class="secondary">整理这天的日记</button></form><div class="diary-list">${entries||'<p class="card-sub">还没有日记。</p>'}</div>`,'full')}</div>`;
 }
 
 export function installCompanion(view,reload,isActive){

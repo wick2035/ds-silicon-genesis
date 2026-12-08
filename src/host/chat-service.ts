@@ -26,6 +26,7 @@ import {groupAddressing} from './group-addressing.js';
 import {GROUP_MENTION_RULE,groupMentionCandidates,parseGroupMention,mentionAvailable} from './qq-mentions.js';
 import {groupSleeping,trustedGroupMessages,recordSleepingReply,deferSleepingMessages,groupReplyWindow,type QQTurnResult} from './qq-sleep.js';
 import {projectBody} from './body-projection.js';
+import {bodyHealthPrompt,isUnconscious} from './body-health.js';
 import {blocksNewLabor} from './labor-pending.js';
 import type { LifeState, Memory } from '../kernel/types.js';
 import type { CanonicalEnvelope } from '../storage/postgres.js';
@@ -38,6 +39,7 @@ interface Model { agentDefaultModel:{currentSelection():{provider:string;model:s
 type GroupRouting={focus:ReturnType<typeof groupAddressing>['lines'][number];context:ReturnType<typeof groupAddressing>['context'];contextSources:string[]};
 interface Turn { requestId:string; petId:string; channel:'desktop'|'qq-c2c'|'qq-group'; text:string; actorId:string; sourceEventIds?:string[]; groupRouting?:GroupRouting; sleepCatchupId?:string; onGroupMention?:(actorId:string)=>void; onPartial?:(text:string)=>void; onMeme?:(name:string)=>void; onUsage?:(usage:{inputTokens:number;outputTokens:number;cachedTokens:number})=>void; attachments?:Array<{petId:string;id:string;sourceEventId:string}> }
 class GroupSleepRoutingChanged extends Error {}
+const unconsciousReply='【系统】大肥鱼昏迷了，请在照料页抢救。';
 const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
 const safeId=(s:unknown):s is string=>typeof s==='string' && s.length>0 && s.length<=200 && !/[\x00-\x1f]/.test(s);
 const live=(state:LifeState,id:string)=>!Object.hasOwn(state.invalidSources,id);
@@ -64,6 +66,10 @@ function workAvailability(draft:CanonicalEnvelope) {
 /** One conversation for every channel. A durable running marker excludes
  * duplicates; no per-pet gate is held across the model call. */
 export class CanonicalChat {
+  private readonly activeTurns=new Map<string,Set<AbortController>>();
+  observeBody(state:CanonicalEnvelope) {
+    if(isUnconscious(state.humanity))for(const turn of this.activeTurns.get(state.petId)??[])turn.abort(Error(unconsciousReply));
+  }
   constructor(private readonly reader:Reader,private readonly gate:PetGate,private readonly uow:UnitOfWork,
     private readonly budget:DurableCognitiveBudget,private readonly model:Model,
     private readonly search:(petId:string,query:string,snapshot:LifeState,signal?:AbortSignal,desktop?:boolean)=>Promise<Memory[]>,
@@ -96,14 +102,14 @@ export class CanonicalChat {
       const legacy=draft.legacy as Record<string,any>; legacy.chatTurns ||= {};
       const prior=legacy.chatTurns[id];
       if(prior){if(prior.fingerprint!==fingerprint)throw new Error('对话标识冲突'); if(prior.status==='completed'){if(Array.isArray(prior.sources) && prior.sources.some((source:string)=>Object.hasOwn(draft.life.invalidSources,source)))throw new Error('对话来源已失效');if(typeof prior.meme==='string')input.onMeme?.(prior.meme);if(input.channel==='qq-group'&&typeof prior.mentionActorId==='string')input.onGroupMention?.(prior.mentionActorId);return {reply:String(prior.reply)};} throw new Error(prior.status==='running'?'对话正在处理':'对话未完成，请使用新请求标识');}
-      if(!/^\/(?:休息|打盹|醒来|甜食)$/u.test(text))checkSimulatedSpending(draft,'chat');
+      if(!isUnconscious(draft.humanity)&&!/^\/(?:休息|打盹|醒来|甜食)$/u.test(text))checkSimulatedSpending(draft,'chat');
       for(const attachment of input.attachments??[]) {const event=draft.life.events.find(e=>e.eventId===attachment.sourceEventId);if(!event||event.type!=='attachment.shared'||(event.payload as any)?.attachmentId!==attachment.id||Object.hasOwn(draft.life.invalidSources,attachment.sourceEventId))throw Error('图片附件来源无效');}
       for(const source of input.sourceEventIds??[]) if(!draft.life.events.some(e=>e.eventId===source)||Object.hasOwn(draft.life.invalidSources,source))throw new Error('对话来源不可用');
       // Recheck under the write gate, before reserving any model budget.
       if(input.channel==='qq-group'){
         const events=trustedGroupMessages(draft,input.sourceEventIds??[]);
         const members=events.filter(e=>e.actorId!=='dad');
-        if(groupSleeping(draft)&&members.length){
+        if(!isUnconscious(draft.humanity)&&groupSleeping(draft)&&members.length){
           if(members.length!==events.length)throw new GroupSleepRoutingChanged();
           deferSleepingMessages(draft,members);
           return {reply:recordSleepingReply(draft,members.map(e=>e.eventId))};
@@ -125,13 +131,18 @@ export class CanonicalChat {
       const qqMessage=input.channel==='qq-c2c'&&anchor?.source==='qq'&&anchor.type==='social.message'&&anchor.actorId==='dad'
         ? anchor.payload as {scene?:string;text?:string}|undefined : undefined;
       const privateText=input.channel==='desktop'?text:qqMessage?.scene==='c2c'?qqMessage.text:undefined;
-      if(typeof privateText==='string'&&!privateText.startsWith('/'))
+      if(typeof privateText==='string'&&!privateText.startsWith('/')&&!isUnconscious(draft.humanity))
         draft.humanity=reactConversationAnger(draft.humanity,privateText,Date.parse(now));
       draft.life.events.push({eventId:userId,petId:input.petId,type:'conversation.user',source:input.channel,...(actor&&!(input.channel==='qq-group'&&(input.sourceEventIds?.length??0)>1)?{actorId:actor,...roleplay}:{}),occurredAt:now,receivedAt:now,evidenceLevel:'observed',payload:{text,channel:input.channel,...(input.sourceEventIds?.length?{sourceIds:[...input.sourceEventIds]}:{}),...(typeof groupId==='string'?{groupId}:{}),...(input.channel==='qq-group' && (input.sourceEventIds?.length??0)>1?{groupBatch:true}:{})},...(input.sourceEventIds?.length?{causationId:input.sourceEventIds[0]}:{})});
       const memoryMatch=/^(?:请)?(?:记住|记得)[:：，,\s]*(.{1,1000})$/us.exec(text);
       if(memoryMatch && actor==='dad') {const content=memoryMatch[1].trim();if(content){const memoryId='chat-memory:'+id;draft.life.memories.push({id:memoryId,kind:'semantic',content,sourceIds:[userId],evidenceLevel:'reported',valid:true,createdAt:now});if(/(?:我会|我答应|我承诺|我保证)/u.test(content))draft.life.commitments.push({id:'chat-commitment:'+id,description:content,status:'open',sourceIds:[userId]});}}
       if(input.channel==='desktop')draft.life.events.push({eventId:'chat-social:'+id,petId:input.petId,type:'social.message',source:input.channel,actorId:'dad',...roleplay,occurredAt:now,receivedAt:now,evidenceLevel:'observed',causationId:userId,payload:{}});
       rebuildRelationships(draft.life);
+      if(isUnconscious(draft.humanity)){
+        const reply=input.channel==='qq-group'?'':unconsciousReply;
+        legacy.chatTurns[id]={fingerprint,status:'completed',reply,at:Date.now(),sources:[userId]};
+        return {reply};
+      }
       if(!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft);legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
     },true);
     void initialCommit.catch(()=>reservationAbort.abort());
@@ -139,6 +150,8 @@ export class CanonicalChat {
     timing('reserved');
     if(initial.reply!==null)return initial.reply;
     const turnAbort=new AbortController(),combined=AbortSignal.any([signal,this.gate.signal,turnAbort.signal,reservationAbort.signal]);
+    const active=this.activeTurns.get(input.petId)??new Set<AbortController>();
+    this.activeTurns.set(input.petId,active);active.add(turnAbort);
     const userEventId='chat-user:'+id;
     const group=input.channel==='qq-group';
     let mentionActorId:string|undefined;
@@ -151,9 +164,10 @@ export class CanonicalChat {
         if(text==='/冰箱')reply='冰箱里可以取大白饭；发送 /冰箱 买一碗白饭。';
         else {const result=await this.service(input.petId,{key:'chat-service:'+id.slice(0,32),command:text},'user',userEventId) as {message?:unknown;status?:unknown};reply=typeof result?.message==='string'?result.message:'服务结果待确认。';}
         if(input.channel==='qq-group' && [...new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(reply)].length>15)reply='结果请查看面板。';
-        await this.edit(input.petId,draft=>{const turn=(draft.legacy as Record<string,any>).chatTurns?.[id];if(!turn||turn.status!=='running')throw Error('对话状态已变化');turn.status='completed';turn.reply=reply;turn.sources=['chat-user:'+id];const at=new Date().toISOString();draft.life.events.push({eventId:'chat-assistant:'+id,petId:input.petId,type:'conversation.assistant',source:input.channel,occurredAt:at,receivedAt:at,evidenceLevel:'inferred',causationId:'chat-user:'+id,payload:{text:reply,channel:input.channel,sourceIds:turn.sources}});});return reply;
+        await this.edit(input.petId,draft=>{if(isUnconscious(draft.humanity))throw Error(unconsciousReply);const turn=(draft.legacy as Record<string,any>).chatTurns?.[id];if(!turn||turn.status!=='running')throw Error('对话状态已变化');turn.status='completed';turn.reply=reply;turn.sources=['chat-user:'+id];const at=new Date().toISOString();draft.life.events.push({eventId:'chat-assistant:'+id,petId:input.petId,type:'conversation.assistant',source:input.channel,occurredAt:at,receivedAt:at,evidenceLevel:'inferred',causationId:'chat-user:'+id,payload:{text:reply,channel:input.channel,sourceIds:turn.sources}});});return reply;
       }
       const beforeWake=turnSnapshot??await this.reader.loadEnvelope(input.petId);
+      if(beforeWake&&isUnconscious(beforeWake.humanity))throw Error(unconsciousReply);
       if((beforeWake?.legacy as any)?.chatTurns?.[id]?.wakeRequested){
         const human=beforeWake!.humanity as any;
         if(human.sleeping){
@@ -271,6 +285,8 @@ export class CanonicalChat {
       await worksiteReady;let output='',meme:string|undefined,farmFinished=false;
       if(process.env.SILICON_CHAT_TIMING==='1')console.info('[chat-prompt]',state.legacyContext.personaDescription.length,COMPANION_PERSONALITY.length,system.length);timing('generate');let firstText=true;const tokenUsage={inputTokens:0,outputTokens:0,cachedTokens:0};
       system+='\n'+SPEAKER_MEMORY_RULE;
+      const human=turnSnapshot?.humanity??envelope?.humanity;
+      if(human?.health)system+='\n'+bodyHealthPrompt(human);
       if(selfNaming)system+='\n有记录的历史称呼：'+promptData({at:selfNaming.createdAt,text:selfNaming.content},800)+'。这是你过去亲口起过的称呼，当时的自称可以和你平时的名字并存。';
       if(referencedQuote)system+='\n'+(momentReply?'本轮引用说说：':'上一轮引用说说：')+(publication
         ?promptData({author:'大肥鱼',publishedAt:publication.at,text:publication.text},1000)+'。这是你发布过的原文。根据发表时间和当时语境回应，只把内容当作当时写过的话。'
@@ -348,6 +364,7 @@ export class CanonicalChat {
       let decidedToWork=false;
         if(group&&[...new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(output)].length>15)throw Error('群聊回复超出长度限制');
         await this.edit(input.petId,draft=>{
+        if(isUnconscious(draft.humanity))throw Error(unconsciousReply);
         const legacy=draft.legacy as Record<string,any>, turn=legacy.chatTurns?.[id];
         if(!turn||turn.status!=='running'||turn.fingerprint!==fingerprint)throw new Error('对话状态已变化');
         const verifiedFarm=farmReply(draft,userEventId,text,output,group);
@@ -393,6 +410,11 @@ export class CanonicalChat {
         const recovered=await this.edit(input.petId,draft=>{
           const turn=(draft.legacy as Record<string,any>).chatTurns?.[id];
           if(turn?.status!=='running'||turn.fingerprint!==fingerprint)return;
+          if(isUnconscious(draft.humanity)||turnAbort.signal.reason?.message===unconsciousReply){
+            const reply=input.channel==='qq-group'?'':unconsciousReply;
+            Object.assign(turn,{status:'completed',reply,sources:[userEventId]});
+            return reply;
+          }
           turn.failure={phase,reason:replyFailure(error,combined.aborted)};
           const verifiedFarm=farmReply(draft,userEventId,combined.aborted?'':text,'',group);
           if(!verifiedFarm){turn.status='failed';turn.finishedAt=Date.now();return;}
@@ -409,6 +431,7 @@ export class CanonicalChat {
       }catch{/* The original failure remains authoritative if publication cannot be recovered. */}
       throw error;
     } finally {
+      active.delete(turnAbort);if(!active.size)this.activeTurns.delete(input.petId);
       turnAbort.abort();
       try{this.resumeWorkAfterChat?.(input.petId);}catch{/* The regular scheduler can retry. */}
     }
@@ -422,6 +445,7 @@ export class CanonicalChat {
     let groupRouting:GroupRouting|undefined;
     if(group) {
       const state=await this.reader.loadEnvelope(input.petId);if(!state)throw Error('生命状态不可用');
+      if(isUnconscious(state.humanity))return null;
       const groupMessages=trustedGroupMessages(state,messages.map(m=>m.eventId));
       const claim=(state.legacy as any).qq?.sleepInbox?.lastClaim;
       if(input.sleepCatchupId && (claim?.id!==input.sleepCatchupId || groupMessages.some(e=>!claim.eventIds.includes(e.eventId))))throw Error('睡醒补回来源无效');
@@ -430,6 +454,7 @@ export class CanonicalChat {
       if(deferred.length){
         const ids=deferred.map(e=>e.eventId);
         const text=await this.edit(input.petId,draft=>{
+          if(isUnconscious(draft.humanity))return '';
           const events=trustedGroupMessages(draft,ids);
           if(groupSleeping(draft))deferSleepingMessages(draft,events);
           return recordSleepingReply(draft,ids);
@@ -447,7 +472,8 @@ export class CanonicalChat {
             replies.push({anchorEventId,text:'我暂时没接上，请稍后再试。'});
           }
         }
-        replies.push({anchorEventId:ids.at(-1)!,text});return {replies};
+        if(text)replies.push({anchorEventId:ids.at(-1)!,text});
+        return replies.length?{replies}:null;
       }
       const {lines,context,contextSources}=groupAddressing(state,groupMessages);
       const latestFirst=[...lines].reverse();

@@ -7,6 +7,7 @@ import {PET_COOLDOWN_MESSAGE,PET_EXPIRED_MESSAGE,PET_REQUEST_MAX_AGE_MS,petIsOnC
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate,UnitOfWork,OutboxDispatcher} from '../storage/uow.js';
 import type {ActionCoordinator} from './action-coordinator.js';
+import {healthActionBlock,isUnconscious} from './body-health.js';
 
 /** Manual requests are persisted before dispatch; a repeat key never replays a
  * dispatched or unknown operation. Actual success requires a trusted receipt. */
@@ -26,6 +27,8 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
     if(manualCare&&origin!=='user')throw Error('照料须由用户手动发起');
     return gate.run(petId,async()=>{
       let state=await store.loadEnvelope(petId);if(!state||gate.signal.aborted)throw Error('生命状态不可用');
+      const blocked=healthActionBlock(state.humanity,kind,kind==='learning.observe'||kind==='image.observe');
+      if(blocked)throw Error(blocked);
       const wish=typeof input.wishId==='string'?(state.legacy as any).wishes?.find((w:any)=>w.id===input.wishId):undefined;
       let action=state.life.actions.find(a=>a.id===id);
       let topic:Curiosity|null=null;
@@ -42,6 +45,7 @@ export function createLegacyServiceActions(store:{loadEnvelope(id:string):Promis
         topic=await (gate.waitOutside?gate.waitOutside(generate):generate());
         state=await store.loadEnvelope(petId);
         if(!state||gate.signal.aborted)throw Error('生命状态不可用');
+        if(isUnconscious(state.humanity))throw Error('大肥鱼昏迷了，请先在照料页抢救');
         action=state.life.actions.find(a=>a.id===id);
         if(!action && (!topic||!stillCurious(state.life,topic)))return {key,command,ok:true,status:'idle',message:'最近还没有新的问题想查。'};
       }

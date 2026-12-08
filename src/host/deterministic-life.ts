@@ -14,6 +14,7 @@ import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate,UnitOfWork,OutboxDispatcher} from '../storage/uow.js';
 import type {ActionCoordinator} from './action-coordinator.js';
 import {randomUUID} from 'node:crypto';
+import {isUnconscious,workHealthBlock} from './body-health.js';
 
 const REST_RETRY_MS=120000;
 
@@ -30,7 +31,7 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
       const current=await reader.loadEnvelope(petId);
       if(!current || signal.aborted || current.life.constraints.paused || tokenHeld(petId))return false;
       const freshHuman=current.humanity as Record<string,any>;
-      if(freshHuman.restrained || freshHuman.helperReady!==true || freshHuman.sleeping)return false;
+      if(freshHuman.restrained || freshHuman.helperReady!==true || freshHuman.sleeping || workHealthBlock(freshHuman))return false;
       const legacy=current.legacy as Record<string,any>;
       if(farmVisit(current) || legacy.worksite?.inside || !current.life.constraints.capabilities.some(c=>c.name==='token.pickup' && c.enabled))return false;
       const existing=current.life.actions.find(a=>a.actionType==='token.pickup' && ['PENDING','DISPATCHED'].includes(a.status));
@@ -59,7 +60,7 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
     });
     if(signal.aborted)return;
     const human=await humanity.get(petId);
-    if(signal.aborted||await runWorksite(petId,signal,allowAutonomous))return;
+    if(signal.aborted||isUnconscious(human)||await runWorksite(petId,signal,allowAutonomous))return;
     if(signal.aborted || !allowAutonomous || human.restrained || human.helperReady!==true)return;
     const resting=await reader.loadEnvelope(petId);
     if(!resting||resting.life.constraints.paused||farmVisit(resting))return;
@@ -136,7 +137,7 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
     return gate.run(petId,async()=>{
       const current=await reader.loadEnvelope(petId),pet=current?.legacy as Record<string,any>|undefined;
       if(!current||!pet?.worksite?.inside)return false;
-      if(signal.aborted||farmVisit(current))return true;
+      if(signal.aborted||farmVisit(current)||workHealthBlock(current.humanity))return true;
       const forced=hasForcedWork(current);
       if(!forced&&allowAutonomous&&reviewingWork(current))return true;
       if(!forced && pet.worksite.workState!=='stopped' && !hasLaborResources(current)){

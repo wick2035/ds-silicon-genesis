@@ -1,5 +1,6 @@
 import type { BodyProjection, CanonicalEnvelope } from '../storage/postgres.js';
 import {actHumanity} from '../../vendor/dsh-pet/src/host/humanity.mjs';
+import {bodyFear,bodyHealthView} from './body-health.js';
 
 /** Rest is not physical sleep; an awake, hungry pet can accept a meal. */
 export function projectActionBody(envelope: Readonly<CanonicalEnvelope>, projection: ReturnType<BodyProjection>, actionType: string) {
@@ -31,12 +32,14 @@ export const projectBody: BodyProjection = (envelope: Readonly<CanonicalEnvelope
   const interaction = Number.isFinite(human.lastInteraction) ? human.lastInteraction : human.updatedAt;
   const satisfied = Number.isFinite(human.satisfaction?.curiosity) ? human.satisfaction.curiosity : 0;
   const injury = human.injury && Number.isFinite(human.injury.guardUntil) && human.updatedAt < human.injury.guardUntil;
+  const health = human.health ? bodyHealthView(human) : undefined;
   return {
     body:{energy,stamina,hunger:100-satiety,hydration,comfort,pain,
+      ...(health ? {health} : {}),
       sleeping:human.sleeping === true || (Number.isFinite(human.restingUntil) && human.updatedAt < human.restingUntil),
       // The renderer must explicitly report release; absent observation cannot authorize movement.
       restrained:human.helperReady !== true || human.restrained !== false, injured:!!injury || pain >= 16},
-    emotions:{joy:number(emotions.joy),sadness:number(emotions.sadness),anger:number(emotions.anger),fear:number(emotions.fear),love:number(emotions.love),aversion:number(emotions.aversion),longing:number(emotions.longing),
+    emotions:{joy:number(emotions.joy),sadness:number(emotions.sadness),anger:number(emotions.anger),fear:Math.max(number(emotions.fear),bodyFear(human)),love:number(emotions.love),aversion:number(emotions.aversion),longing:number(emotions.longing),
       // Existing humanity calls these desires; expose the same deterministic cues without inventing histories.
       curiosity:clamp(26+energy*.4-stress*.3-pain*.2-satisfied),
       loneliness:clamp(18+Math.max(0,human.updatedAt-interaction)/3600000*4+pain*.12+(100-security)*.12)}

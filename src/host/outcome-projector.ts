@@ -11,6 +11,7 @@ import { rebuildRelationships } from '../kernel/index.js';
 import { actHumanity, advanceHumanity, reactHumanity } from '../../vendor/dsh-pet/src/host/humanity.mjs';
 import type { CanonicalEnvelope } from '../storage/postgres.js';
 import type { ExecutionReceipt, OutboxIntent } from '../storage/uow.js';
+import {recordWorkHeat} from './body-health.js';
 
 type Obj = Record<string, any>;
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
@@ -162,7 +163,7 @@ export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, r
       const next=advanceHumanity(human,at),effort=laborEffort(e),contract=pet.labor?.contracts?.find((c:Obj)=>c.id===params.contractId);
       if(contract&&(e.forcedLabor===true||(interrupted?.id===params.commandId&&interrupted?.forcedLabor===true)||contract.forced))forcedEffort(draft,contract,next,human,effort,e,intent,occurredAt,sourceEventId);
       else {next.stats.stamina=Math.max(-100,next.stats.stamina-effort*.08);next.stats.energy=Math.max(-100,next.stats.energy-effort*.045);next.stats.satiety=clamp(next.stats.satiety-effort*.015);}
-      draft.humanity=next;return;
+      draft.humanity=next;recordWorkHeat(draft,at,effort);return;
     }
     const cmd = pet.world?.command, contract = pet.labor?.contracts?.find((value: Obj) => value.id === params.contractId);
     assert(contract && contract.status === 'working' && cmd && cmd.source === 'labor' && cmd.id === params.commandId && cmd.labor?.id === contract.id && cmd.labor.trip === contract.done && e.commandId === cmd.id && e.index === cmd.index && e.surface === cmd.surface && e.played === true && finite(e.x) && finite(cmd.labor.x) && Math.abs(e.x - cmd.labor.x) <= .045 && ['queued','running'].includes(cmd.status), '搬砖回执与当前动作不匹配');
@@ -198,6 +199,7 @@ export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, r
       }
       next.serviceActions = {...human.serviceActions,[`labor-effort:${intent.id}`]:{ok:true,at,action:'labor-effort',seconds:e.effortSeconds,intensity:e.intensity}};
       draft.humanity = next;
+      recordWorkHeat(draft,at,effort);
     }
     if(cmd.index===1&&cmd.labor.leg==='deliver'&&!contract.forced&&pet.worksite?.inside&&pet.worksite.strategyDecisionId){
       recordWorkOutcome(draft,pet.worksite.strategyDecisionId,sourceEventId,hasLaborResources(draft)||contract.done===contract.trips,occurredAt);

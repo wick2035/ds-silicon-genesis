@@ -1,5 +1,6 @@
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {LifeState,ActionProposal} from '../kernel/types.js';
+import {workHealthBlock} from './body-health.js';
 
 export function hasLaborResources(draft:CanonicalEnvelope):boolean {
   const stats=(draft.humanity as any).stats;
@@ -7,6 +8,8 @@ export function hasLaborResources(draft:CanonicalEnvelope):boolean {
 }
 export function laborBlockReason(draft:CanonicalEnvelope):string|undefined {
   const human=draft.humanity as any,cap=draft.life.constraints.capabilities.find(c=>c.name==='labor.step'&&c.enabled);
+  const blocked=workHealthBlock(human);
+  if(blocked)return blocked;
   if(draft.life.constraints.paused)return '自主活动已暂停';
   if(!cap)return '搬砖能力未启用';
   if(cap.requiresPermission&&!draft.life.constraints.permissions.includes(cap.requiresPermission))return '搬砖权限未授予';

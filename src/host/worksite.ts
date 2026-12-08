@@ -9,6 +9,7 @@ import {recordWorkChoice,type WorkChoice,type WorkContext} from './work-experien
 import {hasForcedWork} from './forced-labor.js';
 import {uncertainLabor} from './labor-pending.js';
 import {projectLabor} from './legacy-snapshot.js';
+import {isUnconscious,workHealthBlock} from './body-health.js';
 
 type Reader={loadEnvelope(id:string):Promise<CanonicalEnvelope|null>;
   loadWorksite?(id:string):Promise<{legacy:CanonicalEnvelope['legacy'];life:Pick<CanonicalEnvelope['life'],'actions'|'invalidSources'>}|null>};
@@ -33,6 +34,9 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
       if(transition && hasForcedWork(state))throw Error('强制搬砖中，全部搬完后才能离开或拖动');
       await uow.apply(id,state.version,draft=>{
         const pet=draft.legacy as Record<string,any>,site=pet.worksite||={inside:false,forced:false};
+        const blocked=workHealthBlock(draft.humanity);
+        if(blocked&&['enter-forced','enter-voluntary','force-work','request-entry','resume-work','retry-unconfirmed'].includes(action))throw Error(blocked);
+        if(isUnconscious(draft.humanity)&&['drag','touch'].includes(action))throw Error(blocked);
         if(farmVisit(draft) && ['enter-forced','enter-voluntary','force-work','request-entry'].includes(action))throw Error('她在稻田里，请先接她回桌面');
         const eventId='worksite:'+randomUUID();
         let text='';

@@ -18,7 +18,7 @@ function isOverPetHead(sprite, event) {
 Object.assign(PetSprite.prototype, {
   onPointerDown(e) {
     // 只认左键：右键进入拖拽判定会与右键菜单打架
-    if (e.button !== 0) return;
+    if (e.button !== 0 || this.unconscious) return;
     this.cancelBody?.();
     // 占用锁：用户点了或拖了这只宠物 = 用户接管，立刻撤掉第三方占用。这是唯一一处「渲染端 → 宿主」
     // 的锁上报——宿主看不见鼠标，而锁在它手里（/lock/release 的 force 形态）。
@@ -155,6 +155,7 @@ Object.assign(PetSprite.prototype, {
     this.hit.classList.remove('dragging');
     this.stopDragFollow(); // 弹簧跟随立即停（位置定格在实时 this.pos）
     this.syncInputBusy(); // 拖拽结束：交还给常规判定（幂等，非拖拽时多调一次不发 IPC）
+    if(this.unconscious){this.petGestureReady=false;this.dragTrail=[];return;}
     const press = d.petPress;
     this.petGestureReady = Boolean(press && !wasDragging && e?.type === 'pointerup' &&
       e.pointerId === press.id && !this.sleeping && !this.priorityCare && !isOpenShortcut(e) &&
@@ -399,6 +400,7 @@ Object.assign(PetSprite.prototype, {
       if (window.petBridge) window.petBridge.openDshSite(ORIGIN);
       return;
     }
+    if(this.unconscious)return;
     // 积分判定已在 onPointerDown（按下即触发）完成：已触发过就只收手停住，不再播普通点击动画
     if (this.pressScoreFired) {
       this.pressScoreFired = false;

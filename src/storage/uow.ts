@@ -12,13 +12,19 @@ type BodyChange={change:(draft:BodyObservationDraft)=>void;committed?:()=>void;r
 export interface Pool { connect(): Promise<Client> }
 export interface OutboxIntent { id: string; type: string; payload: Record<string, unknown> }
 export interface ExecutionReceipt { status: 'completed'|'failed'|'cancelled'|'unknown'; evidence: Record<string, unknown> }
+export interface BodyClock {
+  advance(draft:BodyObservationDraft, at:number):void;
+  sync(draft:CanonicalEnvelope, at:number):void;
+}
 
 /** Domain functions supplied here must be pure: real effects belong to dispatch. */
 export class UnitOfWork {
   private readonly bodyBatches=new Map<string,BodyChange[]>();
   private readonly listeners=new Set<(draft:CanonicalEnvelope)=>void>();
+  private bodyClock?:BodyClock;
   constructor(private readonly pool: Pool, private readonly gate: PetGate,private readonly archive?:ChatArchiveReader) {}
   onCommit(listener:(draft:CanonicalEnvelope)=>void):()=>void {this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
+  trackBodyClock(clock:BodyClock):void {this.bodyClock=clock;}
 
   async apply(petId: string, expectedVersion: number,
     change: (draft: CanonicalEnvelope) => { intents?: OutboxIntent[] }): Promise<CanonicalEnvelope> {
@@ -71,7 +77,7 @@ export class UnitOfWork {
           const accepted:BodyChange[]=[];
           for(const item of batch){
             const next=batch.length===1?draft:structuredClone(draft);
-            try{item.change(next);draft=next;accepted.push(item);}
+            try{this.bodyClock?.advance(next,Date.now());item.change(next);draft=next;accepted.push(item);}
             catch(error){item.reject(error);}
           }
           if(!accepted.length){await client.query('ROLLBACK');return;}
@@ -124,7 +130,10 @@ export class UnitOfWork {
       const draft=structuredClone(previous);
       if(draft.petId!==petId||!Number.isSafeInteger(expectedVersion))throw new Error('生命状态信封不一致');
       advanceSpirit(draft.life);
+      const at=Date.now();
+      this.bodyClock?.advance(draft,at);
       const {intents = []} = change(draft);
+      this.bodyClock?.sync(draft,at);
       attributeOwnerInputs(draft.life.events.slice(previous.life.events.length),operatorMode(previous));
       if (draft.petId !== petId || draft.version !== expectedVersion) throw new Error('领域操作不得修改身份或版本');
       if (Object.hasOwn(draft.life, 'body') || Object.hasOwn(draft.life, 'emotions')) throw new Error('身体状态只能由身体域保存');

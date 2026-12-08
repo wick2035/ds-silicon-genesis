@@ -20,6 +20,7 @@ import {projectActionBody} from './body-projection.js';
 import {actionFeedback} from './operation-feedback.js';
 import { validateProposal } from '../kernel/index.js';
 import { projectOutcome } from './outcome-projector.js';
+import {advanceBodyHealth,healthActionBlock,isUnconscious,syncBodyExposure} from './body-health.js';
 import type { ActionReceipt, LifeAction, LifeEvent, LifeState } from '../kernel/types.js';
 import type { BodyProjection, CanonicalEnvelope } from '../storage/postgres.js';
 import type { ActionLifecycle, ExecutionReceipt, OutboxIntent } from '../storage/uow.js';
@@ -113,9 +114,12 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
   prepare(draft: CanonicalEnvelope, intent: OutboxIntent): {allowed: boolean; reason?: string} {
     const action = this.action(draft, intent);
     assert(action.status === 'PENDING', '行动不处于待执行状态');
+    if(draft.humanity.health)advanceBodyHealth(draft,this.clock().valueOf());
     const projection = projectActionBody(draft,this.projectBody(draft),action.actionType);
     const state: LifeState = {...draft.life, petId:draft.petId, version:draft.version, ...projection};
     try {
+      const blocked=healthActionBlock(draft.humanity,action.actionType,draft.life.constraints.capabilities.some(c=>c.name===action.actionType&&c.physical));
+      if(blocked)throw Error(blocked);
       if(isAutonomousWork(action.actionType))validateAutonomousWork(draft,action.actionType,this.clock().valueOf());
       // A proposal was accepted earlier. Revalidate it against the locked latest
       // state, not against its historical proposal version.
@@ -226,7 +230,10 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
     const event: LifeEvent = {eventId, petId:draft.petId, type:'action.receipt', source:'outbox',...requestedOperator(draft,action),
       occurredAt:now, receivedAt:now, causationId:receiptId,
       payload:{actionId:action.id, status:outcome,...(action.actionType==='body.activity'?{activity:action.parameters.activity,...(action.parameters.target?{target:action.parameters.target}:{}),...(receipt.evidence.reason?{interruption:receipt.evidence.reason}:{})}:{})}, evidenceLevel:outcome === 'UNKNOWN' ? 'inferred' : 'observed'};
-    projectOutcome(draft, intent, receipt, now, eventId,requestedOperator(draft,action));
+    if(draft.humanity.health)advanceBodyHealth(draft,Date.parse(now));
+    if(!(intent.type==='self.express' && isUnconscious(draft.humanity)))
+      projectOutcome(draft, intent, receipt, now, eventId,requestedOperator(draft,action));
+    syncBodyExposure(draft,Date.parse(now));
     const feedback=actionFeedback(draft,action,outcome);
     Object.assign(event.payload as object,{actionType:action.actionType,...(feedback?{feedback}:{})});
     updateQQ(draft, intent, outcome, receipt.evidence);

@@ -100,6 +100,16 @@
     try{
       const res=await fetch(BASE+'/humanity/companion/world?pet='+encodeURIComponent(this.pet.id),{cache:'no-store',signal:AbortSignal.any([this.ac.signal,AbortSignal.timeout(5000)])});
       if(!res.ok)return;const data=await res.json(),c=data.world?.command;
+      const unconscious=data.world?.unconscious===true;
+      if(unconscious&&!this.unconscious){
+        this.unconscious=true;
+        this.cancelBody?.();this.onPointerUp();this.stopThrow();this.stopMove();this.stopPainReaction?.();
+      }else if(!unconscious&&this.unconscious){
+        this.unconscious=false;
+        if(data.world?.confirmedSleep===false){
+          this.sleeping=false;this.sleepPhase=null;this.sleepSet=null;this.playIdle();
+        }
+      }
       if(data.world)this.syncPhoneBody(data.world);
       if(data.world)this.syncAffectBody(data.world);
       const confirmedSleep=data.world?.confirmedSleep;
@@ -115,7 +125,8 @@
       // Rehydrate a committed sleep after a reconnect or interrupted wake.
       if(confirmedSleep===true&&!this.sleeping&&!this.bodyExecuting&&!this.sleepReportPending&&this.throwRef==null&&this.throwToken===throwToken){const set=(this.animations.sleep||[]).find(s=>s?.start?.length&&s?.loop?.length&&s?.end?.length);if(set){this.sleeping=true;this.sleepSet={start:set.start[0],loop:set.loop[0],end:set.end[0]};this.sleepPhase='loop';this.stopMove();this.stopPainReaction?.();this.switchTo(this.sleepSet.loop,false);}}
       const thought=data.world?.body?.phase!=='well'?data.world?.body?.label:c?.source==='curiosity'?data.world.questions.at(-1)?.text:'';
-      if(thought && thought!==this.lastInnerThought){this.lastInnerThought=thought;this.showInnerThought(thought);}
+      if(!this.unconscious && thought && thought!==this.lastInnerThought){this.lastInnerThought=thought;this.showInnerThought(thought);}
+      if(this.unconscious)return;
       if(c?.source==='silicon-rest'){
         if(this.bodySeen===c.id+':0')return;
         this.bodySeen=c.id+':0';

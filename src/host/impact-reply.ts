@@ -4,6 +4,7 @@ import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {BodyObservationDraft,UnitOfWork} from '../storage/uow.js';
 import type {DurableCognitiveBudget} from './cognitive-budget.js';
 import {runReaction} from './reaction-response.js';
+import {isUnconscious} from './body-health.js';
 
 type Model={agentDefaultModel:{currentSelection():{provider:string;model:string}};llm:{stream(options:unknown):AsyncIterable<any>}};
 export type PrepareImpactReply=(draft:BodyObservationDraft,event:LifeEvent)=>(()=>void)|undefined;
@@ -64,6 +65,6 @@ export function createImpactReplies(budget:DurableCognitiveBudget,model:Model,uo
   };
   return {prepare,observe(state:CanonicalEnvelope){
     const turn=active.get(state.petId);
-    if(turn && Object.hasOwn(state.life.invalidSources,turn.source))turn.controller.abort();
+    if(turn && (isUnconscious(state.humanity)||Object.hasOwn(state.life.invalidSources,turn.source)))turn.controller.abort();
   }};
 }

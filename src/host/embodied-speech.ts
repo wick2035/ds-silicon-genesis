@@ -1,3 +1,4 @@
+import {bodyHealthPrompt,isUnconscious} from './body-health.js';
 import {riceInventory,riceAvailability,validateRiceMeal} from './rice-inventory.js';
 import {cookerFacts} from './rice-cooker.js';
 import {autonomousDecisionKey,repeatedAutonomousAction} from './autonomous-context.js';
@@ -62,10 +63,12 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
   beginWork:(id:string,sourceIds:string[],key:string)=>Promise<unknown>,leaveWork:(id:string)=>Promise<unknown>,enterWork?:(id:string)=>Promise<unknown>,stopWork?:(id:string)=>Promise<unknown>,enterFarm?:(id:string,signal:AbortSignal)=>Promise<unknown>) {
   async function sense(petId:string, excludeEventIds:string[]=[],query='',snapshot?:CanonicalEnvelope){
     const envelope=await reader.loadEnvelope(petId,snapshot);if(!envelope)throw Error('生命状态不可用');
+    if(isUnconscious(envelope.humanity))throw Error('大肥鱼昏迷了，正在等待抢救');
     const events=recentEvents(envelope,e=>
       ['operator.presence','body.observed','body.adjusted','wallet','wallet.spend','body.meal','social.care','interaction','interaction.operation','interaction.worksite','interaction.farm','farm.weather','farm.tended','labor.changed','action.receipt','action.reconciled'].includes(e.type) &&
       !(e.type==='action.receipt' && (e.payload as any)?.status==='UNKNOWN' && envelope.life.actions.some(a=>a.id===(e.payload as any)?.actionId&&a.status!=='UNKNOWN')));
-    return {envelope,context:{感受:humanityPrompt(envelope.humanity),生活:conversationContext({...envelope.life,petId,version:envelope.version} as any,envelope,excludeEventIds),
+    const physical=humanityPrompt(envelope.humanity)+(envelope.humanity.health?'\n'+bodyHealthPrompt(envelope.humanity):'');
+    return {envelope,context:{感受:physical,生活:conversationContext({...envelope.life,petId,version:envelope.version} as any,envelope,excludeEventIds),
       近期真实经历:events.map(e=>({id:e.eventId,at:e.occurredAt,actor:e.roleplayActor==='gpt'?'GPT':e.actorId??'未确认',type:e.type,detail:e.payload})),
       自我认识:selfModelContext(envelope.life,query),当前目标:envelope.life.goals.filter(g=>g.status==='active').slice(-6),精神:envelope.life.spirit,可用能力:envelope.life.constraints.capabilities.filter(c=>c.enabled)}};
   }

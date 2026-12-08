@@ -1,5 +1,5 @@
 import {renderFinance,installFinance} from './finance.js';
-import {renderCompanion,installCompanion} from './companion.js';
+import {renderCompanion,installCompanion,renderBodyHealth,installBodyHealth} from './companion.js';
 import {renderModel,installModel} from './model.js';
 import {memoryGraphMarkup,setupMemoryGraph} from './memory-graph.js';
 import {renderGroupPeople,installGroupPeople} from './group-people.js';
@@ -61,7 +61,7 @@ function growthEvidence(data){
     '多次选择和完成的事，会慢慢形成她的习惯。'),'half');
 }
 function actionList(actions,sources){return rows(actions,a=>`<article class="row"><div><strong>${esc(({'service.buy-rice':'准备饭菜','service.eat-rice':'吃饭','care.feed':'接受喂饭','labor.step':'工作','learning.observe':'查阅资料','image.observe':'观察图片','body.sleep':'休息','body.wake':'醒来','token.pickup':'捡起零花钱'}[a.actionType]||'处理生活事务'))}</strong><p>更新于 ${esc(date(a.updatedAt))}</p>${sourceDetails(a.sourceIds,sources)}</div><span class="tag">${esc(status(a.status))}</span></article>`,'此刻没有待执行的行动。')}
-function bodyCard(body){if(!body)return card('身体状态',empty('身体状态暂不可用。'),'two-thirds');const labels={energy:'精力',stamina:'体力',hunger:'饥饿',hydration:'水分',comfort:'舒适',pain:'痛苦'};const flags=[['sleeping','睡眠中'],['restrained','受限制'],['injured','受伤']].filter(([k])=>body[k]===true).map(([,v])=>v);return card('身体状态',`<div class="metrics body-metrics">${Object.entries(labels).map(([k,v])=>metric(v,body[k])).join('')}</div><p class="state-note">${flags.length?esc(flags.join(' · ')):'没有标记中的身体限制'}</p>`,'two-thirds','身体数值随真实状态更新')}
+function bodyCard(body){if(!body)return card('身体状态',empty('身体状态暂不可用。'),'two-thirds');const labels={energy:'精力',stamina:'体力',hunger:'饥饿',hydration:'水分',comfort:'舒适',pain:'痛苦'};const flags=[['sleeping','睡眠中'],['restrained','受限制'],['injured','受伤']].filter(([k])=>body[k]===true).map(([,v])=>v);return card('身体状态',`${renderBodyHealth(body.health)}<div class="metrics body-metrics">${Object.entries(labels).map(([k,v])=>metric(v,body[k])).join('')}</div><p class="state-note">${flags.length?esc(flags.join(' · ')):'没有标记中的身体限制'}</p>`,'two-thirds','身体数值随真实状态更新')}
 function emotionCard(emotions){if(!emotions)return card('情绪',empty('情绪状态暂不可用。'),'third');const labels={joy:'喜悦',sadness:'悲伤',anger:'愤怒',fear:'害怕',love:'爱',aversion:'厌恶',longing:'思念',curiosity:'好奇',loneliness:'孤独'};return card('情绪',`<div class="emotion-list">${Object.entries(labels).map(([k,v])=>`<div><span>${esc(v)}</span><strong>${esc(num(emotions[k]))}</strong></div>`).join('')}</div>`,'third','此刻的情绪状态')}
 function availableLinks(links){if(!links||typeof links!=='object')return '';const choices=[['chat','打开聊天'],['play','打开桌宠玩法']];const valid=choices.flatMap(([key,label])=>{try{if(typeof links[key]!=='string')return [];const url=new URL(links[key],location.origin);if(url.origin!==location.origin||!['http:','https:'].includes(url.protocol))return [];return [`<a class="secondary link-button" href="${esc(url.href)}">${esc(label)}</a>`]}catch{return []}});return valid.length?`<div class="actions">${valid.join('')}</div>`:''}
 function spiritCard(s){if(!s)return card('精神力',empty('精神状态尚未同步。'),'full');const mode={awake:'醒着',sleep:'睡眠恢复中',nap:'打盹中'}[s.mode]||'状态待确认';const elapsed=s.sleepStartedAt?Math.max(0,(Date.now()-s.sleepStartedAt)/3600000):0;return card('精神力',`<div class="metrics">${metric(mode,s.value)}</div><p class="state-note">${s.mode==='sleep'?`这一觉已睡 ${num(elapsed)} 小时。${s.sleepRecoveryAt?'调整后，精神会从新数值继续恢复。':`睡满 ${num(s.config.sleepHours)} 小时恢复充沛。`}`:s.mode==='nap'?'眯一会儿，慢慢缓过来。打盹不替代整夜睡眠。':`上次睡了 ${num(s.lastSleepHours)} 小时。聊天与行动会消耗精神，连续睡满 ${num(s.config.sleepHours)} 小时回满。`}</p><div class="actions spirit-actions"><button class="secondary" data-spirit="/休息" ${s.mode!=='awake'?'disabled':''}>睡一觉</button><button class="secondary" data-spirit="/打盹" ${s.mode!=='awake'?'disabled':''}>打盹 20 分钟</button><button class="secondary" data-spirit="/醒来" ${s.mode==='awake'?'disabled':''}>叫醒她</button><button class="secondary" data-spirit="/甜食" ${s.mode!=='awake'?'disabled':''}>吃点甜食</button></div><p class="state-note">甜食花费四分之一碗饭的钱，补充少量精神，也会更饿；每 ${num(s.config.sweetCooldownHours)} 小时一次。</p><form id="spirit-adjust-form" class="spirit-adjust"><div class="spirit-adjust-copy"><label for="spirit-value">主动调整精神力</label><p>提高时，她会记得吃了一个金色 token；降低时，她会觉得发生了一些变故。</p></div><div class="spirit-adjust-controls"><input id="spirit-value" type="number" min="0" max="100" step="0.01" value="${esc(num(s.value))}" required aria-describedby="spirit-adjust-result"><button class="primary" type="submit">应用调整</button></div><p id="spirit-adjust-result" role="status"></p></form>`,'full spirit-card')}
@@ -260,6 +260,7 @@ view.addEventListener('submit',async event=>{
 });
 installFinance(view,()=>load(),()=>page==='finance');
 const companionFeedback=installCompanion(view,()=>load('after-companion'),()=>page==='companion');
+installBodyHealth(view,()=>load('after-companion'));
 installModel(view,()=>load(),()=>page==='settings');
 const dialog=document.querySelector('#edit-dialog'),form=document.querySelector('#edit-form'),save=document.querySelector('#edit-save');
 document.querySelector('#open-worksite').addEventListener('click',async event=>{const button=event.currentTarget;button.disabled=true;button.textContent='正在打开…';try{await window.lifeApi.openWorksite();notice.textContent='搬砖工地已打开';notice.hidden=false;}catch(error){notice.textContent=error?.message||'工地窗口暂时无法打开';notice.hidden=false;}finally{button.disabled=false;button.textContent='打开搬砖工地';}});
@@ -327,17 +328,34 @@ async function refreshHeader(){
     if(Number.isSafeInteger(data.version))currentVersion=data.version;
     if(onCurrent&&!view.hasAttribute('data-stale')&&!view.querySelector('#spirit-adjust-form:focus-within')){
       const target=view.querySelector('#current-live');
-      if(target){
+      if(target&&!target.querySelector('[data-body-health]:focus-within,[data-body-health][aria-busy=true]')){
         const holder=document.createElement('div');holder.innerHTML=current(data);
         const fresh=holder.querySelector('#current-live');if(fresh)target.replaceWith(fresh);
       }
     }
   }catch{}
 }
+async function pollCompanionHealth(){
+  const revision=requestId,panel=view.querySelector('[data-body-health]');
+  if(page!=='companion'||!panel||panel.matches(':focus-within,[aria-busy=true]')||view.hasAttribute('data-stale'))return;
+  try{
+    const data=await window.lifeApi.getCompanion();
+    if(page!=='companion'||revision!==requestId||!panel.isConnected||panel.matches(':focus-within,[aria-busy=true]'))return;
+    const holder=document.createElement('div');
+    holder.innerHTML=renderBodyHealth(data.body?.health,true);
+    if(holder.firstElementChild){
+      const next=holder.firstElementChild;
+      if(panel.dataset.healthStatus===next.dataset.healthStatus)
+        next.querySelector('.body-health-feedback').replaceWith(panel.querySelector('.body-health-feedback'));
+      panel.replaceWith(next);
+      for(const button of view.querySelectorAll('[data-companion=care]'))button.disabled=data.body?.health?.status==='unconscious';
+    }
+  }catch{/* The next poll retries. */}
+}
 function pollHeader(){
   if(document.hidden)return;
   void syncOperatorMode();
-  if(!refresh.disabled)void refreshHeader();
+  if(!refresh.disabled){void refreshHeader();void pollCompanionHealth();}
 }
 document.addEventListener('visibilitychange',pollHeader);
 setInterval(pollHeader,30000);

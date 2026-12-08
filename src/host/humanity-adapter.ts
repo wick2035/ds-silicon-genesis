@@ -5,6 +5,7 @@ import { advanceHumanity, describeHumanity, actHumanity, reactHumanity, adjustHu
 import type { CanonicalEnvelope } from '../storage/postgres.js';
 import type { BodyObservationDraft, PetGate, UnitOfWork } from '../storage/uow.js';
 import type {PrepareImpactReply} from './impact-reply.js';
+import {healthActionBlock,isUnconscious,recordBodyContact} from './body-health.js';
 
 interface Reader { loadEnvelope(petId: string): Promise<CanonicalEnvelope | null> }
 type HumanState = Record<string, any>;
@@ -81,6 +82,8 @@ export class CanonicalHumanityAdapter {
     return this.apply(petId, (human, now, draft) => {
       const prior = human.canonicalActions?.[requestId];
       if (prior) { if (prior.action !== action || prior.kind !== 'act') throw new Error('照料标识冲突'); return {state:human,result:{...prior.result,state:describeHumanity(human,now),duplicate:true}}; }
+      const blocked=healthActionBlock(human,action==='wake'?'body.wake':'care.'+action);
+      if(blocked)return {state:human,result:{ok:false,message:blocked}};
       const result = actHumanity(human, action, now,{manualCare:action==='pet'?'complete':''});
       if (!result.ok) return {state:human,result};
       const eventId = `care:${requestId}`, stamp = new Date(now).toISOString();
@@ -98,16 +101,22 @@ export class CanonicalHumanityAdapter {
     return this.observeBody(petId, (human, now, draft) => {
       const prior = human.canonicalActions?.[requestId];
       if (prior) { if (prior.kind !== 'react' || prior.event !== event || !equal(prior.detail, detail)) throw new Error('观察标识冲突'); return {state:human,result:human}; }
+      if(isUnconscious(human))return {state:human,result:human};
       const state = reactHumanity(human, event, now, detail);
       const stamp=new Date(now).toISOString(), actor=['knock','impact'].includes(event) || ['user-throw','user-drag'].includes((detail as any)?.origin)?'dad':undefined;
       const collisionHurt=event==='collision' && state.collision?.at===now && human.collision?.at!==now;
       const payload:{event:string;detail:unknown;impactReply?:true;feeling?:string}={event,detail,...(collisionHurt?{feeling:'撞疼了'}:{})};
       const observation={eventId:'body-observation:'+requestId,petId,type:'body.observed',source:'helper',...(actor?{actorId:actor,...operatorFields(operatorMode(draft))}:{}),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed' as const,payload};
-      if(this.prepareImpact && (event==='knock'||event==='collision')){
+      draft.life.events.push(observation);
+      const hit=state.cooldowns?.['event-'+event]>now && state.cooldowns?.['event-'+event]!==human.cooldowns?.['event-'+event];
+      if(hit && (event==='knock'||event==='collision')){
+        const contact={...draft,humanity:state};
+        recordBodyContact(contact,now,event,detail,observation.eventId);
+      }
+      if(this.prepareImpact && !isUnconscious(state) && (event==='knock'||event==='collision')){
         startReply=this.prepareImpact(draft,observation);
         if(startReply)observation.payload.impactReply=true;
       }
-      draft.life.events.push(observation);
       state.canonicalActions = {...human.canonicalActions, [requestId]:{kind:'react',event,detail}};
       return {state,result:state};
     },()=>startReply?.());

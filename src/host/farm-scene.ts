@@ -1,4 +1,5 @@
 import {operatorMode} from '../kernel/operator-presence.js';
+import {workHealthBlock} from './body-health.js';
 import {randomUUID} from 'node:crypto';
 import type {CanonicalEnvelope,FarmSceneState} from '../storage/postgres.js';
 import type {ExecutionReceipt, OutboxIntent, PetGate, UnitOfWork} from '../storage/uow.js';
@@ -16,6 +17,8 @@ function checkFarmTarget(expected:ActiveCommand['target'], current:ActiveCommand
 }
 
 export function checkFarmBody(state:FarmSceneState, now:number, autonomous:boolean) {
+  const blocked=workHealthBlock(state.humanity);
+  if(blocked)throw Error(blocked);
   checkFarmWeatherForEntry(state);
   const pet = state.legacy as Record<string,any>, human = state.humanity;
   if (pet.worksite?.inside || pet.worksite?.requested || pet.labor?.contracts?.some((c:any)=>c.status==='working' && c.workPermit)) throw Error('她现在在工地或正在忙搬砖');

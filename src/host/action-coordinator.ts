@@ -16,6 +16,7 @@ import type { BodyProjection, CanonicalEnvelope } from '../storage/postgres.js';
 import type { OutboxIntent, UnitOfWork } from '../storage/uow.js';
 import { validateActionParameters } from './action-parameters.js';
 import {projectActionBody} from './body-projection.js';
+import {healthActionBlock} from './body-health.js';
 
 /** Converts an already-persisted proposal into an atomic pending intent. */
 export class ActionCoordinator {
@@ -31,6 +32,8 @@ export class ActionCoordinator {
       const matches = draft.life.actions.filter(action => action.id === actionId);
       if (matches.length !== 1 || matches[0].status !== 'PROPOSED') throw new Error('行动不处于可排队状态');
       const action = matches[0];
+      const blocked=healthActionBlock(draft.humanity,action.actionType,draft.life.constraints.capabilities.some(c=>c.name===action.actionType&&c.physical));
+      if(blocked)throw Error(blocked);
       if(isAutonomousWork(action.actionType))validateAutonomousWork(draft,action.actionType,this.now().valueOf());
       if((draft.legacy as Record<string,any>).worksite?.inside && (action.actionType.startsWith('care.') || ['service.eat-rice','body.sleep','body.wake','token.pickup','body.activity'].includes(action.actionType)))throw Error('她在网页工地里，请先接她回桌面');
       if(farmVisit(draft) && (action.actionType.startsWith('care.') || ['service.eat-rice','body.sleep','body.wake','token.pickup','body.activity'].includes(action.actionType)))throw Error('她在稻田里，请先接她回桌面');

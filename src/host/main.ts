@@ -32,6 +32,8 @@ import {LifeScheduler} from '../scheduler/index.js';
 import {OutboxDispatcher} from '../storage/uow.js';
 import {openLifeStores} from './stores.js';
 import {projectBody} from './body-projection.js';
+import {advanceBodyHealth,isUnconscious,resumeBodyClock,syncBodyExposure} from './body-health.js';
+import {createBodyCare} from './body-care.js';
 import {legacyContext} from './legacy-context.js';
 import {CanonicalHumanityAdapter} from './humanity-adapter.js';
 import {LegacyDomain} from './legacy-domain.js';
@@ -116,6 +118,8 @@ export async function main():Promise<void> {
     const ids=pets.rows.map(row=>String(row.pet_id));
     const petId=ids.includes('main')?'main':ids.length===1?ids[0]:'';
     if(!petId)throw Error('未找到唯一的已迁移宠物');
+    await unitOfWork.applyCurrent(petId,draft=>{resumeBodyClock(draft,Date.now());return {};});
+    unitOfWork.trackBodyClock({advance:advanceBodyHealth,sync:syncBodyExposure});
     await lease.run(petId,async()=>{const state=await store.loadEnvelope(petId),command=(state?.legacy as any)?.world?.command;
       if(state && command && ['queued','running'].includes(command.status))await unitOfWork.apply(petId,state.version,draft=>{
         const legacy=draft.legacy as any,old=legacy.world?.command;
@@ -180,6 +184,7 @@ export async function main():Promise<void> {
     const localRiceActions=['service.buy-rice','service.cook-rice','farm.buy-seeds'];
     const reconcileMeal=mealReconciler(store,receiptJournal);
     const dispatcher=new OutboxDispatcher(lease,executors,lease,new CanonicalActionLifecycle(projectBody),new Map([...localRiceActions.map(kind=>[kind,reconcileRice] as const),['service.eat-rice',reconcileMeal]]),archive);
+    const bodyCare=createBodyCare(unitOfWork,id=>{dispatcher.interrupt(id);commandChannel.cancelPet(id);});
     recoverMeal=async value=>{
       const entry=typeof value?.petId==='string'&&typeof value?.actionId==='string'?receiptJournal.read(value.petId,value.actionId):null;
       if(!entry||entry.receipt.itemId!==value.itemId||entry.receipt.status!==value.status)return false;
@@ -231,6 +236,11 @@ export async function main():Promise<void> {
     const commitObservers=createCommitObservers(),dispatchObservers=createCommitObservers();
     unitOfWork.onCommit(commitObservers.notify);dispatcher.onCommit(dispatchObservers.notify);
     const observeCommits=(observer:Parameters<typeof commitObservers.add>[0])=>{commitObservers.add(observer);dispatchObservers.add(observer);};
+    const observeBody=(draft:Parameters<typeof bodyCare.observe>[0])=>{
+      lease.detach(()=>{void bodyCare.observe(draft)?.catch(error=>console.error('[body] 避险待重试',error));});
+    };
+    observeCommits(observeBody);
+    const initialBody=await store.loadEnvelope(petId);if(initialBody)observeBody(initialBody);
     const memoryIndex=new MemoryIndex(lease,store),embedding=new MemoryEmbedding(lease,store,modelConfig);
     const scheduleMemory=(draft:Parameters<typeof memoryIndex.schedule>[0])=>{memoryIndex.schedule(draft);embedding.schedule(draft);};
     observeCommits(scheduleMemory);
@@ -240,6 +250,7 @@ export async function main():Promise<void> {
     const waitForWorksiteStep=createWorksiteChatWait(store,[unitOfWork,dispatcher]);
     const resumeWorkAfterChat=(id:string)=>{void store.loadEnvelope(id).then(current=>{const pet=current?.legacy as any;if(pet?.worksite?.inside&&(pet.worksite.workState!=='stopped'||pet.worksite.forced===true)&&pet.labor?.contracts?.some((c:any)=>['working','queued'].includes(c.status)&&c.done<c.trips))worksiteWake(id);}).catch(()=>{});};
     const retrieval=new CanonicalMemoryRetrieval(lease,desktopIdle,reranker,memoryIndex,embedding), chat=new CanonicalChat(store,lease,unitOfWork,budget,model,(id,q,snapshot,signal,desktop)=>retrieval.searchSnapshot(snapshot,q,12,{signal,desktop}),(id,key,input)=>domain.laborAction(id,key,input),service,id=>worksiteWake(id),grounding,waitForWorksiteStep,resumeWorkAfterChat);
+    observeCommits(state=>chat.observeBody(state));
     let requestShutdown=()=>{};
     let companionManagement:ReturnType<typeof createCompanionManagement>;
     const loadCommitted=(id:string)=>store.loadCommittedEnvelope(id);
@@ -293,7 +304,7 @@ export async function main():Promise<void> {
     let waitCareResponse:((eventId:string)=>Promise<string|undefined>)|undefined;
     const adapter=createLegacyRequestAdapter({store,gate:lease,domain,humanity,service,development,responses,waitCareResponse:eventId=>waitCareResponse?.(eventId)??Promise.resolve(undefined),interrupt:id=>dispatcher.interrupt(id),tokenSnapshot:id=>tokens.snapshot(id),providers:{search:true,fetch:true,bili:true,image:true,model:true},view:id=>commandChannel.view(id),resolvePet:url=>{
       const selected=url.searchParams.get('pet')||petId;if(selected!==petId)throw Error('宠物不存在');return {petId,name:'大肥鱼'};}});
-    companionManagement=createCompanionManagement(adapter,domain,id=>dispatcher.interrupt(id),loadCommitted);
+    companionManagement=createCompanionManagement(adapter,domain,id=>dispatcher.interrupt(id),loadCommitted,bodyCare);
     const cognitionSpeech={async *stream(options:any){const pool=await memeSource(petId,'whisper');yield* model!.llm.stream({...options,system:options.system+(pool.length?'\n若决定 self.express，可按当前语境自选一张表情，把名称放在 parameters.meme；可以不选，不用图推断实际行动完成。可用名称和画面描述：'+JSON.stringify(pool):'')});}};
     const cognition=new Cognition(createCognitiveModel(cognitionSpeech,()=>model!.agentDefaultModel.currentSelection()),budget,retrieval);
     let publishWhisper:((text:string,image?:string,surface?:string)=>void)|undefined;
@@ -331,13 +342,25 @@ export async function main():Promise<void> {
       assertExclusive:async()=>lease.assertHeld()});
     app=await startStandalone({root,llm:model.llm,ai:{...model,queryBalance:meteredBalance,testConnection:(input:Record<string,unknown>)=>budget.runAs(petId,'interactive',()=>model!.testConnection(input))},agentDefaultModel:model.agentDefaultModel,helperChannel:helper,api,
       hostReady:(deps,helpers)=>{
+        let unconscious=isUnconscious(reactionBaseline.humanity);
+        let healthEventCount=reactionBaseline.life.events.length;
+        const writeSpeech=(leaf:Parameters<typeof deps.state.writePet>[2])=>{
+          if(!unconscious)deps.state.writePet(petId,'say',leaf);
+        };
+        observeCommits(state=>{
+          if(state.petId!==petId)return;
+          unconscious=isUnconscious(state.humanity);
+          const help=state.life.events.slice(healthEventCount).find(event=>event.type==='body.health' && (event.payload as any)?.kind==='help');
+          healthEventCount=state.life.events.length;
+          if(help)writeSpeech({text:(help.payload as any).description,physicalReaction:true,anim:false,duration:9000});
+        });
         memeSource=async(id,mode)=>{const who=deps.requirePet(new URLSearchParams({pet:id}),()=>helpers.readAllConfig(deps.configPaths));return who.ok?readMemeChoices(who.conf,deps.memeDirsFor(who.entry),mode):[];};
         configuredPetIds=()=>{const cfg=helpers.readAllConfig(deps.configPaths),ids=new Set<string>([petId]);if(!cfg||typeof cfg!=='object'||!Object.keys(cfg).length)throw Error('宠物配置不可用');for(const conf of Object.values(cfg) as any[]){if(!Array.isArray(conf?.pets))throw Error('宠物配置结构无效');for(const pet of conf.pets){if(typeof pet?.id!=='string'||!pet.id)throw Error('宠物配置标识无效');ids.add(pet.id);}}return ids;};
-        publishWhisper=(text:string,image?:string,surface?:string)=>{const cfg=helpers.readAllConfig(deps.configPaths);const voiceTo=cfg.main?.voiceEnabled===true&&(surface==='web'||surface==='desktop')?surface:undefined;deps.state.writePet(petId,'say',{text,companionWhisper:true,...((image??replyMemes.get(text))?{image:image??replyMemes.get(text)}:{}),...(voiceTo?{voiceTo}:{})});};
-        const immediateFeedback=createImmediateFeedback(reactionBaseline,createFeedbackLeafPublisher(leaf=>deps.state.writePet(petId,'say',leaf)));
+        publishWhisper=(text:string,image?:string,surface?:string)=>{const cfg=helpers.readAllConfig(deps.configPaths);const voiceTo=cfg.main?.voiceEnabled===true&&(surface==='web'||surface==='desktop')?surface:undefined;writeSpeech({text,companionWhisper:true,...((image??replyMemes.get(text))?{image:image??replyMemes.get(text)}:{}),...(voiceTo?{voiceTo}:{})});};
+        const immediateFeedback=createImmediateFeedback(reactionBaseline,createFeedbackLeafPublisher(leaf=>writeSpeech(leaf)));
         observeCommits(immediateFeedback);
         const impactReplies=createImpactReplies(budget,model!,unitOfWork,lease.signal,persona,
-          (text,preview)=>deps.state.writePet(petId,'say',careReactionLeaf(text,!preview && helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true)));
+          (text,preview)=>writeSpeech(careReactionLeaf(text,!preview && helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true)));
         prepareImpact=(draft,event)=>{
           const start=impactReplies.prepare(draft,event);
           return start && (()=>lease.detach(start));
@@ -345,15 +368,15 @@ export async function main():Promise<void> {
         observeCommits(impactReplies.observe);
         const reactToInteraction=createInteractionReactions(reactionBaseline,
           (id,event,signal,desktop)=>responses(id,desktop?'physical':'interaction',signal,event),
-          (text,desktop)=>deps.state.writePet(petId,'say',desktop?{text,physicalReaction:true,anim:false,duration:6500}:{
+          (text,desktop)=>writeSpeech(desktop?{text,physicalReaction:true,anim:false,duration:6500}:{
             ...careReactionLeaf(text,helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true),
             ...(replyMemes.has(text)?{image:replyMemes.get(text)}:{})
           }),lease.signal);
         observeCommits(state=>lease.detach(()=>reactToInteraction(state)));
         const notifyCompletion=createLaborCompletionNotices(store,petId,(id,event,signal)=>responses(id,'completion',signal,event,{autonomous:true}),
-          text=>deps.state.writePet(petId,'say',{...careReactionLeaf(text,helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true),...(replyMemes.has(text)?{image:replyMemes.get(text)}:{})}),lease.signal);
+          text=>writeSpeech({...careReactionLeaf(text,helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true),...(replyMemes.has(text)?{image:replyMemes.get(text)}:{})}),lease.signal);
         observeCommits(notifyCompletion);notifyCompletion(reactionBaseline);
-        const reactToCare=createCareReactions(reactionBaseline,(id,event,signal)=>responses(id,'care',signal,event),text=>deps.state.writePet(petId,'say',{...careReactionLeaf(text,helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true),...(replyMemes.has(text)?{image:replyMemes.get(text)}:{})}),lease.signal);
+        const reactToCare=createCareReactions(reactionBaseline,(id,event,signal)=>responses(id,'care',signal,event),text=>writeSpeech({...careReactionLeaf(text,helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true),...(replyMemes.has(text)?{image:replyMemes.get(text)}:{})}),lease.signal);
         waitCareResponse=eventId=>reactToCare.wait(eventId);
         observeCommits(reactToCare);
         const reactToWorksite=createWorksiteReactions(reactionBaseline,(id,event,signal)=>responses(id,'worksite',signal,event),async(id,event,text,fallback)=>{
@@ -364,12 +387,12 @@ export async function main():Promise<void> {
               if(fallback){const at=new Date().toISOString();draft.life.events.push({eventId:'worksite-reply:'+event.eventId,petId:id,type:'interaction.feedback',source:'host',occurredAt:at,receivedAt:at,evidenceLevel:'observed',causationId:event.eventId,payload:{text,sourceIds:[event.eventId],fallback:true}});}return {};
             });return valid;});
           // These two manually requested reactions speak even if general chat voice is off.
-          if(published&&!lease.signal.aborted)deps.state.writePet(id,'say',{...careReactionLeaf(text,false),...(replyMemes.has(text)?{image:replyMemes.get(text)}:{}),worksiteReaction:true});
+          if(published&&!lease.signal.aborted)writeSpeech({...careReactionLeaf(text,false),...(replyMemes.has(text)?{image:replyMemes.get(text)}:{}),worksiteReaction:true});
         },lease.signal);
         observeCommits(reactToWorksite);
         validateWhisperSurface=(surface?:string)=>{const params=new URLSearchParams({pet:petId,...(surface?{surface}:{})});if(!deps.requirePet(params,()=>helpers.readAllConfig(deps.configPaths),{surface:true}).ok)throw Error('当前显示端不可用');};
         resolveWhisperImage=async(name:string,surface?:string)=>{const key=name.trim();if(!key||key.length>120||/[\/\\:\x00-\x1f]/.test(key)||key==='.'||key==='..')throw Error('表情名称无效');const params=new URLSearchParams({pet:petId,...(surface?{surface}:{})});const who=deps.requirePet(params,()=>helpers.readAllConfig(deps.configPaths),{surface:true});if(!who.ok)throw Error('当前显示端不可用');const memes=who.conf?.memes;if(!memes||!Object.hasOwn(memes,key)||typeof memes[key]!=='string'||!memes[key].trim())throw Error('表情不在当前素材池');for(const dir of deps.memeDirsFor(who.entry)){try{const base=await realpath(dir),file=await realpath(join(dir,key+'.png')),rel=relative(base,file);if(!rel||rel==='..'||rel.startsWith('..'+(process.platform==='win32'?'\\':'/'))||isAbsolute(rel))continue;const info=await stat(file);if(info.isFile())return key;}catch{}}throw Error('表情图片不可用');};
-        const sync=(state:any)=>{if(state.petId!==petId)return;const sleeping=projectBody(state).body.sleeping;
+        const sync=(state:any)=>{if(state.petId!==petId)return;const sleeping=isUnconscious(state.humanity)||projectBody(state).body.sleeping;
           if(sleeping && !deps.sleep.sleeping(petId)) {
             const who=deps.requirePet(new URLSearchParams({pet:petId}),()=>helpers.readAllConfig(deps.configPaths));
             const names=who.ok?helpers.pickSleepNames(who.conf.animations):null;

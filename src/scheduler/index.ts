@@ -93,6 +93,10 @@ export class LifeScheduler {
             const before = await this.kernel.getState(this.options.petId);
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
             await this.options.deterministic.run(this.options.petId, this.controller.signal, { allowAutonomous: !before.constraints.paused });
+            if(before.body.health && (await this.kernel.getState(this.options.petId)).body.health?.status==='unconscious'){
+              await this.options.wakeCoordinator.finish(this.options.petId, claim.cursor, new Date(Date.now() + this.options.intervalSeconds * 1000).toISOString());
+              continue;
+            }
             if(!before.constraints.paused&&this.options.groupConversation){try{await this.options.groupConversation.run(this.options.petId,this.controller.signal);}catch{this.report({status:'degraded',reason:'group_conversation_unavailable'});}}
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
             const resumed=await this.options.resultCoordinator.resume(this.options.petId,this.controller.signal);

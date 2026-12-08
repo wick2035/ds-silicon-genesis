@@ -188,3 +188,53 @@ dialog{border:0;border-radius:20px;padding:28px;width:min(520px,calc(100vw - 40p
 
 #operator-presence{min-inline-size:7em;white-space:nowrap}
 #operator-presence[data-mode="gpt"]{background:#e0f3fb;border-color:#b6dbea;color:#14608a}
+
+.body-health{--health-accent:#1a665d;--health-tint:#edf8f5;margin-top:16px;color:#18334c}
+.body-health[data-health-status=warning],.body-health[data-health-status=recovering]{--health-accent:#80551e;--health-tint:#fff6e8}
+.body-health[data-health-status=critical],.body-health[data-health-status=unconscious]{--health-accent:#922f43;--health-tint:#fff0f2}
+.body-health-summary{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.5fr);align-items:center;gap:18px;padding:16px 18px;background:var(--health-tint);border-radius:12px}
+.body-health-state{display:grid;gap:5px;font-size:12px;color:var(--health-accent)}
+.body-health-label{font-size:18px;font-weight:700;line-height:1.35}
+.body-health-senses{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0}
+.body-health-senses>div{padding-inline-start:14px;border-inline-start:1px solid color-mix(in srgb,var(--health-accent) 23%,transparent)}
+.body-health-senses dt,.body-health-senses dd span{font-size:12px;color:#466478}
+.body-health-senses dd{margin:3px 0 0;font-size:16px;font-weight:700;line-height:1.45}
+.body-health-senses dd span{display:block;font-weight:400;font-variant-numeric:tabular-nums}
+.body-health-alert{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:12px;padding:4px 0}
+.body-health-alert p{margin:0;color:#405d71;font-size:13px;line-height:1.65}
+.body-health-alert p:first-child{color:var(--health-accent)}
+.body-health-alert button{flex:none;min-height:40px}
+.body-health-alert .primary{background:#176b94}
+.body-health-alert .body-rescue{background:#922f43}
+.body-health-feedback{margin:10px 0 0;color:#1a665d;font-size:13px;line-height:1.5}
+.body-health-feedback[data-error=true]{color:#922f43}
+.body-health-feedback:empty{display:none}
+.body-health-detail{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px;margin-top:26px}
+.body-health-table h3,.body-health-environment h3{font-size:14px;font-weight:700;margin:0;color:#23465e}
+.body-health-table ul{list-style:none;padding:0;margin:12px 0 0}
+.body-health-table li{padding:10px 0;border-top:1px solid #e4eef5;--part-color:#357f78}
+.body-health-table li[data-grade=mild],.body-health-table li[data-grade=injured]{--part-color:#94621e}
+.body-health-table li[data-grade=severe],.body-health-table li[data-grade=critical]{--part-color:#922f43}
+.body-health-part{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;align-items:baseline;font-size:13px}
+.body-health-part span{color:var(--part-color);font-size:12px}
+.body-health-part b{text-align:right;min-inline-size:65px;font-variant-numeric:tabular-nums}
+.body-health-part small,.body-health-table li p{color:#466478;font-weight:400;font-size:11px}
+.body-health-table li p{margin:4px 0 0;line-height:1.4}
+.body-health-table meter{appearance:none;display:block;width:100%;height:4px;margin:6px 0 0}
+.body-health-table meter::-webkit-meter-bar{background:#eaf1f5;border:0;border-radius:4px}
+.body-health-table meter::-webkit-meter-optimum-value{background:var(--part-color);border-radius:4px}
+.body-health-environment{display:flex;align-items:end;gap:12px;flex-wrap:wrap;border-top:1px solid #dcebf2;padding-top:18px;margin-top:16px}
+.body-health-environment>div{align-self:center;flex:1 1 180px}
+.body-health-environment p{margin:4px 0 0;font-size:12px;color:#466478;line-height:1.6}
+.body-health-environment label{display:grid;gap:5px;color:#23465e;font-size:12px;font-weight:600;min-width:116px}
+.body-health-environment select,.body-health-environment button{min-height:40px}
+.body-health-environment select{padding:7px 10px;border:1px solid #bdd4e1;border-radius:8px;background:#fbfdff;color:#23465e}
+@media(max-width:640px){
+  .body-health-detail,.body-health-summary{grid-template-columns:1fr}
+  .body-health-summary{gap:10px;padding:13px}
+  .body-health-senses>div{padding:9px 0 0;border-inline-start:0;border-top:1px solid color-mix(in srgb,var(--health-accent) 23%,transparent)}
+  .body-health-alert{align-items:flex-start;flex-wrap:wrap}
+  .body-health-part{gap:7px}
+  .body-health-environment label{flex:1 0 116px}
+  .body-health-environment button{width:100%}
+}
