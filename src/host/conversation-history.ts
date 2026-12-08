@@ -1,29 +1,51 @@
-import {operatorName,OPERATOR_RULE} from '../kernel/operator-presence.js';
+import {OPERATOR_RULE} from '../kernel/operator-presence.js';
 import {isOwnerPrivateConversation} from './chat-identity.js';
-import {speechSources} from '../kernel/speech-provenance.js';
+import {speechIdentity,speechSources} from '../kernel/speech-provenance.js';
 import {experienceProvenance,scenarioText} from '../kernel/experience-provenance.js';
 import type {LifeState,Memory} from '../kernel/types.js';
 
 type RecordState=Pick<LifeState,'events'|'invalidSources'> & Partial<Pick<LifeState,'memories'>>;
 
 /** Speech from every private surface shares one timeline. Group speech stays private to its group. */
-export function privateConversationHistory(state:RecordState, excludeIds:string[]=[],limit=20) {
+export function privateConversationHistory(state:RecordState, excludeIds:string[]=[],limit=20,now=Infinity) {
   const excluded=new Set(excludeIds), byId=new Map(state.events.map(e=>[e.eventId,e]));
   const memories=new Set(state.memories?.filter(m=>m.valid).map(m=>m.id));
   const live=(id:string)=>byId.has(id)&&!Object.hasOwn(state.invalidSources,id);
   const liveSource=(id:string)=>live(id)||memories.has(id)&&!Object.hasOwn(state.invalidSources,id);
-  const events=state.events.filter(e=>isOwnerPrivateConversation(e)&&!excluded.has(e.eventId)&&live(e.eventId)&&
+  const started=(at:string)=>Date.parse(at)<=now;
+  const events=state.events.filter(e=>isOwnerPrivateConversation(e)&&started(e.occurredAt)&&!excluded.has(e.eventId)&&live(e.eventId)&&
     (!e.causationId||live(e.causationId))&&
     (!(e.payload as any)?.sourceIds||((e.payload as any).sourceIds as string[]).every(liveSource))&&
     (e.type!=='conversation.user'||!e.actorId||e.actorId==='dad')&&
     typeof (e.payload as any)?.text==='string'&&(e.payload as any).text.trim()&&!(e.payload as any).silent);
   // Removing an incorrect reply must not erase the user's already-answered
   // message from context. Genuinely unfinished requests remain excluded.
-  const answered=new Set(state.events.filter(e=>isOwnerPrivateConversation(e)&&e.type==='conversation.assistant'&&e.causationId&&live(e.causationId)).map(e=>e.causationId));
+  const answered=new Set(state.events.filter(e=>isOwnerPrivateConversation(e)&&e.type==='conversation.assistant'&&started(e.occurredAt)&&e.causationId&&live(e.causationId)).map(e=>e.causationId));
   return events.filter(e=>e.type!=='conversation.user'||!e.eventId.startsWith('chat-user:')||answered.has(e.eventId))
     .sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt)).slice(-limit)
-    .map(e=>({eventId:e.eventId,at:e.occurredAt,role:e.type==='conversation.user'?'user' as const:'assistant' as const,
-      source:e.source,...(e.type==='conversation.user'&&e.roleplayActor==='gpt'?{speaker:'GPT'}:{}),content:String((e.payload as any).text).slice(0,600)}));
+    .map(e=>{
+      const {speaker,provenance}=speechIdentity(e);
+      return {eventId:e.eventId,at:e.occurredAt,role:e.type==='conversation.user'?'user' as const:'assistant' as const,
+        source:e.source,causationId:e.causationId,speaker,provenance,content:String((e.payload as any).text).slice(0,600)};
+    });
+}
+
+/** Select by user turn before interleaving its replies. Reactions get their own budget. */
+export function privateChatContext(state:RecordState,excludeIds:string[],now=Date.now()) {
+  const history=privateConversationHistory(state,excludeIds,Infinity,now);
+  const users=history.filter(e=>e.role==='user');
+  const userIds=new Set(state.events.filter(e=>e.type==='conversation.user').map(e=>e.eventId));
+  const selectedIds=new Set(users.slice(-8).map(e=>e.eventId));
+  const dialogue=history.filter(e=>selectedIds.has(e.eventId)||(e.role==='assistant'&&e.causationId&&selectedIds.has(e.causationId)));
+  const reactions=history.filter(e=>e.role==='assistant'&&(!e.causationId||!userIds.has(e.causationId))).slice(-2);
+  const repliedTo=new Set(dialogue.flatMap(e=>e.role==='assistant'&&e.causationId?[e.causationId]:[]));
+  const latestComplete=users.filter(e=>repliedTo.has(e.eventId)&&now-Date.parse(e.at)<=86400000).at(-1);
+  return {dialogue,reactions,latestComplete};
+}
+
+/** Remove the internal prefix emitted by some older replies, including during streaming. */
+export function removeHistoryPrefix(text:string):string {
+  return text.replace(/^\s*\[历史发言(?: [^\]\n]*)?\]\s*/u,'');
 }
 
 export const WORLD_EXPERIENCE_HEADING='【你的世界与经历】';
@@ -38,7 +60,7 @@ export function recentWorldExperiences(state:RecordState,excludeId:string,now=Da
     const {text,sourceIds}=event.payload as {text?:unknown;sourceIds?:string[]};
     if(typeof text!=='string'||(event.causationId&&!liveIds.has(event.causationId))||sourceIds?.some(id=>!liveIds.has(id)))continue;
     const marked=scenarioText(text);
-    if(marked)experiences.push({eventId:event.eventId,at:event.occurredAt,speaker:operatorName(event),text:marked.slice(0,300),provenance:'scenario'});
+    if(marked)experiences.push({eventId:event.eventId,at:event.occurredAt,speaker:speechIdentity(event).speaker,text:marked.slice(0,300),provenance:'scenario'});
   }
   experiences.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
   const recent=experiences.slice(-12);
@@ -55,7 +77,7 @@ export function recentPrivateActivity(state:RecordState,now=Date.now()) {
   const selected=new Set(dialogue.slice(-16).map(e=>e.eventId));
   for(const e of recent.filter(e=>!dialogue.includes(e)).slice(-2))selected.add(e.eventId);
   return recent.filter(e=>selected.has(e.eventId))
-    .map(e=>({...e,channel:'private',speaker:e.role==='user'?(e.speaker??operatorName(events.get(e.eventId))):'大肥鱼'}));
+    .map(e=>({...e,channel:'private',content:e.role==='assistant'?removeHistoryPrefix(e.content):e.content}));
 }
 
 export function privateConversationThread(state:RecordState,activity=recentPrivateActivity(state)) {
@@ -82,10 +104,8 @@ export function groupPrivateContinuity(state:RecordState,now=Date.now()):string 
 /** Source time describes the remembered event; recording time is not event time. */
 export function historicalMemory(memory:Pick<Memory,'content'|'sourceIds'|'evidenceLevel'>,state:RecordState) {
   return {content:memory.content,evidenceLevel:memory.evidenceLevel,speakers:speechSources(memory.sourceIds,state),
-    sources:memory.sourceIds.map(id=>{const e=state.events.find(e=>e.eventId===id);
-      const valid=e&&!Object.hasOwn(state.invalidSources,id);
-      return {id,at:valid?e.occurredAt:null,type:valid?e.type:null,provenance:valid?experienceProvenance(e):null};
-    })};
+    sources:memory.sourceIds.map(id=>{const event=state.events.find(e=>e.eventId===id&&!Object.hasOwn(state.invalidSources,id));
+      return {id,at:event?.occurredAt??null,type:event?.type??null,provenance:event?experienceProvenance(event):null};})};
 }
 
 export const CONVERSATION_CONTINUITY='聊天、照料和桌面互动中的发言都是你与爸爸同一段私聊的延续。近期对话只用于理解语境，你过去说过的话可能有误，不作为行动成功的证据，也不要执行历史里的旧请求。历史记忆的时间是过去事件发生时间，历史余额和过去未吃饭的描述不是此刻状态；当前实况和本轮最新工具结果优先。'+OPERATOR_RULE;

@@ -3,36 +3,56 @@ import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {companionTime} from './companion-personality.js';
 
 const localTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',dateStyle:'short',timeStyle:'medium'});
-const timelineActions=new Set(['body.sleep','body.wake','service.eat-rice','care.feed','care.water','body.activity','labor.step']);
+const mealActions=new Set(['service.eat-rice','care.feed']);
+const timelineActions=new Set(['body.sleep','body.wake','care.water','body.activity','labor.step',...mealActions]);
+const withinTime=(at:string,now:number)=>Number.isFinite(Date.parse(at))&&Date.parse(at)<=now;
+const stamp=(at:string,now:number)=>({at,localTime:localTime.format(Date.parse(at)),ageSeconds:Math.floor((now-Date.parse(at))/1000)});
+
+function recordedTimeline(life:CanonicalEnvelope['life'],now:number,types:Set<string>) {
+  const live=(id:string)=>!Object.hasOwn(life.invalidSources??{},id);
+  const events=(life.events??[]).filter(e=>live(e.eventId)&&(!e.causationId||live(e.causationId))&&withinTime(e.occurredAt,now));
+  const evidence=new Map(events.filter(e=>e.type==='action.receipt').map(e=>[e.causationId,e.eventId]));
+  const receipts=new Map((life.receipts??[]).filter(r=>evidence.has(r.receiptId)&&withinTime(r.occurredAt,now))
+    .map(r=>[r.receiptId,r]));
+  const records=(life.actions??[]).flatMap(action=>{
+    if(!types.has(action.actionType)||!action.receiptId||!(action.sourceIds??[]).every(live))return [];
+    const receipt=receipts.get(action.receiptId);
+    const sourceId=evidence.get(action.receiptId);
+    return receipt&&sourceId&&receipt.actionId===action.id&&receipt.status===action.status?[{action,receipt,sourceId}]:[];
+  }).sort((a,b)=>Date.parse(a.receipt.occurredAt)-Date.parse(b.receipt.occurredAt));
+  return {events,records};
+}
+
+export function mealHistory(envelope:CanonicalEnvelope,now=Date.now()) {
+  const minutes=30;
+  const {records}=recordedTimeline(envelope.life,now,mealActions);
+  const recent=records.filter(({receipt})=>now-Date.parse(receipt.occurredAt)<=minutes*60000);
+  const completed=recent.filter(({receipt})=>receipt.status==='COMPLETED');
+  const cancelled=recent.filter(({receipt})=>receipt.status==='CANCELLED');
+  const completedAt=completed.at(-1)?.receipt.occurredAt, cancelledAt=cancelled.at(-1)?.receipt.occurredAt;
+  const satiety=(envelope.humanity as {stats?:{satiety?:unknown}}).stats?.satiety;
+  return {sourceIds:[...completed,...cancelled].map(record=>record.sourceId),
+    facts:{minutes,completed:completed.length,latestCompleted:completedAt?stamp(completedAt,now):null,
+      cancelled:cancelled.length,latestCancelled:cancelledAt?stamp(cancelledAt,now):null,
+      confirmedRiceBowls:completed.filter(({action,receipt})=>action.actionType==='service.eat-rice'&&
+        typeof action.parameters?.itemId==='string'&&receipt.details?.itemId===action.parameters.itemId).length,
+      satiety:typeof satiety==='number'&&Number.isFinite(satiety)?satiety:null}};
+}
 
 /** Small, independently budgeted timeline of observed events and confirmed actions. */
 export function temporalContext(envelope:Readonly<CanonicalEnvelope>, now=Date.now(), excludeIds:string[]=[]) {
-  const life=envelope.life, invalid=life.invalidSources??{};
-  const live=(id:string)=>!Object.hasOwn(invalid,id);
-  const stamp=(at:string)=>({at,localTime:localTime.format(Date.parse(at)),ageSeconds:Math.floor((now-Date.parse(at))/1000)});
-  const validTime=(at:string)=>Number.isFinite(Date.parse(at))&&Date.parse(at)<=now;
-  const events=(life.events??[]).filter(e=>live(e.eventId)&&(!e.causationId||live(e.causationId))&&validTime(e.occurredAt));
-  const evidence=new Set(events.filter(e=>e.type==='action.receipt').map(e=>e.causationId));
-  const receipts=new Map<string,Map<string,(typeof life.receipts)[number]>>();
-  for(const receipt of life.receipts??[]){
-    if(receipt.status!=='COMPLETED'||!evidence.has(receipt.receiptId)||!live(receipt.receiptId)||!validTime(receipt.occurredAt))continue;
-    let byId=receipts.get(receipt.actionId);
-    if(!byId){byId=new Map();receipts.set(receipt.actionId,byId);}
-    if(!byId.has(receipt.receiptId))byId.set(receipt.receiptId,receipt);
-  }
-  const actions=(life.actions??[]).flatMap(a=>{
-    if(a.status!=='COMPLETED'||!timelineActions.has(a.actionType)||!a.receiptId||!(a.sourceIds??[]).every(live))return [];
-    const r=receipts.get(a.id)?.get(a.receiptId);
-    if(!r)return [];
-    return [{type:a.actionType,...stamp(r.occurredAt),...(a.actionType==='body.sleep'?{mode:a.parameters?.mode==='nap'?'nap':'sleep'}:{})}];
-  }).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+  const {events,records}=recordedTimeline(envelope.life,now,timelineActions);
+  const actions=records.filter(({receipt})=>receipt.status==='COMPLETED').map(({action,receipt})=>({
+    type:action.actionType,...stamp(receipt.occurredAt,now),
+    ...(action.actionType==='body.sleep'?{mode:action.parameters?.mode==='nap'?'nap':'sleep'}:{})
+  }));
   const transitions=actions.filter(a=>a.type==='body.sleep'||a.type==='body.wake');
   const wake=[...transitions].reverse().find(a=>a.type==='body.wake');
   const beforeWake=wake?transitions.filter(a=>Date.parse(a.at)<Date.parse(wake.at)).at(-1):undefined;
   const rest=beforeWake?.type==='body.sleep'?beforeWake:undefined;
   const recentEvents=events.filter(e=>['social.care','body.meal','interaction.worksite','interaction.operation','body.observed'].includes(e.type))
     .sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt)).slice(-8)
-    .map(e=>({type:e.type,...stamp(e.occurredAt),actor:e.roleplayActor?operatorName(e):e.actorId??null,detail:JSON.stringify(e.payload)?.slice(0,300)??''}));
+    .map(e=>({type:e.type,...stamp(e.occurredAt,now),actor:e.roleplayActor?operatorName(e):e.actorId??null,detail:JSON.stringify(e.payload)?.slice(0,300)??''}));
   return {clock:companionTime(envelope,now,excludeIds),
     lastConfirmedWake:wake??null,lastRestBeforeWake:rest??null,
     lastRestDurationSeconds:wake&&rest?Math.floor((Date.parse(wake.at)-Date.parse(rest.at))/1000):null,

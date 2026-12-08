@@ -62,7 +62,7 @@ export function groupAddressing(state:CanonicalEnvelope,batch:LifeEvent[]) {
     return {eventId:event.eventId,speaker:groupSpeaker(event.actorId,event.roleplayActor),actorId:event.actorId,text,addressedTo,
       ...(address?.referencedActors?.length?{referencedActors:address.referencedActors}:{}),
       ...(direct.size?{recipients:[...direct].map(describe)}:{}),
-      ...(quoteId?{quotedSpeaker:quoted?.roleplayActor==='gpt'?'GPT':quoteActor?describe(quoteActor):'引用对象未确认'}:{})};
+      ...(quoteId?{quotedSpeaker:quoted&&groupSpeaker(quoted.actorId,quoted.roleplayActor)==='GPT'?'GPT':quoteActor?describe(quoteActor):'引用对象未确认'}:{})};
   }
   const firstTime=Date.parse(batch[0].occurredAt);
   const recent=publicMessages.filter(event=>!inboundIds.has(event.eventId)&&Date.parse(event.occurredAt)<=firstTime&&firstTime-Date.parse(event.occurredAt)<=600000).slice(-6);

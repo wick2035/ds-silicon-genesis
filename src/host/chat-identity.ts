@@ -1,3 +1,4 @@
+import {speakerLabel} from '../kernel/speech-provenance.js';
 import type {LifeEvent} from '../kernel/types.js';
 
 /** The owner's two private entry points share one conversation. Group
@@ -8,7 +9,5 @@ export function isOwnerPrivateConversation(event:LifeEvent):boolean {
 }
 
 export function groupSpeaker(actorId:string|undefined,roleplayActor?:'gpt'):string {
-  if(actorId==='dad'&&roleplayActor==='gpt')return 'GPT';
-  if(actorId==='dad')return '爸爸';
-  return actorId?.startsWith('qq-member:') ? '群友-'+actorId.slice(-12) : '身份未确认的群友';
+  return speakerLabel(actorId,roleplayActor,'身份未确认的群友');
 }

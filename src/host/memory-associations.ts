@@ -1,5 +1,7 @@
 import type {LifeState,Memory} from '../kernel/types.js';
-import {isOwnerPrivateConversation,groupSpeaker} from './chat-identity.js';
+import {isOwnerPrivateConversation} from './chat-identity.js';
+import {speechIdentity} from '../kernel/speech-provenance.js';
+import {removeHistoryPrefix} from './conversation-history.js';
 import {forcedWorkEpisodes,asksAboutForcedWork} from './memory-evidence.js';
 import {recordedMoments} from '../kernel/moments.js';
 import {splitMomentReply} from './moment-recall.js';
@@ -59,11 +61,11 @@ export function recallDocuments(state:LifeState):RecallDocument[]{
     const items=reply?[e,reply]:[e];
     const individual=isGroup&&(e.payload as any).groupBatch===true?((e.payload as any).sourceIds||[]).map((id:string)=>byId.get(id)).filter(Boolean):[];
     const content=items.flatMap(x=>{
-      if(x===e&&individual.length)return individual.map((source:any)=>`${groupSpeaker(source.actorId)}：${String(source.payload?.text||'').slice(0,600)}`);
+      if(x===e&&individual.length)return individual.map((source:any)=>`${speechIdentity(source).speaker}：${String(source.payload?.text||'').slice(0,600)}`);
       const text=String((x.payload as any).text);
-      if(x!==e)return ['大肥鱼：'+text.slice(0,600)];
+      if(x!==e)return ['大肥鱼：'+removeHistoryPrefix(text).slice(0,600)];
       const quoted=!isGroup&&splitMomentReply(text);
-      return [`${isGroup?groupSpeaker(x.actorId):'爸爸'}：${(quoted?'（回应说说）'+quoted.comment:text).slice(0,600)}`];
+      return [`${speechIdentity(x).speaker}：${(quoted?'（回应说说）'+quoted.comment:text).slice(0,600)}`];
     }).join('\n');
     const incomingIds=isGroup&&Array.isArray((e.payload as any).sourceIds)?(e.payload as any).sourceIds as string[]:[];
     const sourceIds=[...new Set([...items.map(x=>x.eventId),...incomingIds,...(deliveryId?[deliveryId]:[])])];
@@ -129,5 +131,5 @@ export function memoryGraph(state:LifeState,query:string){
     else {const terms=[...new Set(a.terms)].filter(t=>b.terms.includes(t)&&!stop.has(t));if(terms.length>=2)edges.push({source:a.id,target:b.id,kind:'terms',reason:'共同词项：'+terms.slice(0,3).join('、')});}
   }
   const sources=new Map(state.events.map(e=>[e.eventId,e]));
-  return {nodes:docs.map(d=>({id:d.id,content:d.content,kind:d.kind,at:d.createdAt,channel:d.channel,sourceIds:d.sourceIds,sources:d.sourceIds.map(id=>{const e=sources.get(id);return {id,at:e?.occurredAt,channel:e?.source,speaker:e?.type==='conversation.assistant'?'大肥鱼':e?.actorId?groupSpeaker(e.actorId):undefined};})})),edges:edges.slice(0,100)};
+  return {nodes:docs.map(d=>({id:d.id,content:d.content,kind:d.kind,at:d.createdAt,channel:d.channel,sourceIds:d.sourceIds,sources:d.sourceIds.map(id=>{const e=sources.get(id);return {id,at:e?.occurredAt,channel:e?.source,speaker:e?speechIdentity(e).speaker:undefined};})})),edges:edges.slice(0,100)};
 }
