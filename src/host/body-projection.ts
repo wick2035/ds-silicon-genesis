@@ -1,6 +1,6 @@
 import type { BodyProjection, CanonicalEnvelope } from '../storage/postgres.js';
 import {actHumanity} from '../../vendor/dsh-pet/src/host/humanity.mjs';
-import {bodyFear,bodyHealthView} from './body-health.js';
+import {bodyFear,bodyHealthView,bodyInjuryPain} from './body-health.js';
 
 /** Rest is not physical sleep; an awake, hungry pet can accept a meal. */
 export function projectActionBody(envelope: Readonly<CanonicalEnvelope>, projection: ReturnType<BodyProjection>, actionType: string) {
@@ -26,7 +26,8 @@ export const projectBody: BodyProjection = (envelope: Readonly<CanonicalEnvelope
     return value;
   };
   const energy=drainable(stats.energy), stamina=drainable(stats.stamina), satiety=drainable(stats.satiety);
-  const hydration=number(stats.hydration), comfort=number(stats.comfort), pain=number(stats.pain);
+  const hydration=number(stats.hydration), comfort=number(stats.comfort);
+  const pain=Math.max(number(stats.pain),bodyInjuryPain(human));
   const stress=number(stats.stress), security=number(stats.security);
   const clamp = (value: number) => Math.max(0,Math.min(100,value));
   const interaction = Number.isFinite(human.lastInteraction) ? human.lastInteraction : human.updatedAt;

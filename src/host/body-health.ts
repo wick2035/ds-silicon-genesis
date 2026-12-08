@@ -46,6 +46,15 @@ const shelterExposure:Exposure = {...neutral, scene:'shelter', source:'桌面休
 const clamp = (number:number) => Math.max(0, Math.min(100, number));
 const freshScores = () => Object.fromEntries(sites.map(site => [site, 100])) as Scores;
 const getHealth = (human:Record<string,unknown>) => human.health as BodyHealth|undefined;
+const healthyScore = 80;
+
+/** Ongoing pain eases with the injury, independently of short-lived impact pain. */
+export function bodyInjuryPain(human:Record<string,unknown>):number {
+  const scores = getHealth(human)?.health;
+  if (!scores) return 0;
+  const lowest = Math.min(healthyScore, ...Object.values(scores));
+  return Math.ceil(clamp(healthyScore - lowest));
+}
 
 function createHealth(at:number):BodyHealth {
   return {
@@ -273,7 +282,7 @@ export function recordBodyContact(draft:HealthDraft, at:number, event:string, de
 }
 
 const labels:Record<Status,string> = {stable:'平稳', warning:'需要休养', critical:'核心器官危重', unconscious:'昏迷', recovering:'抢救后休养'};
-const grade = (score:number) => score >= 80 ? '健全' : score >= 60 ? '轻伤' : score >= 40 ? '受损' : score > 20 ? '重伤' : '危重';
+const grade = (score:number) => score >= healthyScore ? '健全' : score >= 60 ? '轻伤' : score >= 40 ? '受损' : score > 20 ? '重伤' : '危重';
 
 export function bodyHealthView(human:Record<string,unknown>, now=Date.now()) {
   const health = getHealth(human) ?? createHealth(now);

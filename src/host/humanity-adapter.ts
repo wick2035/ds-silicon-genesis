@@ -5,7 +5,7 @@ import { advanceHumanity, describeHumanity, actHumanity, reactHumanity, adjustHu
 import type { CanonicalEnvelope, HumanityView, PostgresKernelStore } from '../storage/postgres.js';
 import type { BodyObservationDraft, PetGate, UnitOfWork } from '../storage/uow.js';
 import type {PrepareImpactReply} from './impact-reply.js';
-import {healthActionBlock,isUnconscious,recordBodyContact} from './body-health.js';
+import {bodyInjuryPain,healthActionBlock,isUnconscious,recordBodyContact} from './body-health.js';
 
 type Reader = Pick<PostgresKernelStore,'loadEnvelope'> & Partial<Pick<PostgresKernelStore,'loadHumanity'>>;
 type HumanState = Record<string, any>;
@@ -17,7 +17,8 @@ const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b
 
 export function describeHumanitySnapshot(human:HumanState|undefined,now=Date.now()):HumanState {
   if(!human?.stats||!human?.emotions||!Number.isFinite(human.updatedAt))throw Error('生命身体状态不存在或无效');
-  return describeHumanity(human,now);
+  const pain=Math.max(human.stats.pain,bodyInjuryPain(human));
+  return describeHumanity({...human,stats:{...human.stats,pain}},now);
 }
 
 /** All mutation and receipts are committed to one envelope before this API resolves.

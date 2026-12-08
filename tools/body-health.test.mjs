@@ -7,7 +7,8 @@ import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
 import {advanceBodyHealth,bodyHealthView,configureBodyEnvironment,enterBodyShelter,healthActionBlock,
   recordWorkHeat,resumeBodyClock,syncBodyExposure} from '../dist/host/body-health.js';
 import {createBodyCare} from '../dist/host/body-care.js';
-import {CanonicalHumanityAdapter} from '../dist/host/humanity-adapter.js';
+import {CanonicalHumanityAdapter,describeHumanitySnapshot} from '../dist/host/humanity-adapter.js';
+import {projectBody} from '../dist/host/body-projection.js';
 import {CanonicalChat} from '../dist/host/chat-service.js';
 import {checkFarmBody} from '../dist/host/farm-scene.js';
 import {createWorksite} from '../dist/host/worksite.js';
@@ -106,6 +107,23 @@ test('contact is directional and tracked once at the trusted observation boundar
   const arm=f.view.parts.find(part=>part.id==='leftArm');
   assert.equal(arm.low,90);
   assert.ok(arm.low<arm.value);
+});
+
+test('ongoing pain tracks current injuries after the temporary pain has worn off',()=>{
+  const f=fixture(), human=f.state.humanity;
+  human.stats.pain=0;
+  human.health.health.torso=51;
+  human.health.health.heart=78;
+  assert.equal(projectBody(f.state).body.pain,29);
+  assert.equal(describeHumanitySnapshot(human,f.now).stats.pain,29);
+  assert.equal(human.stats.pain,0);
+  f.advance(20);
+  assert.equal(projectBody(f.state).body.pain,9);
+  f.advance(10);
+  assert.equal(projectBody(f.state).body.pain,0);
+  human.stats.pain=65;
+  assert.equal(projectBody(f.state).body.pain,65);
+  assert.equal(projectBody(oldSave()).body.pain,3);
 });
 
 test('one core at 20 stops work, and two zeros are required to start the coma timer',()=>{
