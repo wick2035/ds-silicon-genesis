@@ -338,5 +338,21 @@ test('QQ reply, outbox and timeline agree across an intervening write and a plat
     assert.equal(await recovery.recoverInterrupted(),1);assert.equal(await recovery.recoverInterrupted(),0);
     const receipt=(await reader.loadEnvelope(petId)).life.receipts.find(r=>r.actionId===queued);
     assert.equal(receipt.status,'COMPLETED');assert.equal(receipt.details.messageId,'ack-before-crash');assert.equal(calls,2);
+
+    const parts=[];
+    for(const [messageId,text] of [['m4','看到啦'],['m5','马上来']]){
+      const {eventId}=await canonical.receive(petId,{messageId,actorOpenid:'member',groupOpenid:'room',scene:'group',text:'你好',occurredAt:now},authority);
+      parts.push({sourceEventId:eventId,messageId,text});
+    }
+    gateway.fetch=async(_url,request)=>{
+      calls++;
+      assert.deepEqual(JSON.parse(request.body),{content:'看到啦\n马上来',msg_type:0,msg_id:'m5',msg_seq:1});
+      return {ok:true,json:async()=>({id:'merged-platform-id'})};
+    };
+    const merged=await canonical.enqueueGroupBatch(petId,parts,authority);
+    assert.equal((await dispatcher.dispatch(merged,archive)).status,'completed');
+    assert.equal(calls,3);
+    const mergedPage=await (await api(new Request('http://localhost/api/life/timeline?view=page'))).json();
+    assert.ok(mergedPage.value.some(row=>row.qqStatus==='QQ群 · 平台已接收'&&row.description==='看到啦\n马上来'));
   }finally{controller.abort();}
 }));

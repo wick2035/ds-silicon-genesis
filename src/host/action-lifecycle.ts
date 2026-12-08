@@ -1,5 +1,5 @@
 import {chatDraft} from '../storage/uow.js';
-import {admitted,appendDialogueCorrections} from './dialogue-evidence.js';
+import {admitted,appendDialogueCorrections,groupReplyParts} from './dialogue-evidence.js';
 import {explorationAbility} from './exploration-budget.js';
 import {isAutonomousWork,validateAutonomousWork} from './autonomous-work.js';
 import {validateSeedOrder,farmActionTarget,farmFacts,farmVisit,type FarmAction} from './farm.js';
@@ -46,12 +46,16 @@ function updateQQ(draft: CanonicalEnvelope, intent: OutboxIntent, status: Action
 }
 function recordSpokenCorrection(draft:CanonicalEnvelope,action:LifeAction):void {
   if(action.actionType!=='qq.send'||action.status!=='COMPLETED'||!admitted.test(String(action.parameters.content)))return;
-  for(let i=draft.life.events.length-1;i>=0;i--){
+  const parts=groupReplyParts(action);
+  const candidates=parts.length?parts.filter(part=>admitted.test(part.text)).map(part=>({text:part.text,sourceIds:[part.sourceEventId]})):
+    [{text:action.parameters.content,sourceIds:action.sourceIds}];
+  for(let i=draft.life.events.length-1;i>=0&&candidates.length;i--){
     const event=draft.life.events[i],payload=event.payload as {text?:string;sourceIds?:string[]};
-    if(event.type==='conversation.assistant'&&payload.text===action.parameters.content&&payload.sourceIds?.some(id=>action.sourceIds.includes(id))){
-      appendDialogueCorrections(draft.life,event.eventId);
-      return;
-    }
+    if(event.type!=='conversation.assistant')continue;
+    const index=candidates.findIndex(part=>part.text===payload.text&&payload.sourceIds?.some(id=>part.sourceIds.includes(id)));
+    if(index<0)continue;
+    appendDialogueCorrections(draft.life,event.eventId);
+    candidates.splice(index,1);
   }
 }
 function settleExploration(draft: CanonicalEnvelope, intent: OutboxIntent, status: ActionReceipt['status']): void {

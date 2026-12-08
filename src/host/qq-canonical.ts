@@ -19,6 +19,9 @@ const key = (s:unknown): s is string => typeof s === 'string' && s.length > 0 &&
 const relayKey = (eventId:string) => hash('proactive-relay:'+eventId);
 const RELAY_LIFETIME=120000, CONTACT_INTERVAL=2*60*60*1000;
 const MAX_REPLIES=3, SENTENCE_PRICE=0.2;
+export const QQ_REPLY_MAX_LENGTH=1800, QQ_REPLY_WINDOW_MS=240_000;
+interface QQGroupReplyPart { sourceEventId:string; messageId:string; text:string }
+type StoredGroupReplyPart=Pick<QQGroupReplyPart,'sourceEventId'|'text'>;
 const sentenceSegmenter=new Intl.Segmenter('zh',{granularity:'sentence'});
 const sentences=(text:string)=>text.split(/\r?\n/u).flatMap(line=>[...sentenceSegmenter.segment(line)].map(s=>s.segment.trim())).filter(Boolean);
 function relayText(draft:CanonicalEnvelope,answerId:string):string|null {
@@ -32,6 +35,19 @@ function relayText(draft:CanonicalEnvelope,answerId:string):string|null {
 }
 function nextReplySeq(draft:CanonicalEnvelope,replyTo:string,scene:string):number {
   return Math.max(0,...draft.life.actions.filter(a=>a.actionType==='qq.send' && (a.parameters as Obj).replyTo===replyTo && (a.parameters as Obj).scene===scene).map(a=>Number((a.parameters as Obj).replySeq)||1))+1;
+}
+function replyFingerprint(p:Obj,sourceEventId:string):string {
+  const parts=Array.isArray(p.groupReplyParts)?p.groupReplyParts.map(part=>[part?.sourceEventId,part?.text]):p.groupReplyParts;
+  return hash(JSON.stringify({scene:p.scene,text:p.content,sourceEventId,replyTo:p.replyTo,
+    ...(p.mentionActorId!==undefined?{mentionActorId:p.mentionActorId}:{}),
+    ...(parts!==undefined?{groupReplyParts:parts}:{})}));
+}
+function liveGroupReplySource(draft:CanonicalEnvelope,sourceEventId:string,groupId:string) {
+  const source=draft.life.events.find(event=>event.eventId===sourceEventId);
+  if(!source||source.type!=='social.message'||source.source!=='qq'||source.evidenceLevel!=='observed'||
+    (source.payload as Obj)?.scene!=='group'||(source.payload as Obj).groupId!==groupId||
+    Object.hasOwn(draft.life.invalidSources,sourceEventId))return;
+  try{assertGroupReplyAllowed(draft,sourceEventId);return source;}catch{return undefined;}
 }
 export interface QQIdentity { appId:string; ownerOpenid?:string; groupOpenid?:string; groupOwnerOpenid?:string; groupEnabled:boolean; groupMode:'owner'|'mentions'|'all' }
 export interface QQIncoming { messageId:string; scene:'c2c'|'group'; actorOpenid:string; groupOpenid?:string; text:string; occurredAt:string; gatewayAt?:string; mentioned?:boolean; nickname?:string; mentionsPet?:boolean; mentionOpenids?:string[]; referencedOpenids?:string[]; replyToMessageId?:string }
@@ -179,30 +195,57 @@ export class CanonicalQQ {
   }
   /** Queues a send, never sends it. Destination comes solely from the paired identity. */
   async enqueue(petId:string, requestId:string, scene:'c2c'|'group', text:string, sourceEventId:string, replyTo:string, authority:object,mentionActorId?:string):Promise<string> {
-    if(authority!==this.#ingress || !key(replyTo) || !key(requestId)||!['c2c','group'].includes(scene)||typeof text!=='string'||!text.trim()||text.length>1800||!key(sourceEventId)) throw new Error('QQ 发送意图无效');
+    if(authority!==this.#ingress || !key(replyTo) || !key(requestId)||!['c2c','group'].includes(scene)||typeof text!=='string'||!text.trim()||text.length>QQ_REPLY_MAX_LENGTH||!key(sourceEventId)) throw new Error('QQ 发送意图无效');
     if(rawMentionMarkup(text)||mentionActorId!==undefined&&scene!=='group')throw Error('QQ 点名意图无效');
+    return this.change(petId,draft=>this.queueReply(draft,requestId,scene,redactDadNames(text.trim()),sourceEventId,replyTo,mentionActorId));
+  }
+  /** Recheck every buffered reply against the same snapshot that creates the send. */
+  async enqueueGroupBatch(petId:string,parts:QQGroupReplyPart[],authority:object):Promise<string|null> {
+    if(authority!==this.#ingress||parts.length<2||new Set(parts.map(part=>part.sourceEventId)).size!==parts.length||
+      parts.some(part=>!key(part.sourceEventId)||!key(part.messageId)||typeof part.text!=='string'||!part.text.trim()||rawMentionMarkup(part.text)))throw Error('QQ 群聊合并回复无效');
+    const cleaned=parts.map(part=>({...part,text:redactDadNames(part.text.trim())}));
+    if(cleaned.map(part=>part.text).join('\n').length>QQ_REPLY_MAX_LENGTH)throw Error('QQ 群聊合并回复过长');
     return this.change(petId,draft=>{
-      const qq=(draft.legacy as Obj).qq; if(!qq?.identity || !qq.outbound) throw new Error('QQ 尚未接管');
-      const id=hash(requestId), previous=qq.outbound[id];
-      const fingerprint=hash(JSON.stringify({scene,text:redactDadNames(text.trim()),sourceEventId,replyTo,...(mentionActorId!==undefined?{mentionActorId}:{})}));
-      if(previous) { if(previous.actionId && previous.fingerprint===fingerprint) return {value:String(previous.actionId)}; throw new Error('QQ 发送标识已有历史回执或内容冲突，不能重发'); }
-      const identity=qq.identity as QQIdentity; const destination=scene==='c2c'?identity.ownerOpenid:identity.groupOpenid;
-      if(!key(destination) || (scene==='group'&&!identity.groupEnabled)) throw new Error('QQ 目标尚未绑定');
-      const source=draft.life.events.find(event=>event.eventId===sourceEventId);
-      if(replyTo && (!source || (source.payload as Obj)?.messageId!==replyTo)) throw new Error('QQ 回复来源不匹配');
-      const actionId='qq-send:'+id;
-      const content=redactDadNames(text.trim());
-      const member=mentionActorId!==undefined?resolveGroupMember(draft,mentionActorId):undefined;
-      if(mentionActorId!==undefined&&(!member||!mentionAvailable(draft,mentionActorId)))throw Error('QQ 点名目标不可用或仍在提醒间隔内');
-      const replySeq=nextReplySeq(draft,replyTo,scene);if(replySeq>MAX_REPLIES)throw Error('QQ 连续回复最多三条');
-      const proposal:ActionProposal={id:actionId,petId,actionType:'qq.send',parameters:{scene,destination,content,replyTo,replySeq,...(member?{mentionActorId,mentionSourceEventId:member.sourceEventId}:{})},priority:50,interruptPolicy:'noninterruptible',requiredCapabilities:['qq.send'],expectedStateVersion:draft.version,sourceIds:[sourceEventId]};
-      const state:LifeState={...draft.life,petId,version:draft.version,...this.body(draft)};
-      qq.outbound[id]={at:Date.now(),state:'pending',actionId,fingerprint,...(member?{mentionSourceEventId:member.sourceEventId}:{})};
-      validateQQReply(draft,state,proposal);
-      const at=new Date().toISOString();
-      draft.life.actions.push({...proposal,status:'PENDING',createdAt:at,updatedAt:at});
-      return {value:actionId,intents:[{id:actionId,type:'qq.send',payload:{actionId,petId,actionType:'qq.send',parameters:proposal.parameters}}]};
+      const groupId=boundGroupId(draft);
+      if(!groupId)return {value:null};
+      const now=Date.now();
+      const valid=cleaned.filter(part=>{
+        const source=liveGroupReplySource(draft,part.sourceEventId,groupId);
+        return source&&(source.payload as Obj).messageId===part.messageId&&now-Date.parse(source.occurredAt)<=QQ_REPLY_WINDOW_MS;
+      });
+      const anchor=valid.at(-1);
+      if(!anchor)return {value:null};
+      const groupReplyParts=valid.length>1?valid.map(({sourceEventId,text})=>({sourceEventId,text})):undefined;
+      const requestId='reply:'+cleaned.at(-1)!.messageId;
+      return this.queueReply(draft,requestId,'group',valid.map(part=>part.text).join('\n'),anchor.sourceEventId,anchor.messageId,undefined,groupReplyParts);
     });
+  }
+  private queueReply(draft:CanonicalEnvelope,requestId:string,scene:'c2c'|'group',content:string,sourceEventId:string,replyTo:string,
+    mentionActorId?:string,groupReplyParts?:StoredGroupReplyPart[]):{value:string;intents?:OutboxIntent[]} {
+    const petId=draft.petId;
+    const qq=(draft.legacy as Obj).qq; if(!qq?.identity || !qq.outbound) throw new Error('QQ 尚未接管');
+    const id=hash(requestId), previous=qq.outbound[id];
+    const fingerprint=replyFingerprint({scene,content,replyTo,mentionActorId,groupReplyParts},sourceEventId);
+    if(previous) { if(previous.actionId && previous.fingerprint===fingerprint) return {value:String(previous.actionId)}; throw new Error('QQ 发送标识已有历史回执或内容冲突，不能重发'); }
+    const identity=qq.identity as QQIdentity; const destination=scene==='c2c'?identity.ownerOpenid:identity.groupOpenid;
+    if(!key(destination) || (scene==='group'&&!identity.groupEnabled)) throw new Error('QQ 目标尚未绑定');
+    const source=draft.life.events.find(event=>event.eventId===sourceEventId);
+    if(replyTo && (!source || (source.payload as Obj)?.messageId!==replyTo)) throw new Error('QQ 回复来源不匹配');
+    const actionId='qq-send:'+id;
+    const member=mentionActorId!==undefined?resolveGroupMember(draft,mentionActorId):undefined;
+    if(mentionActorId!==undefined&&(!member||!mentionAvailable(draft,mentionActorId)))throw Error('QQ 点名目标不可用或仍在提醒间隔内');
+    const replySeq=nextReplySeq(draft,replyTo,scene);if(replySeq>MAX_REPLIES)throw Error('QQ 连续回复最多三条');
+    const sourceIds=groupReplyParts?[...groupReplyParts].reverse().map(part=>part.sourceEventId):[sourceEventId];
+    const parameters={scene,destination,content,replyTo,replySeq,...(member?{mentionActorId,mentionSourceEventId:member.sourceEventId}:{}),
+      ...(groupReplyParts?{groupReplyParts}:{})};
+    const proposal:ActionProposal={id:actionId,petId,actionType:'qq.send',parameters,priority:50,interruptPolicy:'noninterruptible',
+      requiredCapabilities:['qq.send'],expectedStateVersion:draft.version,sourceIds};
+    const state:LifeState={...draft.life,petId,version:draft.version,...this.body(draft)};
+    qq.outbound[id]={at:Date.now(),state:'pending',actionId,fingerprint,...(member?{mentionSourceEventId:member.sourceEventId}:{})};
+    validateQQReply(draft,state,proposal);
+    const at=new Date().toISOString();
+    draft.life.actions.push({...proposal,status:'PENDING',createdAt:at,updatedAt:at});
+    return {value:actionId,intents:[{id:actionId,type:'qq.send',payload:{actionId,petId,actionType:'qq.send',parameters}}]};
   }
   /** Resolve private transport data only after a persisted action was claimed. */
   async mentionForSend(petId:string,input:QQSendInput):Promise<string|undefined> {
@@ -316,7 +359,7 @@ export class QQPlatformRejection extends Error {}
 export function createQQExecutor(transport:QQTransport) {
   return async (petId:string,intent:OutboxIntent,signal:AbortSignal):Promise<ExecutionReceipt>=>{
     const p=intent.payload.parameters as Obj;
-    if(signal.aborted || intent.type!=='qq.send'||intent.payload.petId!==petId||intent.payload.actionId!==intent.id || !p || !['c2c','group'].includes(p.scene)||!key(p.destination)||typeof p.content!=='string'||!p.content.trim()||p.content.length>1800) return {status:'unknown',evidence:{reason:'QQ 发送意图无效'}};
+    if(signal.aborted || intent.type!=='qq.send'||intent.payload.petId!==petId||intent.payload.actionId!==intent.id || !p || !['c2c','group'].includes(p.scene)||!key(p.destination)||typeof p.content!=='string'||!p.content.trim()||p.content.length>QQ_REPLY_MAX_LENGTH) return {status:'unknown',evidence:{reason:'QQ 发送意图无效'}};
     try {
       if(rawMentionMarkup(p.content)||p.mentionActorId!==undefined&&(p.scene!=='group'||typeof p.mentionActorId!=='string'||!key(p.mentionSourceEventId)))throw Error('QQ 点名意图无效');
       const result=await transport.send({scene:p.scene,destination:p.destination,content:p.content,...(typeof p.replyTo==='string'?{replyTo:p.replyTo}:{}),...(Number.isInteger(p.replySeq)?{replySeq:p.replySeq}:{}),...(p.mentionActorId!==undefined?{mention:{actionId:intent.id,actorId:p.mentionActorId,sourceEventId:p.mentionSourceEventId}}:{})},signal);
@@ -333,7 +376,7 @@ export function validateQQReply(draft:CanonicalEnvelope,state:LifeState,proposal
   if(p.scene==='group')assertGroupReplyAllowed(draft,proposal.sourceIds[0]);
   const source=draft.life.events.find(e=>e.eventId===proposal.sourceIds[0]);
   const entry=Object.values(qq?.outbound||{}).find((x:any)=>x.actionId===proposal.id) as Obj|undefined;
-  const fingerprint=hash(JSON.stringify({scene:p.scene,text:p.content,sourceEventId:proposal.sourceIds[0],replyTo:p.replyTo,...(p.mentionActorId!==undefined?{mentionActorId:p.mentionActorId}:{})}));
+  const fingerprint=replyFingerprint(p,proposal.sourceIds[0]);
   if(typeof p.content!=='string'||rawMentionMarkup(p.content))throw Error('QQ 正文包含未授权点名标记');
   if(p.mentionActorId!==undefined){
     if(p.scene!=='group'||p.proactive||p.groupProactive||typeof p.mentionActorId!=='string'||!key(p.mentionSourceEventId)||entry?.mentionSourceEventId!==p.mentionSourceEventId||p.destination!==qq?.identity?.groupOpenid||!resolveGroupMember(draft,p.mentionActorId,p.mentionSourceEventId)||!mentionAvailable(draft,p.mentionActorId,Date.now(),proposal.id))throw Error('QQ 点名目标或来源无效');
@@ -352,7 +395,15 @@ export function validateQQReply(draft:CanonicalEnvelope,state:LifeState,proposal
     return;
   }
   const anchor=source;
-  if(proposal.actionType!=='qq.send' || !entry || entry.fingerprint!==fingerprint || !anchor || anchor.source!=='qq' || anchor.evidenceLevel!=='observed' || !['social.message','social.paired'].includes(anchor.type) || (anchor.payload as Obj)?.messageId!==p.replyTo || (anchor.payload as Obj)?.scene!==p.scene || proposal.sourceIds.length!==1 || (p.replySeq!==undefined&&(!Number.isInteger(p.replySeq)||p.replySeq<1||p.replySeq>MAX_REPLIES))) throw Error('QQ 会话回复来源无效');
+  if(proposal.actionType!=='qq.send' || !entry || entry.fingerprint!==fingerprint || !anchor || anchor.source!=='qq' || anchor.evidenceLevel!=='observed' || !['social.message','social.paired'].includes(anchor.type) || (anchor.payload as Obj)?.messageId!==p.replyTo || (anchor.payload as Obj)?.scene!==p.scene || (p.replySeq!==undefined&&(!Number.isInteger(p.replySeq)||p.replySeq<1||p.replySeq>MAX_REPLIES))) throw Error('QQ 会话回复来源无效');
+  if(p.groupReplyParts!==undefined){
+    const parts=p.groupReplyParts as StoredGroupReplyPart[];
+    const groupId=boundGroupId(draft);
+    if(p.scene!=='group'||p.mentionActorId!==undefined||p.destination!==qq?.identity?.groupOpenid||!groupId||
+      !Array.isArray(parts)||parts.length<2||parts.length!==proposal.sourceIds.length||
+      parts.some((part,index)=>part?.sourceEventId!==proposal.sourceIds[parts.length-1-index]||typeof part.text!=='string'||!part.text.trim()||!liveGroupReplySource(draft,part.sourceEventId,groupId))||
+      parts.map(part=>part.text).join('\n')!==p.content||p.content.length>QQ_REPLY_MAX_LENGTH)throw Error('QQ 群聊合并回复来源无效');
+  }else if(proposal.sourceIds.length!==1)throw Error('QQ 会话回复来源无效');
   const interactive={...state,constraints:{...state.constraints,paused:false}};
   validateProposal(interactive,proposal);
 }

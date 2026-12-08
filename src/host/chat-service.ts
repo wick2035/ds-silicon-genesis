@@ -558,7 +558,7 @@ export class CanonicalChat {
   }
   /** Host may bind this directly as QQGatewayOptions.onTurn. */
   async qqTurn(input:{petId:string;scene:'c2c'|'group';messages:Array<{text:string;isOwner:boolean;eventId:string}>;
-    selectReplyTo?:(eventId:string)=>void;sleepCatchupId?:string},signal:AbortSignal):Promise<QQTurnResult> {
+    selectReplyTo?:(eventId:string,directed?:boolean)=>void;sleepCatchupId?:string},signal:AbortSignal):Promise<QQTurnResult> {
     if(signal.aborted||this.gate.signal.aborted)throw Error('对话已取消');
     if(!input.messages.length)return null;
     let messages=input.messages;const group=input.scene==='group';let actorId='dad';let text=messages.at(-1)!.text;
@@ -599,7 +599,7 @@ export class CanonicalChat {
       const latestFirst=[...lines].reverse();
       const focus=latestFirst.find(line=>line.addressedTo==='pet'||line.addressedTo==='unspecified'&&denial.test(line.text))??latestFirst.find(line=>line.addressedTo==='unspecified');
       if(!focus)return null;
-      input.selectReplyTo?.(focus.eventId);
+      input.selectReplyTo?.(focus.eventId,focus.addressedTo==='pet');
       groupRouting={focus,context,contextSources};
       actorId=focus.actorId!;
       const body=lines.map(({eventId,...line})=>({...line,replyTarget:eventId===focus.eventId}));

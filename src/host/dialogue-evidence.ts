@@ -1,5 +1,5 @@
 import {speechIdentity} from '../kernel/speech-provenance.js';
-import type {LifeEvent,LifeState,Memory,DialogueCorrection} from '../kernel/types.js';
+import type {LifeAction,LifeEvent,LifeState,Memory,DialogueCorrection} from '../kernel/types.js';
 
 type Archive=Pick<LifeState,'events'|'invalidSources'|'actions'|'receipts'|'memories'>;
 const fields=(e?:LifeEvent)=>(e?.payload??{}) as Record<string,any>;
@@ -32,18 +32,28 @@ export function replyFocus(request:LifeEvent,byId:Map<string,LifeEvent>):LifeEve
   }catch{return undefined;}
 }
 
+export function groupReplyParts(action:LifeAction):Array<{sourceEventId:string;text:string}> {
+  const parts=action.parameters.groupReplyParts;
+  if(action.parameters.scene!=='group'||!Array.isArray(parts))return [];
+  return parts.filter(part=>typeof part?.sourceEventId==='string'&&typeof part.text==='string'&&action.sourceIds.includes(part.sourceEventId));
+}
+
 export function conversationEvidence(s:Archive) {
   const byId=new Map(s.events.map(e=>[e.eventId,e]));
-  const actions=new Map((s.actions??[]).filter(a=>a.actionType==='qq.send'&&a.status==='COMPLETED').flatMap(a=>
-    (a.sourceIds??[]).map(id=>[id+'\0'+a.parameters.content,a] as const)));
+  const actions=new Map((s.actions??[]).filter(a=>a.actionType==='qq.send'&&a.status==='COMPLETED').flatMap(action=>{
+    const parts=groupReplyParts(action);
+    const replies=parts.length?parts:(action.sourceIds??[]).map(sourceEventId=>({sourceEventId,text:action.parameters.content}));
+    return replies.map(part=>[part.sourceEventId+'\0'+part.text,{action,merged:parts.length>0}] as const);
+  }));
   const receipts=new Map((s.receipts??[]).map(r=>[r.receiptId,r]));
   const deliveries=new Map(s.events.filter(e=>(e.type==='action.receipt'||e.type==='action.reconciled')&&e.causationId&&live(s,e.eventId)).map(e=>[e.causationId!,e]));
   function delivered(answer:LifeEvent,request:LifeEvent,focus:LifeEvent){
     if(answer.source==='desktop'||answer.source==='legacy')return answer;
-    const a=actions.get(focus.eventId+'\0'+words(answer)),r=a?.receiptId?receipts.get(a.receiptId):undefined;
+    const match=actions.get(focus.eventId+'\0'+words(answer)),a=match?.action;
+    const r=a?.receiptId?receipts.get(a.receiptId):undefined;
     if(!a||!r||r.actionId!==a.id||r.status!=='COMPLETED'||r.details?.kind!=='qq.send'||!r.details.messageId||!live(s,r.receiptId))return;
     const e=deliveries.get(r.receiptId);
-    if(e&&(!a.parameters.replyTo||a.parameters.replyTo===fields(focus).messageId)&&fields(e).actionId===a.id&&a.parameters.scene===(request.source==='qq-group'?'group':'c2c'))return e;
+    if(e&&(match?.merged||!a.parameters.replyTo||a.parameters.replyTo===fields(focus).messageId)&&fields(e).actionId===a.id&&a.parameters.scene===(request.source==='qq-group'?'group':'c2c'))return e;
   }
   function evidence(answer:LifeEvent){
     const request=byId.get(answer.causationId??''),focus=request&&replyFocus(request,byId);

@@ -3,18 +3,24 @@ import assert from 'node:assert/strict';
 import {CanonicalQQGateway} from '../dist/host/qq-gateway.js';
 
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture(t,onTurn) {
+function fixture(t,onTurn,dispatch=async()=>({status:'completed',evidence:{}})) {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
-  const controller=new AbortController(),turns=[],sent=[];
+  const controller=new AbortController(),turns=[],sent=[],batches=[],statuses=[];
   const gateway=new CanonicalQQGateway({config:{enabled:true,appId:'test',appSecret:'test',groupEnabled:true,groupMode:'all'},
     canonical:{pair:async()=>({paired:false}),receive:async(_pet,message)=>({accepted:true,isOwner:false,eventId:message.messageId}),
-      enqueue:async(...args)=>{sent.push(args);return args[1];}},ingressAuthority:{},signal:controller.signal,
-    onTurn:async(input,signal)=>{turns.push(input.messages);return onTurn?onTurn(input,signal):'本鱼也来聊聊';},dispatch:async()=>({status:'completed',evidence:{}})});
+      enqueue:async(...args)=>{sent.push(args);return args[1];},
+      enqueueGroupBatch:async(pet,parts)=>{
+        batches.push(parts);
+        const anchor=parts.at(-1),id='reply:'+anchor.messageId;
+        sent.push([pet,id,'group',parts.map(part=>part.text.trim()).join('\n'),anchor.sourceEventId,anchor.messageId]);
+        return id;
+      }},ingressAuthority:{},signal:controller.signal,
+    onTurn:async(input,signal)=>{turns.push(input.messages);return onTurn?onTurn(input,signal):'本鱼也来聊聊';},dispatch,onStatus:status=>statuses.push(status)});
   t.after(()=>{controller.abort();gateway.stop();});
   let seq=0;
-  const receive=()=>gateway.receive({id:'m'+(++seq),content:'消息'+seq,timestamp:new Date().toISOString(),group_openid:'group',author:{member_openid:'friend'}},'group','GROUP_MESSAGE_CREATE');
+  const receive=(content,eventType='GROUP_MESSAGE_CREATE')=>gateway.receive({id:'m'+(++seq),content:content??'消息'+seq,timestamp:new Date().toISOString(),group_openid:'group',author:{member_openid:'friend'}},'group',eventType);
   const tick=async ms=>{t.mock.timers.tick(ms);await settle();};
-  return {gateway,turns,sent,receive,tick};
+  return {gateway,turns,sent,batches,statuses,receive,tick};
 }
 
 test('busy group coalesces the whole waiting burst instead of replaying old batches',async t=>{
@@ -59,20 +65,93 @@ test('a continuously active group sends the ready reply and coalesces later inpu
 
 test('generation overlaps cooldown while actual group sends remain ten seconds apart',async t=>{
   const f=fixture(t);await f.receive();await f.tick(1000);
-  await f.receive();await f.tick(1000);
+  await f.receive();await f.tick(2000);
   assert.equal(f.turns.length,2);assert.equal(f.sent.length,1);
-  await f.tick(8999);assert.equal(f.sent.length,1);
+  await f.tick(7999);assert.equal(f.sent.length,1);
   await f.tick(1);assert.equal(f.sent.length,2);
 });
 
-test('a message received during cooldown cannot discard the queued reply',async t=>{
+test('spare time during cooldown collects two arrivals for one generation',async t=>{
   const f=fixture(t);await f.receive();await f.tick(1000);
-  await f.receive();await f.tick(1000);assert.equal(f.turns.length,2);
+  await f.receive();await f.tick(1500);assert.equal(f.turns.length,1);
+  await f.receive();await f.tick(999);assert.equal(f.turns.length,1);
+  await f.tick(1);
+  assert.deepEqual(f.turns.map(batch=>batch.map(item=>item.eventId)),[['m1'],['m2','m3']]);
+});
+
+test('a slow previous turn leaves no extra collection time during cooldown',async t=>{
+  let release;
+  const slow=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,input=>input.messages[0].eventId==='m1'?slow:'接下来');
+  await f.receive();await f.tick(1000);
+  await f.tick(12000);release('前一条');await settle();
+  await f.receive();await f.tick(999);assert.equal(f.turns.length,1);
+  await f.tick(1);assert.equal(f.turns.length,2);
+  assert.equal(f.sent.length,1);
+});
+
+test('ready ordinary replies are joined oldest first under the newest anchor at the send slot',async t=>{
+  const f=fixture(t,input=>'回复 '+input.messages.at(-1).eventId);await f.receive();await f.tick(1000);
+  await f.receive();await f.tick(2000);assert.equal(f.turns.length,2);
   await f.receive();await f.tick(1000);assert.equal(f.turns.length,3);
-  await f.tick(8000);
+  await f.tick(6999);assert.equal(f.sent.length,1);
+  await f.tick(1);
+  assert.deepEqual(f.sent.map(args=>args.slice(3,6)),[['回复 m1','m1','m1'],['回复 m2\n回复 m3','m3','m3']]);
+  assert.deepEqual(f.batches[0].map(part=>part.sourceEventId),['m2','m3']);
+  await f.tick(10000);assert.equal(f.sent.length,2);
+});
+
+test('a running generation never holds up an already ready reply',async t=>{
+  let release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  const f=fixture(t,input=>input.messages[0].eventId==='m3'?pending:'本鱼在');
+  await f.receive();await f.tick(1000);
+  await f.receive();await f.tick(2000);
+  await f.receive();await f.tick(1000);
+  assert.equal(f.turns.length,3);
+  await f.tick(7000);
   assert.deepEqual(f.sent.map(args=>args[5]),['m1','m2']);
-  await f.tick(1000);await f.tick(9000);
-  assert.deepEqual(f.sent.map(args=>args[5]),['m1','m2','m3']);
+  release('下一条');await settle();
+  await f.tick(9999);assert.equal(f.sent.length,2);
+  await f.tick(1);assert.deepEqual(f.sent.map(args=>args[5]),['m1','m2','m3']);
+});
+
+test('unfitting replies stay whole and use consecutive slots',async t=>{
+  const f=fixture(t,input=>input.messages[0].eventId==='m1'?'开场':'鱼'.repeat(900));
+  await f.receive();await f.tick(1000);
+  await f.receive();await f.tick(2000);
+  await f.receive();await f.tick(1000);
+  await f.tick(7000);assert.deepEqual(f.sent.map(args=>[args[5],args[3].length]),[['m1',2],['m2',900]]);
+  await f.tick(10000);assert.deepEqual(f.sent.at(-1).slice(3,6),['鱼'.repeat(900),'m3','m3']);
+  assert.equal(f.batches.length,0);
+});
+
+test('a directed reply retains its own slot even when an ordinary reply is ready',async t=>{
+  const f=fixture(t,input=>{
+    const {eventId}=input.messages.at(-1);
+    if(eventId==='m3')input.selectReplyTo(eventId,true);
+    return '回复 '+eventId;
+  });
+  await f.receive();await f.tick(1000);
+  await f.receive();await f.tick(2000);
+  await f.receive();await f.tick(1000);
+  await f.tick(7000);assert.deepEqual(f.sent.map(args=>args[5]),['m1','m2']);
+  await f.tick(10000);assert.deepEqual(f.sent.map(args=>args[5]),['m1','m2','m3']);
+  assert.equal(f.batches.length,0);
+});
+
+test('a failed merged dispatch does not replay either part or stop later messages',async t=>{
+  const dispatched=[];
+  const f=fixture(t,undefined,async id=>{
+    dispatched.push(id);
+    return {status:id==='reply:m3'?'unknown':'completed',evidence:{}};
+  });
+  await f.receive();await f.tick(1000);
+  await f.receive();await f.tick(2000);
+  await f.receive();await f.tick(1000);
+  await f.tick(7000);assert.deepEqual(f.statuses,['message-failed']);assert.equal(f.batches.length,1);
+  await f.receive();await f.tick(3000);
+  await f.tick(7000);assert.deepEqual(dispatched,['reply:m1','reply:m3','reply:m4']);
 });
 
 test('a group can respond while a private turn is still generating',async t=>{

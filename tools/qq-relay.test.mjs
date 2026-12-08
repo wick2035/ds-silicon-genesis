@@ -13,6 +13,54 @@ function fixture(){
   return {state,event,intents,authority,qq,expression,reader,uow,gate};
 }
 
+async function groupReplyFixture(){
+  const f=fixture();
+  Object.assign(f.state.legacy.qq.identity,{groupEnabled:true,groupMode:'all',groupOpenid:'room'});
+  f.state.life.relationships=[];
+  const parts=[];
+  for(const [messageId,text] of [['older','先答前一句'],['newer','再答新一句']]){
+    const source=await f.qq.receive('main',{messageId,scene:'group',groupOpenid:'room',actorOpenid:'friend',text:'问'+messageId,occurredAt:new Date().toISOString()},f.authority);
+    assert.equal(source.accepted,true);
+    parts.push({messageId,text,sourceEventId:source.eventId});
+  }
+  return {...f,parts};
+}
+
+test('merged group drafts retain both sources, one outbox entry and one receipt',async()=>{
+  const f=await groupReplyFixture();
+  const id=await f.qq.enqueueGroupBatch('main',f.parts,f.authority);
+  assert.equal(await f.qq.enqueueGroupBatch('main',f.parts,f.authority),id);
+  assert.equal(f.intents.length,1);
+  const action=f.state.life.actions.at(-1);
+  assert.deepEqual(action.sourceIds,f.parts.map(part=>part.sourceEventId).reverse());
+  assert.deepEqual(action.parameters.groupReplyParts,f.parts.map(({sourceEventId,text})=>({sourceEventId,text})));
+  assert.equal(action.parameters.content,'先答前一句\n再答新一句');
+  assert.equal(action.parameters.replyTo,'newer');
+  const sent=[];
+  const execute=createQQExecutor({send:async input=>{sent.push(input);return {messageId:'receipt'};}});
+  const receipt=await execute('main',f.intents[0],new AbortController().signal);
+  assert.equal(receipt.status,'completed');
+  assert.deepEqual(sent.map(({content,replyTo})=>({content,replyTo})),[{content:action.parameters.content,replyTo:'newer'}]);
+  const life={...f.state.life,petId:'main',version:f.state.version,body:{},emotions:{}};
+  f.state.life.invalidSources[f.parts[0].sourceEventId]='deleted after enqueue';
+  assert.throws(()=>validateQQReply(f.state,life,{...action,expectedStateVersion:f.state.version}),/合并回复来源无效/);
+  delete f.state.life.invalidSources[f.parts[0].sourceEventId];
+  f.state.life.invalidSources[f.parts[1].sourceEventId]='newest deleted after enqueue';
+  await assert.rejects(f.qq.enqueueGroupBatch('main',f.parts,f.authority),/不能重发/);
+  assert.equal(f.intents.length,1);
+});
+
+for(const index of [0,1])test('merge drops an invalid source and keeps the remaining reply and its own anchor '+index,async()=>{
+  const f=await groupReplyFixture();
+  f.state.life.invalidSources[f.parts[index].sourceEventId]='deleted before enqueue';
+  assert.ok(await f.qq.enqueueGroupBatch('main',f.parts,f.authority));
+  const action=f.state.life.actions.at(-1),remaining=f.parts[1-index];
+  assert.deepEqual(action.sourceIds,[remaining.sourceEventId]);
+  assert.equal(action.parameters.content,remaining.text);
+  assert.equal(action.parameters.replyTo,remaining.messageId);
+  assert.equal(action.parameters.groupReplyParts,undefined);
+});
+
 test('ordinary chat and cooldown checks never rewrite the archive or advance its version',async()=>{
   const f=fixture();await f.qq.enableRelay('main');
   f.state.life.events.push(f.event('group','social.message','qq','你好'),f.event('answer','conversation.assistant','qq-group','本鱼来啦'));
