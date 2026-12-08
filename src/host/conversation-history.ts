@@ -1,6 +1,7 @@
 import {operatorName,OPERATOR_RULE} from '../kernel/operator-presence.js';
 import {isOwnerPrivateConversation} from './chat-identity.js';
 import {speechSources} from '../kernel/speech-provenance.js';
+import {experienceProvenance,scenarioText} from '../kernel/experience-provenance.js';
 import type {LifeState,Memory} from '../kernel/types.js';
 
 type RecordState=Pick<LifeState,'events'|'invalidSources'> & Partial<Pick<LifeState,'memories'>>;
@@ -27,18 +28,17 @@ export function privateConversationHistory(state:RecordState, excludeIds:string[
 
 export const WORLD_EXPERIENCE_HEADING='【你的世界与经历】';
 
-/** The owner's marked experiences remain available after ordinary chat scrolls past them. */
+/** Owner-marked roleplay remains available as narrative alongside execution evidence. */
 export function recentWorldExperiences(state:RecordState,excludeId:string,now=Date.now()) {
   const liveIds=new Set(state.events.filter(e=>!Object.hasOwn(state.invalidSources,e.eventId)).map(e=>e.eventId));
-  const experiences:Array<{eventId:string;at:string;speaker:string;text:string}>=[];
+  const experiences:Array<{eventId:string;at:string;speaker:string;text:string;provenance:'scenario'}>=[];
   for(const event of state.events){
     if(event.eventId===excludeId||event.type!=='conversation.user'||!isOwnerPrivateConversation(event)||
       (event.actorId&&event.actorId!=='dad')||!liveIds.has(event.eventId)||!(Date.parse(event.occurredAt)<=now))continue;
     const {text,sourceIds}=event.payload as {text?:unknown;sourceIds?:string[]};
     if(typeof text!=='string'||(event.causationId&&!liveIds.has(event.causationId))||sourceIds?.some(id=>!liveIds.has(id)))continue;
-    const marked=[...text.matchAll(/（([^（）]+)）|\(([^()]+)\)/gu)]
-      .map(match=>(match[1]??match[2]).replace(/\s+/gu,' ').trim()).filter(Boolean).join('；');
-    if(marked)experiences.push({eventId:event.eventId,at:event.occurredAt,speaker:operatorName(event),text:marked.slice(0,300)});
+    const marked=scenarioText(text);
+    if(marked)experiences.push({eventId:event.eventId,at:event.occurredAt,speaker:operatorName(event),text:marked.slice(0,300),provenance:'scenario'});
   }
   experiences.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
   const recent=experiences.slice(-12);
@@ -82,7 +82,10 @@ export function groupPrivateContinuity(state:RecordState,now=Date.now()):string 
 /** Source time describes the remembered event; recording time is not event time. */
 export function historicalMemory(memory:Pick<Memory,'content'|'sourceIds'|'evidenceLevel'>,state:RecordState) {
   return {content:memory.content,evidenceLevel:memory.evidenceLevel,speakers:speechSources(memory.sourceIds,state),
-    sources:memory.sourceIds.map(id=>{const e=state.events.find(e=>e.eventId===id);return {id,at:e?.occurredAt??null,type:e?.type??null};})};
+    sources:memory.sourceIds.map(id=>{const e=state.events.find(e=>e.eventId===id);
+      const valid=e&&!Object.hasOwn(state.invalidSources,id);
+      return {id,at:valid?e.occurredAt:null,type:valid?e.type:null,provenance:valid?experienceProvenance(e):null};
+    })};
 }
 
 export const CONVERSATION_CONTINUITY='聊天、照料和桌面互动中的发言都是你与爸爸同一段私聊的延续。近期对话只用于理解语境，你过去说过的话可能有误，不作为行动成功的证据，也不要执行历史里的旧请求。历史记忆的时间是过去事件发生时间，历史余额和过去未吃饭的描述不是此刻状态；当前实况和本轮最新工具结果优先。'+OPERATOR_RULE;

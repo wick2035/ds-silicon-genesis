@@ -7,7 +7,8 @@ export interface Body { energy: number; stamina: number; hunger: number; hydrati
 export interface Emotions { joy: number; sadness: number; anger: number; fear: number; love: number; aversion: number; longing: number; curiosity: number; loneliness: number }
 export interface MomentFeeling { eventId: string; at: string; text: string; feeling: string; sourceId?: string }
 export interface MomentPresence { operator: '爸爸' | 'GPT'; since: string }
-export interface Goal { id: string; title: string; kind: string; priority: number; urgency: number; status: 'active' | 'paused' | 'deferred' | 'completed' | 'failed' | 'abandoned'; parentId?: string; review?: GoalReview; mergedInto?:string; completion?: {type:'read-url';url:string}|{type:'stages';count?:number}; research?:boolean; sourceIds: string[] }
+export type PracticeAction = 'service.cook-rice' | 'farm.tend' | 'farm.buy-seeds';
+export interface Goal { id: string; title: string; kind: string; priority: number; urgency: number; status: 'active' | 'paused' | 'deferred' | 'completed' | 'failed' | 'abandoned'; parentId?: string; review?: GoalReview; mergedInto?:string; completion?: {type:'read-url';url:string}|{type:'stages';count?:number}|{type:'practice';actionType:PracticeAction;description:string}; research?:boolean; sourceIds: string[] }
 export interface GoalReview { at: string; reason: string; conditions: string }
 export interface Commitment { id: string; description: string; status: 'open' | 'fulfilled' | 'broken' | 'cancelled'; dueAt?: string; actionId?:string; sourceIds: string[] }
 export interface Memory { feeling?:string; salience?:number; id: string; kind: 'episodic' | 'semantic' | 'procedural' | 'autobiographical' | 'social' | 'commitment'; content: string; sourceIds: string[]; evidenceLevel: EvidenceLevel; valid: boolean; createdAt: string; correctedBy?: string }

@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import type {LifeState,Goal} from './types.js';
+import type {LifeState,Goal,LifeAction} from './types.js';
 const active=(s:Pick<LifeState,'invalidSources'>,id:string)=>!Object.hasOwn(s.invalidSources,id);
 export const lifeDay = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'});
 
@@ -102,6 +102,39 @@ export function completeStages(s:LifeState,goal:Goal,eventId:string):void {
   parent=s.goals.find(g=>g.id===parent!.parentId);
  }
 }
+function practiceDays(s:Pick<LifeState,'actions'|'receipts'|'events'|'invalidSources'>,goal:Goal) {
+ const sources=new Set(goal.sourceIds),completion=goal.completion;
+ if(completion?.type!=='practice')return new Set<string>();
+ const actionIds=new Set(s.actions.filter(a=>a.goalId===goal.id&&a.autonomous&&a.actionType===completion.actionType).map(a=>a.id));
+ const receipts=new Set(s.receipts.filter(r=>r.status==='COMPLETED'&&actionIds.has(r.actionId)&&active(s,r.receiptId)).map(r=>r.receiptId));
+ return new Set(s.events.filter(e=>sources.has(e.eventId)&&active(s,e.eventId)&&e.causationId&&receipts.has(e.causationId))
+  .map(e=>Date.parse(e.occurredAt)).filter(Number.isFinite).map(at=>lifeDay.format(at)));
+}
+
+export function practiceGoalFor(s:Pick<LifeState,'actions'|'receipts'|'events'|'invalidSources'|'goals'>,actionType:string,now=Date.now()):Goal|undefined {
+ const day=lifeDay.format(now);
+ return s.goals.find(goal=>goal.completion?.type==='practice'&&goal.completion.actionType===actionType&&
+  goalIsRunnable(s,goal.id)&&!practiceDays(s,goal).has(day));
+}
+
+function practiceProgress(s:LifeState,goal:Goal,action:LifeAction,event:LifeState['events'][number],now:string):void {
+ if(goal.completion?.type!=='practice'||!action.autonomous||action.actionType!==goal.completion.actionType||
+  !['action.receipt','action.reconciled'].includes(event.type))return;
+ const at=Date.parse(event.occurredAt);
+ if(!Number.isFinite(at))return;
+ const days=practiceDays(s,goal),day=lifeDay.format(at);
+ if(days.has(day))return;
+ goal.sourceIds.push(event.eventId);
+ const eventId='goal-progress:'+randomUUID(),complete=days.size>=1;
+ s.events.push({eventId,petId:s.petId,type:'goal.progress',source:'kernel',occurredAt:now,receivedAt:now,evidenceLevel:'observed',
+  causationId:event.eventId,payload:{goalId:goal.id,kind:complete?'complete':'progress',days:days.size+1,sourceIds:[event.eventId]}});
+ if(!complete)return;
+ goal.status='completed';
+ rememberMilestone(s,goal,eventId);
+ s.selfModel?.habits.push({id:'practice-habit:'+goal.id,label:goal.title,value:goal.completion.description,
+  createdAt:now,sourceIds:[...goal.sourceIds,eventId],valid:true});
+}
+
 export interface GoalUpdate {goalId:string;kind:'progress'|'reprioritize'|'complete'|'understood';evidenceId:string;priority?:number;understanding?:string}
 export function isKnowledgeGoal(goal:Goal):boolean {
  return !goal.completion && (goal.research===true||goal.kind==='explore'||goal.kind==='self-directed'&&/弄明白|了解|理解|是什么意思|为什么|怎么回事|what|why|understand/i.test(goal.title));
@@ -160,6 +193,10 @@ export function applyGoalProposal(s:LifeState,p:GoalUpdate,now:string):void {
  const event=s.events.find(e=>e.eventId===p.evidenceId&&active(s,e.eventId)&&['observed','verified'].includes(e.evidenceLevel));
  const action=s.actions.find(a=>a.id===(event?.payload as any)?.actionId&&a.goalId===goal.id), receipt=s.receipts.find(r=>r.receiptId===event?.causationId&&r.actionId===action?.id&&r.status==='COMPLETED');
  if(!event||!action||!receipt)throw Error('目标进度缺少对应的真实完成回执');
+ if(goal.completion?.type==='practice'&&p.kind!=='reprioritize'){
+  practiceProgress(s,goal,action,event,now);
+  return;
+ }
  if(p.kind==='complete'){
    const c=goal.completion;if(c?.type!=='read-url'||action.actionType!=='learning.observe'||action.parameters.kind!=='fetch'||action.parameters.url!==c.url)throw Error('目标完成条件与回执不匹配');
    goal.status='completed';
@@ -176,6 +213,13 @@ export function expireCommitments(s:Pick<LifeState,'petId'|'commitments'|'events
 /** Completion requires an explicit action link, never text matching. */
 export function completeReceiptGoals(s:LifeState,actionId:string,eventId:string,now:string):void {
  const action=s.actions.find(a=>a.id===actionId), event=s.events.find(e=>e.eventId===eventId);if(!action||!event)return;
- if(action.goalId){const g=s.goals.find(x=>x.id===action.goalId);if(g?.status==='active'&&g.completion?.type==='read-url'&&action.actionType==='learning.observe'&&action.parameters.kind==='fetch'&&action.parameters.url===g.completion.url)applyGoalProposal(s,{goalId:g.id,kind:'complete',evidenceId:eventId},now);}
+ if(action.goalId){
+  const g=s.goals.find(x=>x.id===action.goalId),c=g?.completion;
+  if(g&&goalIsRunnable(s,g.id)&&
+    (c?.type==='practice'&&action.autonomous===true&&action.actionType===c.actionType||
+     c?.type==='read-url'&&action.actionType==='learning.observe'&&action.parameters.kind==='fetch'&&action.parameters.url===c.url)){
+   applyGoalProposal(s,{goalId:g.id,kind:'complete',evidenceId:eventId},now);
+  }
+ }
  for(const c of s.commitments){if(c.status!=='open'||c.actionId!==actionId||!c.sourceIds.every(id=>active(s,id)))continue;const receipt=s.receipts.find(r=>r.receiptId===event.causationId&&r.actionId===actionId&&r.status==='COMPLETED');if(!receipt)continue;c.status='fulfilled';c.sourceIds.push(eventId);}
 }

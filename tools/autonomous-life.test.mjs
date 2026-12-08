@@ -395,13 +395,18 @@ test('entry requests without helper confirmation stay unknown; revoked work gran
  f.state.life.constraints.paused=true;await assert.rejects(f.accept('work.enter'),/暂停|过期/);
 });
 
-test('same failed purchase and completed search are suppressed until relevant conditions change',async()=>{
+test('infeasible purchases are skipped until conditions change and completed searches are not repeated',async()=>{
  const f=fixture();f.state.legacy.wallet.balance=0;
- assert.equal((await f.accept('service.buy-rice')).status,'CANCELLED');
+ assert.equal(await f.accept('service.buy-rice'),undefined);
+ const blockedKey=autonomousDecisionKey(f.state,'service.buy-rice',{});
  f.state.humanity.stats.satiety=2;
- assert.equal((await f.accept('service.buy-rice')).status,'CANCELLED');assert.deepEqual(f.dispatched,[]);
- assert.match(f.state.life.events.at(-1).payload.reason,/相同条件/);
+ f.state.legacy.wallet.balance=1;
+ f.state.life.events.push({...f.state.life.events[0],eventId:'new-owner-reply'});
+ assert.equal(autonomousDecisionKey(f.state,'service.buy-rice',{}),blockedKey);
+ assert.equal(await f.accept('service.buy-rice'),undefined);assert.deepEqual(f.dispatched,[]);
+ assert.equal(f.state.life.actions.length,0);
  f.state.legacy.wallet.balance=40;
+ assert.notEqual(autonomousDecisionKey(f.state,'service.buy-rice',{}),blockedKey);
  assert.equal((await f.accept('service.buy-rice')).status,'COMPLETED');
  const query={kind:'search',query:'座头鲸唱歌'};
  assert.equal((await f.accept('learning.observe',query)).status,'COMPLETED');

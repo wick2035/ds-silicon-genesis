@@ -1,5 +1,5 @@
 import {advanceSpirit,checkSpirit} from '../kernel/spirit.js';
-import {applyGoalProposal,goalIsRunnable,lifeDay,mergeDuplicateGoals,resolveGoalId,reviewGoal} from '../kernel/goal-lifecycle.js';
+import {applyGoalProposal,goalIsRunnable,lifeDay,mergeDuplicateGoals,practiceGoalFor,resolveGoalId,reviewGoal} from '../kernel/goal-lifecycle.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { rankGoals, validateProposal } from '../kernel/index.js';
 import type { LifeState, CognitivePlan, DevelopmentRecord } from '../kernel/types.js';
@@ -10,6 +10,7 @@ import type { ActionCoordinator } from './action-coordinator.js';
 import {validateActionParameters} from './action-parameters.js';
 import {appendMoment} from './moment-publishing.js';
 import {clearCookerReminder} from './rice-cooker.js';
+import {foodDecisionBlock,isFoodAction} from './food-decisions.js';
 import {hasRunningChat} from './active-conversation.js';
 import {autonomousDecisionKey,repeatedAutonomousAction} from './autonomous-context.js';
 interface Reader {loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>}
@@ -40,6 +41,7 @@ export class CognitiveResultCoordinator {
     await this.gate.run(petId,async()=>{
       const current=await this.reader.loadEnvelope(petId);
       if(!current || current.life.constraints.paused) throw new Error('认知结果已过期');
+      let acceptedActionId:string|undefined;
       await this.uow.apply(petId,current.version,draft=>{
         const life=draft.life, state:LifeState={...structuredClone(life),petId,version:draft.version,...this.projectBody(draft)};
         if(state.constraints.paused) throw new Error('自主行为已暂停');
@@ -132,8 +134,10 @@ export class CognitiveResultCoordinator {
           if(!existing){plan={id,sourceIds,goalId,status:'active',steps:candidates.plan.map((s,i)=>({id:`${id}:${i}`,actionType:s.actionType,parameters:structuredClone(s.parameters),...(s.goalId?{goalId:s.goalId}:{}),description:s.description,...(s.readSearchResult?{readSearchResult:true}:{}),requiredCapabilities:[...s.requiredCapabilities],sourceIds:[...s.sourceIds],status:'pending'}))};(life.cognitivePlans??=[]).push(plan);}
           else if(existing.status==='active')plan=existing;
         }
-        if(result.proposal){
-          const proposal={...result.proposal,expectedStateVersion:draft.version};
+        const wanted=result.proposal;
+        if(wanted&&(!isFoodAction(wanted.actionType)||
+          !foodDecisionBlock(draft,wanted.actionType,wanted.parameters)&&!repeatedAutonomousAction(draft,wanted.actionType,wanted.parameters,undefined,wanted.goalId))){
+          const proposal={...wanted,expectedStateVersion:draft.version};
           if(proposal.goalId)proposal.goalId=resolveGoalId(state,proposal.goalId);
           if(proposal.petId!==petId)throw new Error('行动身份不匹配');
           validateActionParameters(proposal.actionType,proposal.parameters);
@@ -147,13 +151,18 @@ export class CognitiveResultCoordinator {
           const step=possible?.steps.find(s=>s.status==='pending');
           if(step && (step.readSearchResult || step.actionType!==proposal.actionType || JSON.stringify(step.parameters)!==JSON.stringify(proposal.parameters) || step.goalId!==proposal.goalId || !step.requiredCapabilities.every(x=>proposal.requiredCapabilities.includes(x)))) throw new Error('行动与计划步骤不匹配');
           if(step){step.status='in_progress';step.actionId=proposal.id;proposal.sourceIds=[...new Set([...proposal.sourceIds,...step.sourceIds])];}
+          if(!proposal.goalId&&!step){
+            const practice=practiceGoalFor(life,proposal.actionType);
+            if(practice){proposal.goalId=practice.id;proposal.sourceIds=[...new Set([...proposal.sourceIds,...practice.sourceIds])];}
+          }
           const now=new Date().toISOString();life.actions.push({...structuredClone(proposal),autonomous:true,decisionKey:autonomousDecisionKey(draft,proposal.actionType,proposal.parameters),status:'PROPOSED',createdAt:now,updatedAt:now});
+          acceptedActionId=proposal.id;
         }
         mergeDuplicateGoals({...life,petId},new Date().toISOString());
         return {};
       });
       if(signal.aborted||this.gate.signal.aborted)throw new Error('认知已停止');
-      if(result.proposal)await this.runAction(petId,result.proposal.id,signal);
+      if(acceptedActionId)await this.runAction(petId,acceptedActionId,signal);
     });
   }
   private shouldHold(state:CanonicalEnvelope,action:LifeState['actions'][number]):boolean {
@@ -177,6 +186,8 @@ export class CognitiveResultCoordinator {
     const state=await this.reader.loadEnvelope(petId);if(!state||state.life.constraints.paused||signal.aborted||this.gate.signal.aborted)return;
     const action=state.life.actions.find(a=>a.id===actionId);if(!action)return;
     if(action.status==='PROPOSED'){
+      const foodBlock=action.autonomous&&foodDecisionBlock(state,action.actionType,action.parameters);
+      if(foodBlock){await this.rejectProposal(petId,actionId,foodBlock);return;}
       if(action.autonomous&&repeatedAutonomousAction(state,action.actionType,action.parameters,action.id,action.goalId)){
         await this.rejectProposal(petId,actionId,'相同条件下已有相同尝试，请等待新条件或选择其他事情');return;
       }
@@ -216,7 +227,8 @@ export class CognitiveResultCoordinator {
           plan.sourceIds.some(id=>Object.hasOwn(state.life.invalidSources,id))||
           plan.steps.some(step=>['in_progress','awaiting_receipt','failed'].includes(step.status)))return false;
         const next=plan.steps.find(step=>step.status==='pending');
-        if(!next)return false;
+        if(!next||foodDecisionBlock(state,next.actionType,next.parameters)||
+          isFoodAction(next.actionType)&&repeatedAutonomousAction(state,next.actionType,next.parameters,undefined,next.goalId))return false;
         try{checkSpirit(state.life,next.actionType);return true;}catch{return false;}
       };
       const plan=(state.life.cognitivePlans??[]).filter(runnable)

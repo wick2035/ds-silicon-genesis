@@ -1,4 +1,5 @@
 import type {CognitiveWorkspace,LifeEvent} from '../kernel/types.js';
+import {experienceProvenance} from '../kernel/experience-provenance.js';
 import type {CognitiveContext} from '../cognition/index.js';
 import {CognitiveError,type CognitiveDiagnostics} from '../cognition/diagnostics.js';
 import {cognitiveSelfModel,topicTerms} from './self-model-context.js';
@@ -35,7 +36,7 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   const context:any={observation:clues.observation??[],appraisal:clues.appraisal??[],motivations:clues.motivations??[],recall:[],rankedGoals:[]};
   const serialize=()=>JSON.stringify({可用行动及参数:catalog,当前:current,认知线索:context,来源:sources});
   const dropped=diagnostics?.trimmed??{};
-  const evidence=(event:LifeEvent)=>({eventId:event.eventId,type:event.type,occurredAt:event.occurredAt,source:event.source,actorId:event.actorId,...(event.roleplayActor?{roleplayActor:event.roleplayActor}:{}),evidenceLevel:event.evidenceLevel});
+  const evidence=(event:LifeEvent)=>({eventId:event.eventId,type:event.type,occurredAt:event.occurredAt,source:event.source,actorId:event.actorId,...(event.roleplayActor?{roleplayActor:event.roleplayActor}:{}),evidenceLevel:event.evidenceLevel,provenance:experienceProvenance(event)});
   const sync=()=>{
     for(const id of Object.keys(sources))delete sources[id];
     for(const id of new Set(references(current))){const e=sourceMap.get(id);if(e)sources[id]=evidence(e);}
@@ -82,7 +83,8 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   add('memories',current,'relevantMemories',snapshot.relevantMemories??[],8000);
   const self=cognitiveSelfModel(snapshot.selfModel,snapshot.sourceEvents??[],terms.join(' '));
   for(const key of ['tendencies','evidence','conflicts'] as const)add('selfModel.'+key,current.selfModel,key,self[key],key==='tendencies'?2000:1200);
-  const relationships=ranked(snapshot.relationships??[]).sort((a,b)=>Number(b.personId==='dad')-Number(a.personId==='dad'));
+  const currentOperator=companion?.operatorPresence?'gpt':'dad';
+  const relationships=ranked(snapshot.relationships??[]).sort((a,b)=>Number(b.personId===currentOperator)-Number(a.personId===currentOperator));
   add('relationships',current,'relationships',relationships.map(r=>{
     const ids=r.sourceIds.slice(-2);dropped.relationshipSources=(dropped.relationshipSources??0)+r.sourceIds.length-ids.length;
     return {...r,sourceIds:ids};

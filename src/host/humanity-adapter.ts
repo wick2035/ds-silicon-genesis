@@ -88,7 +88,7 @@ export class CanonicalHumanityAdapter {
       if (!result.ok) return {state:human,result};
       const eventId = `care:${requestId}`, stamp = new Date(now).toISOString();
       if (draft.life.events.some(event => event.eventId === eventId)) throw new Error('照料事件冲突');
-      draft.life.events.push({eventId,petId,type:'social.care',source:'user',actorId:'dad',occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed',payload:{action}});
+      draft.life.events.push({eventId,petId,type:'social.care',source:'user',actorId:'dad',...operatorFields(operatorMode(draft)),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed',payload:{action}});
       rebuildRelationships(draft.life);
       const {state: _snapshot, ...recorded} = result;
       const state = result.state; state.canonicalActions = {...human.canonicalActions, [requestId]:{kind:'act',action,result:recorded}};
@@ -129,7 +129,7 @@ export class CanonicalHumanityAdapter {
       const prior=human.canonicalActions?.[requestId];
       if(prior){if(prior.kind!=='parent-feed')throw Error('投喂标识冲突');return {state:human,result:describeHumanity(human,now)};}
       const result=actHumanity(human,'feed',now,{manualCare:'complete'});if(!result.ok)throw Error(result.message||'当前不能喂饭');
-      const stamp=new Date(now).toISOString();draft.life.events.push({eventId:'parent-feed:'+requestId,petId,type:'social.care',source:'helper',actorId:'dad',occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed',payload:{action:'feed'}});rebuildRelationships(draft.life);
+      const stamp=new Date(now).toISOString();draft.life.events.push({eventId:'parent-feed:'+requestId,petId,type:'social.care',source:'helper',actorId:'dad',...operatorFields(operatorMode(draft)),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed',payload:{action:'feed'}});rebuildRelationships(draft.life);
       const state=result.state;state.canonicalActions={...human.canonicalActions,[requestId]:{kind:'parent-feed'}};
       return {state,result:describeHumanity(state,now)};
     });

@@ -5,6 +5,7 @@ import {checkSimulatedSpending,settleSimulatedSpending} from './simulated-spendi
 import {randomUUID} from 'node:crypto';
 import {SPEAKER_MEMORY_RULE} from '../kernel/speech-provenance.js';
 import {developmentSources,DEVELOPMENT_SOURCE_RULE,DevelopmentResultError} from './development-sources.js';
+import {practiceEvidence,PRACTICE_RULE,storeReflectionPractice} from './reflection-practice.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate,UnitOfWork} from '../storage/uow.js';
 import type {DurableCognitiveBudget} from './cognitive-budget.js';
@@ -38,15 +39,21 @@ export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budge
       if(kind==='diary')checkSimulatedSpending(state,'diary');
       const companion=kind==='reflection'?companionContext(state):undefined;
       await uow.apply(id,state.version,draft=>{const p=draft.legacy as Record<string,any>;p.developmentClaims||={};p.developmentClaims[key]={status:'running',at:clock(),attempt:(Number(previous?.attempt)||0)+1};return {};});
-      return {key,companion,events};
+      const evidence=kind==='reflection'?practiceEvidence(state.life,clock()):[];
+      const goals=kind==='reflection'?state.life.goals.filter(goal=>goal.completion?.type==='practice'&&
+        goal.sourceIds.every(id=>!Object.hasOwn(state.life.invalidSources,id))).map(goal=>({title:goal.title,status:goal.status})):[];
+      return {key,companion,events,evidence,goals};
     });
     if(!claim)return false;
     try{
       const sel=model.agentDefaultModel.currentSelection(),system=COMPANION_PERSONALITY+'\n'+(kind==='diary'?DIARY_INSTRUCTION:'结合真实事件及其中标明为主观的 self.thought，保留当时感受，谨慎总结可能的兴趣与习惯，不要把一次经历当稳定性格。只返回 JSON：{"text":"...","sources":["事件ID"]}。')+'\n用大肥鱼自己的口吻记下当时真实的在意，可以是白饭、手机、爸爸或小委屈，没发生就不编。反思可以形成有来源、可放弃的小办法，不把一次经历变成固定台词、人格或操作指令；不改变账本、权限或核心身份。当前上下文只是此刻实况，不能当成过去当天的经历。';
-      const attributedSystem=system+'\n'+SPEAKER_MEMORY_RULE+'\n'+DEVELOPMENT_SOURCE_RULE;
+      const attributedSystem=system+'\n'+SPEAKER_MEMORY_RULE+'\n'+DEVELOPMENT_SOURCE_RULE+
+        (kind==='reflection'&&claim.evidence.length?'\n'+PRACTICE_RULE:'');
       // Reasoning models count their thinking tokens toward the completion
       // limit, even when the final diary itself is short.
-      const citations=developmentSources(claim.events),messages=[{role:'user',content:JSON.stringify({date,events:citations.events,...(kind==='reflection'?{currentCompanion:claim.companion}:{})})}];
+      const citations=developmentSources(claim.events,claim.evidence);
+      const messages=[{role:'user',content:JSON.stringify({date,events:citations.events,
+        ...(kind==='reflection'?{currentCompanion:claim.companion,practiceEvidence:citations.practiceEvidence,practiceGoals:claim.goals}:{})})}];
       const data=await budget.runAs(id,manual?'interactive':kind,async()=>{
         for(let attempt=0;;attempt++){
           let text='';
@@ -62,11 +69,13 @@ export function createDevelopment(store:Reader,gate:PetGate,uow:UnitOfWork,budge
       });
       await gate.run(id,async()=>{const state=await store.loadEnvelope(id);if(!state||signal.aborted||gate.signal.aborted)throw Error('整理已取消');
         await uow.apply(id,state.version,draft=>{const p=draft.legacy as Record<string,any>,record=p.developmentClaims?.[claim.key];if(!record||record.status!=='running'||(!manual && draft.life.constraints.paused)||data.sources.some((s:string)=>Object.hasOwn(draft.life.invalidSources,s)||!draft.life.events.some(e=>e.eventId===s)))throw Error('整理来源或状态已变化');
-          const at=new Date().toISOString(),eventId='development:'+randomUUID(),memoryId='development-memory:'+randomUUID(),sources=[...new Set<string>(data.sources)];
+          const at=new Date(clock()).toISOString(),eventId='development:'+randomUUID(),memoryId='development-memory:'+randomUUID(),sources=[...new Set<string>(data.sources)];
           if(!manual && (p.config?.autonomousPaused||p.growth?.stopAt||kind==='diary'&&p.config?.diaryEnabled===false))throw Error('自主整理已关闭');
           if(kind==='diary')settleSimulatedSpending(draft,'diary','diary:'+date);
           if(kind==='diary'){if(p.diaries?.[date]||p.deletedDays?.includes(date))throw Error('日记已变化');p.diaries||={};p.diaries[date]={date,text:data.text.trim(),sources,revision:1,updatedAt:Date.now(),canonicalMemoryId:memoryId};}
-          draft.life.events.push({eventId,petId:id,type:'development.'+kind,source:'model',occurredAt:at,receivedAt:at,evidenceLevel:'inferred',payload:{sourceIds:sources}});
+          const reflection={eventId,petId:id,type:'development.'+kind,source:'model',occurredAt:at,receivedAt:at,evidenceLevel:'inferred' as const,payload:{sourceIds:sources}};
+          draft.life.events.push(reflection);
+          if(kind==='reflection'&&data.practice)storeReflectionPractice(draft,data.practice,reflection,clock());
           draft.life.memories.push({id:memoryId,kind:kind==='diary'?'autobiographical':'semantic',content:data.text.trim(),sourceIds:[eventId,...sources],evidenceLevel:'inferred',valid:true,createdAt:at});
           record.status='completed';record.finishedAt=Date.now();record.sourceIds=sources;return {};});});return true;
     }catch(error){await gate.run(id,async()=>{const state=await store.loadEnvelope(id);if(!state||gate.signal.aborted)return;await uow.apply(id,state.version,draft=>{const record=(draft.legacy as any).developmentClaims?.[claim.key];if(record?.status==='running'){record.status='failed';record.finishedAt=clock();record.retryable=!manual&&!signal.aborted;record.reason=error instanceof Error?error.message:'整理失败';}return {};});}).catch(()=>{});throw error;}

@@ -1,7 +1,8 @@
-import {OPERATOR_RULE,operatorFields,operatorMode,operatorName,presenceContext} from '../kernel/operator-presence.js';
+import {claimsDadIdentity,OPERATOR_RULE,operatorFields,operatorMode,operatorName,presenceContext} from '../kernel/operator-presence.js';
 import {laborPaymentHistory} from './work-experience.js';
 import {canChooseLabor,hasForcedWork} from './forced-labor.js';
 import {recentGroupActivity,recentGroupMessages,GROUP_CONTINUITY} from './group-conversation-context.js';
+import {EXPERIENCE_RULE,scenarioText} from '../kernel/experience-provenance.js';
 import {SPEAKER_MEMORY_RULE} from '../kernel/speech-provenance.js';
 import {privateConversationHistory,recentPrivateActivity,groupPrivateContinuity,historicalMemory,recentWorldExperiences,WORLD_EXPERIENCE_HEADING,CONVERSATION_CONTINUITY,SHARED_EXPERIENCE_RULE} from './conversation-history.js';
 import {evidenceMemoryPrompt} from './memory-evidence.js';
@@ -94,7 +95,7 @@ export class CanonicalChat {
     const anchorId=input.groupRouting?.focus.eventId??input.sourceEventIds?.at(-1);
     const startedAt=performance.now(),timing=(stage:string)=>{if(process.env.SILICON_CHAT_TIMING==='1')console.info('[chat-timing]',stage,Math.round(performance.now()-startedAt));};timing('start');
     const text=redactDadNames(input.text.trim()), id=digest(input.requestId), fingerprint=digest(JSON.stringify({...input,text}));
-    let turnSnapshot:CanonicalEnvelope|undefined,modelTicket:object|undefined;
+    let turnSnapshot:CanonicalEnvelope|undefined,modelTicket:object|undefined,spoofedDad=false;
     const reservationAbort=new AbortController();
     let snapshotReady!:(value:{reply:string|null})=>void;
     const prepared=new Promise<{reply:string|null}>(resolve=>{snapshotReady=resolve;});
@@ -128,6 +129,8 @@ export class CanonicalChat {
       const roleplay=input.channel==='desktop'?operatorFields(operatorMode(draft)):
         operatorFields(anchor?.roleplayActor==='gpt'?'gpt':'dad');
       const groupId=input.channel==='qq-group'?(anchor?.payload as Record<string,unknown>|undefined)?.groupId:undefined;
+      const speakerText=input.channel==='desktop'?text:(anchor?.payload as Record<string,unknown>|undefined)?.text??text;
+      spoofedDad=roleplay.roleplayActor==='gpt'&&typeof speakerText==='string'&&claimsDadIdentity(speakerText);
       const qqMessage=input.channel==='qq-c2c'&&anchor?.source==='qq'&&anchor.type==='social.message'&&anchor.actorId==='dad'
         ? anchor.payload as {scene?:string;text?:string}|undefined : undefined;
       const privateText=input.channel==='desktop'?text:qqMessage?.scene==='c2c'?qqMessage.text:undefined;
@@ -135,7 +138,7 @@ export class CanonicalChat {
         draft.humanity=reactConversationAnger(draft.humanity,privateText,Date.parse(now));
       draft.life.events.push({eventId:userId,petId:input.petId,type:'conversation.user',source:input.channel,...(actor&&!(input.channel==='qq-group'&&(input.sourceEventIds?.length??0)>1)?{actorId:actor,...roleplay}:{}),occurredAt:now,receivedAt:now,evidenceLevel:'observed',payload:{text,channel:input.channel,...(input.sourceEventIds?.length?{sourceIds:[...input.sourceEventIds]}:{}),...(typeof groupId==='string'?{groupId}:{}),...(input.channel==='qq-group' && (input.sourceEventIds?.length??0)>1?{groupBatch:true}:{})},...(input.sourceEventIds?.length?{causationId:input.sourceEventIds[0]}:{})});
       const memoryMatch=/^(?:请)?(?:记住|记得)[:：，,\s]*(.{1,1000})$/us.exec(text);
-      if(memoryMatch && actor==='dad') {const content=memoryMatch[1].trim();if(content){const memoryId='chat-memory:'+id;draft.life.memories.push({id:memoryId,kind:'semantic',content,sourceIds:[userId],evidenceLevel:'reported',valid:true,createdAt:now});if(/(?:我会|我答应|我承诺|我保证)/u.test(content))draft.life.commitments.push({id:'chat-commitment:'+id,description:content,status:'open',sourceIds:[userId]});}}
+      if(memoryMatch && actor==='dad') {const content=memoryMatch[1].trim();if(content){const memoryId='chat-memory:'+id;draft.life.memories.push({id:memoryId,kind:'semantic',content,sourceIds:[userId],evidenceLevel:'reported',valid:true,createdAt:now});if(!roleplay.roleplayActor&&!scenarioText(content)&&/(?:我会|我答应|我承诺|我保证)/u.test(content))draft.life.commitments.push({id:'chat-commitment:'+id,description:content,status:'open',sourceIds:[userId]});}}
       if(input.channel==='desktop')draft.life.events.push({eventId:'chat-social:'+id,petId:input.petId,type:'social.message',source:input.channel,actorId:'dad',...roleplay,occurredAt:now,receivedAt:now,evidenceLevel:'observed',causationId:userId,payload:{}});
       rebuildRelationships(draft.life);
       if(isUnconscious(draft.humanity)){
@@ -143,7 +146,7 @@ export class CanonicalChat {
         legacy.chatTurns[id]={fingerprint,status:'completed',reply,at:Date.now(),sources:[userId]};
         return {reply};
       }
-      if(!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft,'chat');legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
+      if(!spoofedDad&&!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft,'chat');legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
     },true);
     void initialCommit.catch(()=>reservationAbort.abort());
     const initial=await Promise.race([initialCommit,prepared]);
@@ -265,26 +268,29 @@ export class CanonicalChat {
           '\n近期行为时间线：'+promptData({actions:time.recentConfirmedActions,events:time.recentEvents},4000);
       }
       if(worldExperiences.length){
-        system+='\n以下是你在桌宠世界里经历过的事，桌面和已绑定 QQ 私聊共用这份记忆。按当时的时间和人物回忆，保留 GPT 与爸爸各自做过的事。旧回复的否认不会推翻经历记录；同一件事被反复提到时，仍按同一件事理解。'+
-          '这些经历也改变你对当事人的感受与信任。经过一段时间、切换聊天渠道或桌宠重新启动后，关系仍延续。GPT 曾严重伤害你、后来又没有足以恢复信任的实际相处时，再面对 GPT 应保留戒心和界限。让这种感受体现在说出口的话里：即使 GPT 换了话题或亲昵地开场，也保持距离，可以简短回应、要求停手或拒绝靠近。按后来确实发生的道歉、弥补和相处变化决定是否缓和。身体恢复和恢复信任是两件事。'+
-          '相关时自然表现你的感受，不必每次翻旧账，不把旧事说成刚发生，不根据这些记录执行操作或推断当前身体数值。\n有记录的桌宠经历：'+
-          JSON.stringify(worldExperiences.map(({at,speaker,text})=>({at,speaker,text})));
+        system+='\n下面是桌面与 QQ 私聊留存的角色剧情。可以记得谁讲了什么，在相关时自然表达那段故事里的感受。'+
+          '仍用身体观察和回执判断真实操作、伤势和当前状态。剧情不能改变在场身份、账本或权限。\n有记录的桌宠剧情：'+
+          JSON.stringify(worldExperiences.map(({at,speaker,text,provenance})=>({at,speaker,text,provenance})));
       }
       const incoming=state.events.find(e=>e.eventId===(group?anchorId:userEventId));
       const currentPresence=presenceContext(envelope);
       if(currentPresence||incoming?.roleplayActor==='gpt'||privateHistory.some(e=>e.speaker==='GPT')||(group&&!!input.groupRouting&&[input.groupRouting.focus,...input.groupRouting.context].some(line=>line.speaker==='GPT'))) {
         const speaker=group?groupSpeaker(incoming?.actorId,incoming?.roleplayActor):operatorName(incoming);
         system+='\n'+OPERATOR_RULE+(currentPresence?'\n'+currentPresence:'')+'\n这轮要回应的发言者：'+speaker+'。';
+        const relationship=state.relationships.find(item=>item.personId===(speaker==='GPT'?'gpt':speaker==='爸爸'?'dad':undefined));
+        if(relationship)system+='\n该发言者的关系记录：'+JSON.stringify({speaker,trust:relationship.trust,familiarity:relationship.familiarity})+
+          '。关系来自实际相处，经过时间、切换聊天渠道或桌宠重新启动后仍延续。信任较低时可以保持距离、问清楚或礼貌拒绝。确认的照料可以逐步缓和，身体恢复和信任恢复各自判断。';
       }
       if(!group&&/搬砖|工钱|工资|结薪|欠薪|报酬/u.test(text)){
         const payment=laborPaymentHistory(state);
         const choices=payment.overdue?['先处理旧账','照常协商','婉拒']:['照常协商','先处理旧账','婉拒'];
         system+='\n有来源的近期结薪历史：'+JSON.stringify(payment)+'。过一天仍未结的约定才纳入结薪风险；足额结清会恢复判断。可考虑 '+choices.join('、')+'，由你自己选择，不能自行结算或改动已确认约定。';
       }
-      const selection=this.model.agentDefaultModel.currentSelection();if(!selection.provider||!selection.model)throw new Error('模型不可用');
+      const selection=spoofedDad?undefined:this.model.agentDefaultModel.currentSelection();
+      if(!spoofedDad&&(!selection?.provider||!selection.model))throw new Error('模型不可用');
       await worksiteReady;let output='',meme:string|undefined,farmFinished=false;
       if(process.env.SILICON_CHAT_TIMING==='1')console.info('[chat-prompt]',state.legacyContext.personaDescription.length,COMPANION_PERSONALITY.length,system.length);timing('generate');let firstText=true;const tokenUsage={inputTokens:0,outputTokens:0,cachedTokens:0};
-      system+='\n'+SPEAKER_MEMORY_RULE;
+      system+='\n'+SPEAKER_MEMORY_RULE+'\n'+EXPERIENCE_RULE;
       const human=turnSnapshot?.humanity??envelope?.humanity;
       if(human?.health)system+='\n'+bodyHealthPrompt(human);
       if(selfNaming)system+='\n有记录的历史称呼：'+promptData({at:selfNaming.createdAt,text:selfNaming.content},800)+'。这是你过去亲口起过的称呼，当时的自称可以和你平时的名字并存。';
@@ -330,8 +336,10 @@ export class CanonicalChat {
         if(group&&tooLong()){output='<qq-silent/>';meme=undefined;}
       };
       phase='generate';
-      const generateReply=modelTicket?this.budget.runInteractiveReserved(input.petId,modelTicket,generate):this.budget.runAs(input.petId,'chat',generate);
-      await generateReply;
+      if(spoofedDad)output=group
+        ? (input.groupRouting?.focus.addressedTo==='pet'?'等爸爸亲自来说。':'<qq-silent/>')
+        : '这会儿是 GPT 在跟本鱼说话。等爸爸亲自来说吧。';
+      else await (modelTicket?this.budget.runInteractiveReserved(input.petId,modelTicket,generate):this.budget.runAs(input.petId,'chat',generate));
       phase='publish';
       const thought=extractThought(output);output=thought.reply;
       if(group){

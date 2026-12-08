@@ -74,16 +74,25 @@ function validateEvent(event: LifeEvent): void {
 /** Recompute from observed evidence so deleted sources cannot keep affecting trust. */
 export function rebuildRelationships(state: Pick<LifeState,'events'|'invalidSources'|'relationships'>): void {
   const result: Record<string, Relationship> = Object.create(null);
+  const lastImpact = new Map<string,number>();
   const active = (id:string) => !Object.prototype.hasOwnProperty.call(state.invalidSources,id);
   for (const event of [...state.events].sort((a,b) => Date.parse(a.occurredAt)-Date.parse(b.occurredAt))) {
     if (!active(event.eventId) || !['observed','verified'].includes(event.evidenceLevel)) continue;
-    const p = (event.payload ?? {}) as {personId?:unknown;trustDelta?:unknown;familiarityDelta?:unknown;amount?:unknown;outstanding?:unknown};
-    const person = event.type === 'relationship.feedback' ? p.personId : event.actorId;
+    const p = (event.payload ?? {}) as {personId?:unknown;trustDelta?:unknown;familiarityDelta?:unknown;
+      amount?:unknown;outstanding?:unknown;event?:unknown;feeling?:unknown};
+    const person = event.type === 'relationship.feedback' ? p.personId : event.roleplayActor==='gpt' ? 'gpt' : event.actorId;
     if (!nonempty(person)) continue;
     let trust=0, familiarity=0;
     if (event.type === 'relationship.feedback') {
       trust = typeof p.trustDelta === 'number' && Number.isFinite(p.trustDelta) ? Math.max(-10, Math.min(10,p.trustDelta)) : 0;
       familiarity = typeof p.familiarityDelta === 'number' && Number.isFinite(p.familiarityDelta) ? Math.max(-5, Math.min(5,p.familiarityDelta)) : 0;
+    } else if (event.type==='body.observed' && event.source==='helper' &&
+      (p.event==='knock'||p.event==='collision'&&p.feeling==='撞疼了')) {
+      const at=Date.parse(event.occurredAt);
+      if(!Number.isFinite(at)||at-(lastImpact.get(person)??-Infinity)<10*60_000)continue;
+      lastImpact.set(person,at);
+      trust=-5;
+      familiarity=.5;
     } else if (event.type === 'social.message') familiarity=.4;
     else if (event.type === 'social.care') { familiarity=.5; trust=.5; }
     else if (event.type === 'social.labor.confirmed') familiarity=.5;
@@ -112,6 +121,9 @@ export function invalidateDependents(state: LifeState): void {
     for (const item of [...state.memories, ...state.beliefs, ...state.observations, ...development, ...(state.worldModel?.facts ?? [])]) {
       if (item.valid && item.sourceIds.some((id: string) => !activeSource(state, id))) { item.valid = false; state.invalidSources[item.id] = 'Dependency invalidated'; changed = true; }
     }
+  }
+  for(const goal of state.goals??[]){
+    if(goal.completion?.type==='practice'&&goal.sourceIds.some(id=>!activeSource(state,id)))goal.status='abandoned';
   }
   invalidatePlans(state);
   rebuildRelationships(state);

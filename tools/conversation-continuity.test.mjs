@@ -109,6 +109,8 @@ test('private chats recover experiences and trust context from the archive after
     const desktop=event('chat-user:desktop-world','conversation.user','再来一次（GPT把你甩到地上）',50,{actorId:'dad',roleplayActor:'gpt'});
     const qq=event('chat-user:qq-world','conversation.user','(爸爸把你扶起来)',51,{source:'qq-c2c',actorId:'dad'});
     events.push(desktop,qq,
+      event('impact:world','body.observed','',51,{source:'helper',actorId:'dad',roleplayActor:'gpt',evidenceLevel:'observed',
+        payload:{event:'collision',feeling:'撞疼了'}}),
       event('chat-user:ignored-group','conversation.user','（群聊内容）',52,{source:'qq-group',actorId:'dad'}),
       event('chat-user:deleted-world','conversation.user','（已删除的记录）',53,{actorId:'dad'}),
       event('chat-user:invalid-qq','conversation.user','（来源无效）',54,{source:'qq-c2c',actorId:'dad',payload:{text:'（来源无效）',sourceIds:['removed-ingress']}}));
@@ -123,9 +125,9 @@ test('private chats recover experiences and trust context from the archive after
     const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
     const channel=embodiedTools?'qq-c2c':'desktop';
     await chat.turn({petId:'main',requestId:'world-continuity',channel,actorId:'dad',text:'（刚打开窗户）还记得刚才谁扶你吗？'},f.gate.signal);
-    const context=JSON.parse(prompts[0].split('有记录的桌宠经历：')[1].split('\n')[0]);
-    assert.deepEqual(context,[{at:desktop.occurredAt,speaker:'GPT',text:'GPT把你甩到地上'},
-      {at:qq.occurredAt,speaker:'爸爸',text:'爸爸把你扶起来'}]);
+    const context=JSON.parse(prompts[0].split('有记录的桌宠剧情：')[1].split('\n')[0]);
+    assert.deepEqual(context,[{at:desktop.occurredAt,speaker:'GPT',text:'GPT把你甩到地上',provenance:'scenario'},
+      {at:qq.occurredAt,speaker:'爸爸',text:'爸爸把你扶起来',provenance:'scenario'}]);
     assert.ok(f.state.life.events.at(-1).payload.sourceIds.includes(desktop.eventId));
     assert.ok(f.state.life.events.at(-1).payload.sourceIds.includes(qq.eventId));
 
@@ -134,8 +136,8 @@ test('private chats recover experiences and trust context from the archive after
     restarted.state.legacy.operatorMode='gpt';
     const reopened=new CanonicalChat(restarted.reader,restarted.gate,restarted.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
     const reply=await reopened.turn({petId:'main',requestId:'world-after-restart',channel:'desktop',actorId:'dad',text:'好久不见，过来让我看看。'},restarted.gate.signal);
-    assert.match(prompts[1],/桌宠重新启动.*GPT 曾严重伤害你.*再面对 GPT 应保留戒心和界限/);
-    assert.match(prompts[1],/让这种感受体现在说出口的话里/);
+    assert.match(prompts[1],/关系记录：\{"speaker":"GPT","trust":45/);
+    assert.match(prompts[1],/桌宠重新启动后仍延续/);
     assert.match(prompts[1],/这轮要回应的发言者：GPT/);
     assert.match(prompts[1],/"speaker":"GPT","text":"GPT把你甩到地上"/);
     assert.equal(reply,'你先别靠过来，本鱼还记得你上次做的事。');

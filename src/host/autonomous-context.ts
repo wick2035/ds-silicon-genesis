@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {cookerFacts,canConsiderCooking} from './rice-cooker.js';
 import {riceInventory} from './rice-inventory.js';
+import {foodDecisionConditions,foodDecisionOptions,isFoodAction} from './food-decisions.js';
 import {riceMotivation} from './companion-personality.js';
 import {farmFacts} from './farm.js';
 import {validateAutonomousWork,autonomousWorkTypes} from './autonomous-work.js';
@@ -14,10 +15,9 @@ const day=(now:number)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kon
 export function autonomousDecisionKey(state:CanonicalEnvelope,type:string,parameters:Record<string,unknown>,now=Date.now()):string|undefined {
   if(!guarded.has(type))return;
   const pet=state.legacy as any;
-  const owner=state.life.events.filter(e=>e.type==='conversation.user'&&isOwnerPrivateConversation(e)&&
+  const food=isFoodAction(type)?foodDecisionConditions(state,type,parameters):undefined;
+  const owner=food?undefined:state.life.events.filter(e=>e.type==='conversation.user'&&isOwnerPrivateConversation(e)&&
     !Object.hasOwn(state.life.invalidSources,e.eventId)).at(-1)?.eventId;
-  const food=type.startsWith('service.')?{balance:pet.wallet?.balance,frozen:pet.wallet?.frozen,price:pet.config?.costs?.feed,
-    inventory:riceInventory(state),cooker:cookerFacts(state),worksite:pet.worksite?.inside}:undefined;
   const network=type==='learning.observe'?{day:day(now),network:pet.config?.networkLearning,abilities:pet.abilities,limits:pet.config?.exploration}:undefined;
   const expression=type==='self.express'?{balance:pet.wallet?.balance,inventory:riceInventory(state),cooker:cookerFacts(state)}:undefined;
   const ordered=Object.fromEntries(Object.entries(parameters).sort(([a],[b])=>a.localeCompare(b))
@@ -45,14 +45,18 @@ export function autonomousContext(state:CanonicalEnvelope,now=Date.now()) {
   const readingsRemaining=Math.max(0,(pet.config?.exploration?.dailyRuns??0)-(usage.exploreRuns??0));
   const canRead=enabled('learning.observe')&&pet.config?.networkLearning===true&&pet.abilities?.fetch?.status==='granted'&&readingsRemaining>0;
   const canSearch=canRead&&pet.abilities?.search?.status==='granted'&&searchesRemaining>0;
+  const recent=state.life.actions.filter(a=>a.autonomous&&a.sourceIds.every(id=>!Object.hasOwn(state.life.invalidSources,id)));
+  const attemptsForReview=[...new Set([...recent.slice(-9),...recent.filter(a=>isFoodAction(a.actionType)).slice(-3)])];
+  const cancellationReasons=new Map(state.life.events.filter(e=>e.type==='action.cancelled'&&!Object.hasOwn(state.life.invalidSources,e.eventId))
+    .map(e=>[(e.payload as any)?.actionId,(e.payload as any)?.reason]));
   return {cookerReminderId:cookerFacts(state).reminderId??undefined,activities:{
     learning:{available:canRead||canSearch,canRead,canSearch,searchesRemaining,readingsRemaining},
     expression:{available:enabled('self.express'),qqReady:!!pet.qq?.identity&&now-lastContact>=7200000&&Number(pet.wallet?.balance)>=.2,nextQQAt:lastContact?new Date(lastContact+7200000).toISOString():null},
     farm:{available:enabled('farm.tend')&&!!field?.operation,operation:field?.operation??null},work,
-    food:{mealDue:food.mealDue,canConsiderCooking:canConsiderCooking(state)},
+    food:{mealDue:food.mealDue,canConsiderCooking:canConsiderCooking(state),options:foodDecisionOptions(state)},
     diary:{enabled:pet.config?.diaryEnabled!==false,automaticAfter:'20:00 Asia/Hong_Kong'}},
-    recentAttempts:state.life.actions.filter(a=>a.autonomous&&a.sourceIds.every(id=>!Object.hasOwn(state.life.invalidSources,id))).slice(-12).map(a=>({
+    recentAttempts:attemptsForReview.map(a=>({
       actionType:a.actionType,parameters:a.parameters,status:a.status,at:a.updatedAt,
       repeatBlocked:repeatedAutonomousAction(state,a.actionType,a.parameters,undefined,a.goalId),
-      result:state.life.receipts.find(r=>r.actionId===a.id)?.details.reason}))};
+      result:state.life.receipts.find(r=>r.actionId===a.id&&r.receiptId===a.receiptId)?.details.reason??cancellationReasons.get(a.id)}))};
 }

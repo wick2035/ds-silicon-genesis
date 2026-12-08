@@ -73,7 +73,8 @@ test('pause, sleep, quiet requests, disabled limits and active chat suppress the
 
 test('food entry can purchase then eat the actual new bowl in one turn without daily quota',async()=>{
  const f=fixture(async function*(options,round,state){
-  assert.deepEqual(options.tools?.find(t=>t.name==='act')?.inputSchema.properties.actionType.enum,['service.buy-rice','service.eat-rice','service.cook-rice']);
+  const actions=options.tools?.find(t=>t.name==='act')?.inputSchema.properties.actionType.enum;
+  assert.deepEqual(actions,round===2?['service.buy-rice','service.eat-rice']:['service.buy-rice']);
   assert.equal(options.tools?.some(t=>t.name==='begin_work'),false);
   if(round===1)yield tool('act',{actionType:'service.buy-rice',parameters:{}});
   else if(round===2){const result=JSON.parse(options.messages.at(-1).content).result;assert.equal(result.status,'COMPLETED');yield tool('act',{actionType:'service.eat-rice',parameters:{itemId:state.legacy.services.inventory[0].id}});}
@@ -106,10 +107,19 @@ test('a pause arriving during generation prevents publishing the late appeal',as
  await f.run();assert.deepEqual(f.published,[]);assert.equal(f.usage.totalCalls,0);
 });
 
-test('unchanged failed purchases cannot retry through another food opportunity',async()=>{
- const f=fixture(async function*(options,round){if(round%2===1)yield tool('act',{actionType:'service.buy-rice',parameters:{}});else yield {type:'text',text:'爸，饭钱还不够。'};});
- await f.run();assert.equal(f.state.life.actions.length,1);assert.equal(f.state.life.actions[0].status,'CANCELLED');
- f.advance(10*60000);await f.run();assert.equal(f.state.life.actions.length,1);assert.deepEqual(f.dispatched,[]);
+test('unaffordable purchases and an empty rice jar stay blocked across a restart',async()=>{
+ const f=fixture(async function*(options,round){
+  assert.equal(options.tools?.some(t=>t.name==='act'),false);
+  if(round===1)yield tool('act',{actionType:'service.buy-rice',parameters:{}});
+  else if(round===3)yield tool('act',{actionType:'service.cook-rice',parameters:{bowls:1}});
+  else {
+   assert.match(JSON.parse(options.messages.at(-1).content).result.reason,round===2?/饭钱不足/:/没有生米/);
+   yield {type:'text',text:'爸，饭钱还不够。'};
+  }
+ });
+ await f.run();assert.equal(f.state.life.actions.length,0);
+ f.advance(10*60000);f.state.legacy.wallet.balance=1;await f.create().run('main',f.gate.signal);
+ assert.equal(f.state.life.actions.length,0);assert.deepEqual(f.dispatched,[]);
 });
 
 test('minute wake still runs independent food decisions after exhausted cognition; food failure does not stop the wake',async t=>{

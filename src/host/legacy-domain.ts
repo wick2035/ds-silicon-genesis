@@ -38,9 +38,9 @@ function invalidateSources(draft: CanonicalEnvelope, ids: string[]): void {
   for (const id of ids) for (const group of ['event','fact','memory','strategy','tombstone']) invalid[namespaced(group,id)] = '旧记忆已删除或纠正';
   invalidateDependents(draft.life as unknown as LifeState);
 }
-function correction(draft:CanonicalEnvelope,oldId:string,content:string,now:number):string {
+function correction(draft:CanonicalEnvelope,oldId:string,content:string,now:number,diaryDate?:string):string {
   const stamp=new Date(now).toISOString(),eventId=`legacy-correction:${randomUUID()}`;
-  draft.life.events.push({eventId,petId:draft.petId,type:'management.memory',source:'user',occurredAt:stamp,receivedAt:stamp,evidenceLevel:'reported',payload:{correctedId:oldId}});
+  draft.life.events.push({eventId,petId:draft.petId,type:'management.memory',source:'user',occurredAt:stamp,receivedAt:stamp,evidenceLevel:'reported',payload:{correctedId:oldId,...(diaryDate?{kind:'diary-edit',diaryDate}:{kind:'memory-edit'})}});
   const id=`memory:${randomUUID()}`;draft.life.memories.push({id,kind:'autobiographical',content,sourceIds:[eventId],evidenceLevel:'reported',valid:true,createdAt:stamp});return id;
 }
 
@@ -213,7 +213,7 @@ export class LegacyDomain {
       const id=typeof entry.canonicalMemoryId==='string'?entry.canonicalMemoryId:namespaced('diary',date),memory=draft.life.memories.find(m=>m.id===id);if(memory){memory.valid=false;draft.life.invalidSources[id]='旧日记已删除或纠正';invalidateDependents(draft.life as unknown as LifeState);}
       if(input.action==='delete'){delete pet.diaries[date];pet.deletedDays ||= [];if(!pet.deletedDays.includes(date))pet.deletedDays.push(date);return {deleted:true};}
       if(input.action!=='edit'||typeof input.text!=='string'||!input.text.trim()||input.text.length>5000)throw Error('日记内容无效');
-      entry.text=input.text;entry.revision=(Number(entry.revision)||0)+1;entry.updatedAt=store.clock();entry.canonicalMemoryId=correction(draft,id,input.text.trim(),store.clock());return structuredClone(entry);
+      entry.text=input.text;entry.revision=(Number(entry.revision)||0)+1;entry.updatedAt=store.clock();entry.canonicalMemoryId=correction(draft,id,input.text.trim(),store.clock(),date);return structuredClone(entry);
     }));
   }
   wish(petId:string, requestId:string, input:Record<string,unknown>):Promise<unknown> {
