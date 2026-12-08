@@ -5,7 +5,7 @@ import {CanonicalQQ,validateQQReply} from '../dist/host/qq-canonical.js';
 import {groupChatBlocked,assertGroupReplyAllowed} from '../dist/host/qq-group-access.js';
 import {companionContext} from '../dist/host/companion-personality.js';
 import {developmentMaterial,developmentDay} from '../dist/host/development-material.js';
-import {interactionDescription,createInteractionReactions} from '../dist/host/interaction-reactions.js';
+import {interactionDescription,createInteractionReactions,INTERACTION_QUIET_MS} from '../dist/host/interaction-reactions.js';
 
 function fixture(){
   let state={petId:'main',version:0,legacy:{config:{},qq:{identity:{appId:'test',ownerOpenid:'owner',groupOpenid:'group',groupOwnerOpenid:'group-owner',groupEnabled:true,groupMode:'all'},seen:{},outbound:{}}},humanity:{},life:{events:[],memories:[],goals:[],relationships:[],actions:[],invalidSources:{},constraints:{paused:false,permissions:[]}}};
@@ -65,14 +65,20 @@ test('authenticated settings API validates and exposes the group control',async(
   assert.equal((await forbidden(new Request('http://localhost/api/life/settings'))).status,403);
 });
 
-test('the existing reaction channel lets her respond to a committed ban and restoration',async()=>{
+test('the existing reaction channel lets her respond to a committed ban and restoration',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const f=fixture(),replies=[],sources=[];
   const observe=createInteractionReactions(structuredClone(f.state()),async(_pet,event)=>{sources.push(event);return '爸爸，本鱼想看群嘛';},text=>replies.push(text),new AbortController().signal);
-  await f.set(true);observe(f.state());await new Promise(resolve=>setImmediate(resolve));
+  const settle=async()=>{
+    observe(f.state());
+    t.mock.timers.tick(INTERACTION_QUIET_MS);
+    await new Promise(setImmediate);
+  };
+  await f.set(true);await settle();
   assert.match(sources[0].description,/爸爸刚刚禁止/);assert.equal(replies.length,1);
   assert.equal(sources[0].sourceIds[0],f.state().life.events[0].eventId);
-  observe(f.state());await new Promise(resolve=>setImmediate(resolve));assert.equal(replies.length,1);
-  await f.set(false);observe(f.state());await new Promise(resolve=>setImmediate(resolve));
+  await settle();assert.equal(replies.length,1);
+  await f.set(false);await settle();
   assert.match(sources[1].description,/爸爸刚刚恢复/);
   assert.equal(interactionDescription({...f.state().life.events[0],actorId:'qq-member:fake'}),undefined);
 });

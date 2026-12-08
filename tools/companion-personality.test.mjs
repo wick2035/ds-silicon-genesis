@@ -9,7 +9,7 @@ import {createCognitiveModel} from '../dist/host/cognitive-model.js';
 import {CanonicalChat} from '../dist/host/chat-service.js';
 import {LegacyDomain} from '../dist/host/legacy-domain.js';
 import {createFinanceManagement} from '../dist/host/finance-management.js';
-import {createInteractionReactions} from '../dist/host/interaction-reactions.js';
+import {createInteractionReactions,INTERACTION_QUIET_MS} from '../dist/host/interaction-reactions.js';
 import {createLegacyResponses} from '../dist/host/legacy-responses.js';
 import {createSemanticGrounding,reviewedReply} from '../dist/host/semantic-grounding.js';
 import {createLaborCompletionNotices} from '../dist/host/labor-completion-notices.js';
@@ -196,7 +196,8 @@ test('时间事实经过原审核，作废对应消息会使已审核的时间�
   f.get().life.invalidSources.old='removed';assert.equal(grounding.valid(f.get(),r),false);
 });
 
-test('手动加钱、扣钱、冻结和解冻有准确即时回应，同一操作不会重复；聊天提工钱不自动加钱',async()=>{
+test('手动加钱、扣钱、冻结和解冻有准确回应，同一操作不会重复；聊天提工钱不自动加钱',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
   const f=fixture(),domain=new LegacyDomain(f.reader,f.uow,f.gate,{}),finance=createFinanceManagement(f.reader,f.gate,domain);
   f.get().life.events.push(event('wage-talk','conversation.user',Date.now()-1000,{payload:{text:'这次工钱给你五百，我这就给你加饭钱'}}));
   const requests=[],published=[];
@@ -204,14 +205,20 @@ test('手动加钱、扣钱、冻结和解冻有准确即时回应，同一操�
   const respond=createLegacyResponses(f.reader,f.gate,f.uow,f.budget,model,'大肥鱼');
   const pending=[];
   const react=createInteractionReactions(structuredClone(f.get()),(id,e,signal)=>{const p=respond(id,'interaction',signal,e);pending.push(p);return p;},t=>published.push(t),f.gate.signal);
+  const settle=async()=>{
+    react(structuredClone(f.get()));
+    t.mock.timers.tick(INTERACTION_QUIET_MS);
+    await Promise.all(pending);
+    await new Promise(setImmediate);
+  };
   const write=async(id,action,extra)=>{
     const w=f.get().legacy.wallet;await finance.write('main',{kind:'wallet',requestId:id,action,expectedBalance:w.balance,expectedFrozen:w.frozen,...extra});
-    react(structuredClone(f.get()));await new Promise(setImmediate);await Promise.all(pending);await new Promise(setImmediate);
+    await settle();
   };
   await write('wallet-add-wage','add',{amount:500});assert.equal(f.get().legacy.wallet.balance,10500);assert.equal(published.length,1);
   assert.equal(requests[0].embodied.allowActions,true);
   assert.match(requests[0].messages[0].content,/10000.*10500/);assert.match(requests[0].messages[0].content,/这次工钱/);assert.match(requests[0].system,/普通添钱不能擅自算工资/);
-  await domain.wallet('main','wallet-add-wage',{action:'add',amount:500,expectedBalance:10000,expectedFrozen:false});react(structuredClone(f.get()));await new Promise(setImmediate);assert.equal(published.length,1);assert.equal(f.get().legacy.wallet.balance,10500);
+  await domain.wallet('main','wallet-add-wage',{action:'add',amount:500,expectedBalance:10000,expectedFrozen:false});await settle();assert.equal(published.length,1);assert.equal(f.get().legacy.wallet.balance,10500);
   await write('wallet-subtract','subtract',{amount:100});assert.match(requests.at(-1).messages[0].content,/减少了 100 token/);
   await write('wallet-freeze','freeze',{frozen:true});assert.match(requests.at(-1).messages[0].content,/冻结了饭钱消耗/);
   await write('wallet-unfreeze','freeze',{frozen:false});assert.match(requests.at(-1).messages[0].content,/恢复了饭钱消耗/);
