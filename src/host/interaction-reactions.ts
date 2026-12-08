@@ -65,7 +65,7 @@ function describeInteraction(event:Event,state?:CanonicalEnvelope):string|undefi
 /** Save actions independently; speak once when the current burst settles. */
 export function createInteractionReactions(initial:CanonicalEnvelope,
   respond:(petId:string,event:{eventId:string;description:string;sourceIds:string[]},signal:AbortSignal,desktop:boolean)=>Promise<string>,
-  publish:(text:string,desktop:boolean)=>void,signal:AbortSignal) {
+  publish:(text:string,desktop:boolean)=>void,signal:AbortSignal,scheduleCollapseSpeech=false) {
   const seen=new Set(initial.life.events.map(e=>e.eventId));
   let queued:ReactionEvent[]=[];
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -115,6 +115,7 @@ export function createInteractionReactions(initial:CanonicalEnvelope,
       if(Object.hasOwn(state.life.invalidSources,event.eventId))continue;
       if(event.type==='body.observed' && (event.payload as any)?.impactReply===true)continue;
       if(event.type==='labor.completed')continue;
+      if(scheduleCollapseSpeech&&healthReaction(event)==='collapse-risk')continue;
       const description=interactionDescription(event,state);
       if(!description)continue;
       const desktop=desktopInteraction(event);

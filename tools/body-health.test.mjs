@@ -18,6 +18,8 @@ import {UnitOfWork} from '../dist/storage/uow.js';
 import {buildCognitiveContext} from '../dist/host/cognitive-context.js';
 import {createInteractionReactions,INTERACTION_QUIET_MS} from '../dist/host/interaction-reactions.js';
 import {foodRequestPolicy} from '../dist/host/food-request.js';
+import {createSurvivalSpeech} from '../dist/host/survival-speech.js';
+import {DurableCognitiveBudget} from '../dist/host/cognitive-budget.js';
 
 const minute=60_000, start=Date.parse('2026-12-08T23:50:00+08:00');
 const episodeEvents=state=>state.life.events.filter(event=>event.type==='body.health').map(event=>event.payload.kind);
@@ -222,6 +224,55 @@ test('one core at 20 stops work, and two zeros are required to start the coma ti
   assert.equal(f.view.collapseSeconds,undefined);
   assert.equal(f.view.status,'critical');
   assert.equal(episodeEvents(s).filter(kind=>kind==='help').length,1);
+});
+
+test('survival speech has one independent opportunity per minute while conscious and outside a running chat',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const f=fixture(),day='2026-12-08',calls={totalCalls:12,modelCalls:12,interactiveCalls:5};
+  configureBodyEnvironment(f.state,f.now,{temperature:-14,humidity:30,expectedRevision:0});
+  f.state.humanity.health.health.heart=f.state.humanity.health.health.lungs=0;
+  syncBodyExposure(f.state,f.now);
+  f.state.legacy.config={learning:{dailyModelCalls:12},modelBudget:{interactiveDailyCalls:5}};
+  f.state.legacy.usage={[day]:{...calls}};
+  f.state.life.spirit={value:0};
+  const store={loadEnvelope:async()=>structuredClone(f.state),load:async()=>({version:f.state.version})};
+  const budget=new DurableCognitiveBudget(store,f.uow,gate),published=[];
+  let generation=0;
+  const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream({signal}){
+    const release=await budget.reserve('test','test',signal);
+    await release();
+    ++generation;
+    if(generation===3)f.state.legacy.chatTurns={overlap:{status:'running',at:f.now}};
+    yield {type:'text',text:generation===1?'<quiet/>':'把温度调高一点，好吗？'};
+  }}};
+  const startSpeech=()=>createSurvivalSpeech(store,gate,f.uow,budget,model,'熟悉的鱼',text=>published.push(text),()=>f.now);
+  const nextMinute=()=>{f.advance(1);t.mock.timers.tick(minute);};
+  const run=speech=>speech('main',gate.signal);
+  f.state.legacy.chatTurns={busy:{status:'running',at:f.now}};
+  await run(startSpeech());
+  assert.equal(generation,0);
+  f.state.legacy.chatTurns={};
+  await run(startSpeech());
+  await run(startSpeech());
+  assert.equal(generation,1);
+  assert.deepEqual(published,[]);
+  nextMinute();
+  await run(startSpeech());
+  assert.equal(published.length,1);
+  nextMinute();
+  await run(startSpeech());
+  assert.equal(generation,3);
+  assert.equal(published.length,1);
+  f.advance(16);
+  t.mock.timers.tick(16*minute);
+  assert.equal(f.view.status,'unconscious');
+  await run(startSpeech());
+  assert.equal(generation,3);
+  const {survivalSpeechDetails,...usage}=f.state.legacy.usage[day];
+  assert.deepEqual(usage,calls);
+  assert.equal(f.state.life.spirit.value,0);
+  assert.deepEqual(survivalSpeechDetails.map(detail=>detail.status),['completed','completed','completed']);
+  assert.equal(f.state.life.events.filter(event=>event.type==='conversation.assistant').length,1);
 });
 
 test('weather danger asks for help and leaves her in the scene until the owner sends her to the hospital',async()=>{

@@ -72,6 +72,7 @@ import {createLegacyServiceActions} from './legacy-service-actions.js';
 import {createDeterministicLife} from './deterministic-life.js';
 import {autonomousWorkTypes,createAutonomousWorkExecutors} from './autonomous-work.js';
 import {createFoodRequests} from './food-request.js';
+import {createSurvivalSpeech} from './survival-speech.js';
 import {localRiceReconciler} from './rice-purchase.js';
 import {mealJournal,mealReconciler,createMealManagement} from './meal-recovery.js';
 import {createHelperTokens} from './helper-tokens.js';
@@ -337,11 +338,15 @@ export async function main():Promise<void> {
     };
     wakeCognition=id=>{void scheduler?.requestWake(id).catch(error=>console.error('[cognition] 唤醒暂不可用',error));};
     const foodRequests=createFoodRequests(store,lease,unitOfWork,budget,model,text=>{if(!publishWhisper)throw Error('桌宠显示尚未就绪');publishWhisper(text);});
+    const survivalSpeech=createSurvivalSpeech(store,lease,unitOfWork,budget,model,persona,text=>{
+      if(!publishWhisper)throw Error('桌宠显示尚未就绪');
+      publishWhisper(text,undefined,'desktop');
+    });
     scheduler=new LifeScheduler(kernel,cognition,{connectionString:connectionUri(dbConfig.connection),petId,intervalSeconds:60,cognitiveIntervalSeconds:300,idle:desktopIdle,signal:lease.signal,development,
       groupConversation:{run:async(id,signal)=>{await groupConversation?.run(id,signal);}},
       reminders:{run:(id,signal)=>todos.remind(id,signal,t=>{if(!publishWhisper)throw Error('桌宠显示尚未就绪');publishWhisper('提醒：'+t.text);})},
       whisper:{settings:()=>model!.getSettings(),run:async(id,signal)=>{if(!publishWhisper)throw Error('桌宠显示尚未就绪');const text=await responses(id,'whisper',signal,undefined,{autonomous:true});if(!signal.aborted)publishWhisper(text);}},
-      wakeCoordinator:wakes,deterministic,resultCoordinator:coordinator,farm,cooker,foodRequests,dailyInitiative:createDailyInitiative(store,budget,model),
+      wakeCoordinator:wakes,deterministic,resultCoordinator:coordinator,farm,cooker,foodRequests,survivalSpeech,dailyInitiative:createDailyInitiative(store,budget,model),
       idleDesktopActivity:createIdleDesktopActivity(store,budget,model),
       onResult:result=>{void cognitionDiagnostics.record(result);},
       assertExclusive:async()=>lease.assertHeld()});
@@ -355,9 +360,13 @@ export async function main():Promise<void> {
         observeCommits(state=>{
           if(state.petId!==petId)return;
           unconscious=isUnconscious(state.humanity);
-          const help=state.life.events.slice(healthEventCount).find(event=>event.type==='body.health' && (event.payload as any)?.kind==='help');
+          const healthEvents=state.life.events.slice(healthEventCount).filter(event=>event.type==='body.health');
+          const help=healthEvents.find(event=>(event.payload as any)?.kind==='help');
           healthEventCount=state.life.events.length;
           if(help)writeSpeech({text:(help.payload as any).description,physicalReaction:true,anim:false,duration:9000});
+          if(healthEvents.some(event=>(event.payload as any)?.kind==='collapse-risk'))lease.detach(()=>{
+            void survivalSpeech(petId,lease.signal).catch(()=>{if(!lease.signal.aborted)void cognitionDiagnostics.record({status:'degraded',reason:'survival_speech_unavailable'});});
+          });
         });
         memeSource=async(id,mode)=>{const who=deps.requirePet(new URLSearchParams({pet:id}),()=>helpers.readAllConfig(deps.configPaths));return who.ok?readMemeChoices(who.conf,deps.memeDirsFor(who.entry),mode):[];};
         configuredPetIds=()=>{const cfg=helpers.readAllConfig(deps.configPaths),ids=new Set<string>([petId]);if(!cfg||typeof cfg!=='object'||!Object.keys(cfg).length)throw Error('宠物配置不可用');for(const conf of Object.values(cfg) as any[]){if(!Array.isArray(conf?.pets))throw Error('宠物配置结构无效');for(const pet of conf.pets){if(typeof pet?.id!=='string'||!pet.id)throw Error('宠物配置标识无效');ids.add(pet.id);}}return ids;};
@@ -376,7 +385,7 @@ export async function main():Promise<void> {
           (text,desktop)=>writeSpeech(desktop?{text,physicalReaction:true,anim:false,duration:6500}:{
             ...careReactionLeaf(text,helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true),
             ...(replyMemes.has(text)?{image:replyMemes.get(text)}:{})
-          }),lease.signal);
+          }),lease.signal,true);
         observeCommits(state=>lease.detach(()=>reactToInteraction(state)));
         const notifyCompletion=createLaborCompletionNotices(store,petId,(id,event,signal)=>responses(id,'completion',signal,event,{autonomous:true}),
           text=>writeSpeech({...careReactionLeaf(text,helpers.readAllConfig(deps.configPaths).main?.voiceEnabled===true),...(replyMemes.has(text)?{image:replyMemes.get(text)}:{})}),lease.signal);

@@ -8,9 +8,10 @@ import type { CognitiveBudget } from '../cognition/index.js';
 import type { KernelStore } from '../kernel/types.js';
 import type { BodyObservationDraft, PetGate, UnitOfWork } from '../storage/uow.js';
 import type { ModelBudget } from './model-facade.js';
+import {canRunSurvivalSpeech} from './survival-speech.js';
 
 type InteractiveCategory='chat'|'interactive';
-type Category=InteractiveCategory|'autonomous'|'diary'|'reflection'|'food-request';
+type Category=InteractiveCategory|'autonomous'|'diary'|'reflection'|'food-request'|'survival';
 type Context={petId:string;category:Category;ticket?:object;consumed:boolean;purpose?:string};
 type Ticket={petId:string;category:InteractiveCategory|'autonomous'};
 type Charge={id:string;day:string;spiritCost:number};
@@ -18,6 +19,7 @@ type Outcome='completed'|'failed'|'not-sent';
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const exhausted=Symbol('budget exhausted');
 const isInteractive=(category:Category)=>category==='chat'||category==='interactive';
+const emptyDay=()=>({exploreRuns:0,modelCalls:0,diaryAttempts:0,diarySuccess:0,totalCalls:0,newStrategies:0,reflectionAttempts:0});
 /** The cognition ticket performs a read-only preflight; the actual request is
  * charged under the pet gate immediately before network dispatch. */
 export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
@@ -37,6 +39,13 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
   }
   private chargeDraft(draft:BodyObservationDraft,category:Category,purpose='',provider='',model=''):Charge {
     const interactive=isInteractive(category),now=Date.now();
+    if(category==='survival'){
+      if(!canRunSurvivalSpeech(draft,now))throw exhausted;
+      const pet=draft.legacy as Record<string,any>,day=today(),id=randomUUID();
+      const usage=(pet.usage??={})[day]??=emptyDay();
+      (usage.survivalSpeechDetails??=[]).push({id,at:new Date(now).toISOString(),category,purpose,provider,model,status:'started'});
+      return {id,day,spiritCost:0};
+    }
     let spiritCost:number;
     try{
       const spirit=advanceSpirit(draft.life,now),before=spirit.value;
@@ -50,7 +59,7 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
     if(category==='food-request'&&(pet.config?.autonomousPaused||pet.growth?.stopAt||draft.humanity.sleeping))throw exhausted;
     if(!pet.usage || typeof pet.usage!=='object')throw new Error('模型预算记录不可用');
     const day=today();
-    const usage=pet.usage[day] ||= {exploreRuns:0,modelCalls:0,diaryAttempts:0,diarySuccess:0,totalCalls:0,newStrategies:0,reflectionAttempts:0};
+    const usage=pet.usage[day] ||= emptyDay();
     usage.totalCalls??=0;usage.modelCalls??=0;usage.interactiveCalls??=0;
     if(![usage.totalCalls,usage.modelCalls,usage.interactiveCalls].every((v:unknown)=>Number.isSafeInteger(v)&&Number(v)>=0))throw new Error('模型预算记录损坏');
     const id=randomUUID();
@@ -80,8 +89,10 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
       const current=await this.store.loadEnvelope(petId);if(!current)throw Error('生命状态不存在');
       await this.unitOfWork.apply(petId,current.version,draft=>{
         const pet=draft.legacy as Record<string,any>,usage=pet.usage?.[charge.day];
-        const details=category==='food-request'?usage?.foodRequestDetails:usage?.callDetails;if(!Array.isArray(details))return {};
+        const details=category==='survival'?usage?.survivalSpeechDetails:category==='food-request'?usage?.foodRequestDetails:usage?.callDetails;
+        if(!Array.isArray(details))return {};
         const index=details.findIndex((item:any)=>item.id===charge.id);if(index<0||details[index].status!=='started')return {};
+        if(category==='survival'){details[index].status=outcome;return {};}
         if(outcome==='not-sent'){
           details.splice(index,1);
           if(category==='food-request')usage.foodRequestCalls--;else {usage.totalCalls--;usage.modelCalls--;}
@@ -123,11 +134,15 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
     }
     if(signal.aborted)throw new Error('模型请求已取消');
     const context=this.context.getStore();if(!context)throw new Error('模型调用缺少预算上下文');
+    if(context.category==='survival'){
+      if(context.consumed)throw new CognitiveError('budget_exhausted','本轮濒危判断已经生成');
+      context.consumed=true;
+    }
     if(context.ticket && !context.consumed && this.tickets.get(context.ticket)?.petId===context.petId){
       context.consumed=true;this.tickets.delete(context.ticket);
       if(isInteractive(context.category))return ()=>{};
     }
-    const purpose=context.purpose??({autonomous:'自主行为',diary:'日记整理',reflection:'成长反思',interactive:'互动',chat:'聊天','food-request':'独立食物决策（不占自主额度）'}[context.category]);
+    const purpose=context.purpose??({autonomous:'自主行为',diary:'日记整理',reflection:'成长反思',interactive:'互动',chat:'聊天','food-request':'独立食物决策（不占自主额度）',survival:'濒危自主发言'}[context.category]);
     const charged=await this.charge(context.petId,context.category,purpose,first,_model??'',signal);
     if(!charged)throw new CognitiveError('budget_exhausted','模型调用额度不足');
     if(signal.aborted){await this.finish(context.petId,context.category,charged,'not-sent');throw new Error('模型请求已取消');}
@@ -142,7 +157,7 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
   /** Host wraps each non-cognitive entry point with the correct trusted pet
    * and category; callers must not supply this context from model output. */
   runAs<T>(petId:string,category:Category,fn:()=>Promise<T>,purpose?:string):Promise<T>{
-    if(!petId || !['autonomous','diary','reflection','interactive','chat','food-request'].includes(category))throw new Error('模型预算类别无效');
+    if(!petId || !['autonomous','diary','reflection','interactive','chat','food-request','survival'].includes(category))throw new Error('模型预算类别无效');
     return this.context.run({petId,category,consumed:false,purpose},fn);
   }
 }

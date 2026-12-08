@@ -25,6 +25,7 @@ export interface SchedulerOptions {
   cooker?:{settle(petId:string):Promise<unknown>};
   groupConversation?: {run(petId:string,signal:AbortSignal):Promise<void>};
   foodRequests?: {run(petId:string,signal:AbortSignal):Promise<void>};
+  survivalSpeech?:(petId:string,signal:AbortSignal)=>Promise<void>;
   resultCoordinator: CognitiveResultCoordinator;
   idleDesktopActivity?:(petId:string,signal:AbortSignal,idleSeconds:number)=>Promise<CognitiveResult|null>;
   dailyInitiative?:(petId:string,signal:AbortSignal)=>Promise<CognitiveResult|null>;
@@ -59,6 +60,10 @@ export class LifeScheduler {
     if (options.signal.aborted) { this.stopped = true; this.controller.abort(); }
     else options.signal.addEventListener('abort', this.ownershipLost, { once: true });
   }
+  private nextInterval(now:number):number {
+    const interval=this.options.intervalSeconds*1000;
+    return Math.floor(now/interval)*interval+interval;
+  }
   async start(): Promise<void> {
     if (this.started || this.starting || this.stopped) throw new Error('Scheduler cannot be started');
     const startup = this.startInternal();
@@ -83,19 +88,28 @@ export class LifeScheduler {
         for (const job of jobs) {
           if (this.controller.signal.aborted) return;
           if (job.data.petId !== this.options.petId) throw new Error('Incorrect pet wakeup');
-          const claim = await this.options.wakeCoordinator.claim(this.options.petId, new Date().toISOString());
+          const claimedAt=Date.now(),nextWake=new Date(this.nextInterval(claimedAt)).toISOString();
+          const claim = await this.options.wakeCoordinator.claim(this.options.petId, new Date(claimedAt).toISOString());
           if (!claim) continue;
           try {
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
-            if(this.options.reminders)await this.options.reminders.run(this.options.petId,this.controller.signal);
-            if(this.options.farm)await this.options.farm.settle(this.options.petId);
-            if(this.options.cooker)await this.options.cooker.settle(this.options.petId);
             const before = await this.kernel.getState(this.options.petId);
+            if(before.body.health?.collapseSeconds===undefined){
+              if(this.options.reminders)await this.options.reminders.run(this.options.petId,this.controller.signal);
+              if(this.options.farm)await this.options.farm.settle(this.options.petId);
+              if(this.options.cooker)await this.options.cooker.settle(this.options.petId);
+            }
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
             await this.options.deterministic.run(this.options.petId, this.controller.signal, { allowAutonomous: !before.constraints.paused });
             const sensed=before.body.health?await this.kernel.getState(this.options.petId):before;
             if(sensed.body.health?.status==='unconscious'){
-              await this.options.wakeCoordinator.finish(this.options.petId, claim.cursor, new Date(Date.now() + this.options.intervalSeconds * 1000).toISOString());
+              await this.options.wakeCoordinator.finish(this.options.petId,claim.cursor,nextWake);
+              continue;
+            }
+            if(sensed.body.health?.collapseSeconds!==undefined&&this.options.survivalSpeech){
+              try{await this.options.survivalSpeech(this.options.petId,this.controller.signal);}
+              catch{if(!this.controller.signal.aborted)this.report({status:'degraded',reason:'survival_speech_unavailable'});}
+              await this.options.wakeCoordinator.finish(this.options.petId,claim.cursor,nextWake);
               continue;
             }
             const acuteCold=sensed.body.health?.cold?.interferesWithActivity===true;
@@ -133,7 +147,7 @@ export class LifeScheduler {
             // comprehensive cognition or spends its daily allowance.
             if(this.options.foodRequests&&!this.controller.signal.aborted){try{await this.options.foodRequests.run(this.options.petId,this.controller.signal);}catch{this.report({status:'degraded',reason:'food_request_unavailable'});}}
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
-            await this.options.wakeCoordinator.finish(this.options.petId, claim.cursor, new Date(Date.now() + this.options.intervalSeconds * 1000).toISOString());
+            await this.options.wakeCoordinator.finish(this.options.petId,claim.cursor,nextWake);
           } catch (error) {
             await this.options.wakeCoordinator.release(this.options.petId, claim.cursor);
             throw error;
@@ -167,7 +181,10 @@ export class LifeScheduler {
   private async pump(): Promise<void> {
     await this.requestWake(this.options.petId);
     // This independent timer repairs the wakeup after a job exhausts retries.
-    if (!this.stopped && this.started) this.timer = setTimeout(() => { void this.pump(); }, this.options.intervalSeconds * 1000);
+    if (!this.stopped && this.started) {
+      const now=Date.now();
+      this.timer = setTimeout(() => { void this.pump(); }, this.nextInterval(now)-now);
+    }
   }
   async stop(): Promise<void> {
     if (this.stopping) return this.stopping;
