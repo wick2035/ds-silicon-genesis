@@ -18,10 +18,12 @@ test('中途叫醒不补足睡眠，小憩不会清除睡眠债或补满',()=>{
   const v=l.spirit.value;assert.ok(v>0&&v<100);assert.equal(l.spirit.lastSleepHours,4);
   setSpiritRest(l,'sleep',at+4*hour);advanceSpirit(l,at+8*hour);assert.ok(l.spirit.value<100);
   const n=life();n.spirit.value=10;setSpiritRest(n,'nap',at);advanceSpirit(n,at+hour/3);assert.equal(n.spirit.value,12);assert.equal(n.spirit.awakeSince,at);
+  advanceSpirit(n,at+hour/3+hour);assert.equal(n.spirit.value,10.4);
 });
 test('清醒过久的自然损耗按指数积分，不受更新频率影响',()=>{
   const a=life(),b=life();a.spirit.value=b.spirit.value=100;
-  for(let t=1;t<=15*60;t++)advanceSpirit(a,at+t*60000);
+  advanceSpirit(a,at+hour);assert.equal(a.spirit.value,98.4);
+  for(let t=61;t<=15*60;t++)advanceSpirit(a,at+t*60000);
   advanceSpirit(b,at+15*hour);assert.ok(Math.abs(a.spirit.value-b.spirit.value)<1e-9);
   assert.ok(fatigueMultiplier(a.spirit,at+15*hour)>1);
 });
@@ -60,20 +62,21 @@ function fixture(){
 }
 test('认知票据只预检，实际请求扣一次精神与额度',async()=>{
  const f=fixture(),budget=new DurableCognitiveBudget(f.store,f.uow,f.gate),before=f.d.life.spirit.value;
+ f.d.life.spirit.updatedAt+=60000;
  const ticket=await budget.reserve('main');assert.ok(ticket);assert.equal(f.d.life.spirit.value,before);
  await budget.withReserved('main',ticket,async()=>{const release=await budget.reserve('provider','model',f.gate.signal);await release('completed');});
- const after=f.d.life.spirit.value;assert.ok(before-after>=.5);
+ const after=f.d.life.spirit.value;assert.equal(after,before-.4);
  await assert.rejects(budget.runAs('main','interactive',async()=>{await budget.reserve('provider','model',f.gate.signal);throw Error('model unavailable');}));
  assert.ok(f.d.life.spirit.value<after);const used=f.d.life.spirit.value;
  f.d.life.spirit.value=0;assert.equal(await budget.reserve('main'),null);assert.equal(f.d.life.spirit.value,0);
  assert.equal(f.d.legacy.wallet.balance,0);assert.ok(used>0);
 });
 test('行动派发扣一次精神，重复完成回执不重复收费或发言',()=>{
- const f=fixture(),d=f.d,now=new Date(),action={id:'expression-one',petId:'main',actionType:'self.express',parameters:{text:'想听听窗外的声音。'},priority:10,interruptPolicy:'interruptible',requiredCapabilities:['self.express'],expectedStateVersion:0,sourceIds:[],status:'PENDING',createdAt:now.toISOString(),updatedAt:now.toISOString()};
+ const f=fixture(),d=f.d,now=new Date(d.life.spirit.updatedAt),action={id:'expression-one',petId:'main',actionType:'self.express',parameters:{text:'想听听窗外的声音。'},priority:10,interruptPolicy:'interruptible',requiredCapabilities:['self.express'],expectedStateVersion:0,sourceIds:[],status:'PENDING',createdAt:now.toISOString(),updatedAt:now.toISOString()};
  d.life.constraints.capabilities=[{name:'self.express',enabled:true}];d.life.actions.push(action);
  const intent={id:action.id,type:action.actionType,payload:{actionId:action.id,petId:'main',actionType:action.actionType,parameters:action.parameters}};
  const lifecycle=new CanonicalActionLifecycle(f.projection,()=>now),before=d.life.spirit.value;
- assert.equal(lifecycle.prepare(d,intent).allowed,true);assert.ok(d.life.spirit.value<=before-.5);
+ assert.equal(lifecycle.prepare(d,intent).allowed,true);assert.equal(d.life.spirit.value,before-.4);
  const receipt={status:'completed',evidence:{actionId:action.id,kind:action.actionType,confirmed:true}};
  lifecycle.complete(d,intent,receipt);const after=d.life.spirit.value;lifecycle.complete(d,intent,receipt);
  assert.equal(d.life.spirit.value,after);assert.equal(d.life.events.filter(e=>e.eventId.startsWith('self-expression:')).length,1);

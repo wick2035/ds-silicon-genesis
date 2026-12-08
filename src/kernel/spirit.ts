@@ -8,6 +8,7 @@ export interface Spirit {
 }
 type Life=Pick<LifeState,'spirit'>;
 const HOUR=3600000;
+const CONSUMPTION_MULTIPLIER=.8;
 const clamp=(n:number)=>Math.max(0,Math.min(100,n));
 export function ensureSpirit(life:Life,now=Date.now()):Spirit {
   return life.spirit??= {value:80,updatedAt:now,awakeSince:now,lastSleepHours:0,mode:'awake',config:{sleepHours:8,awakeHours:14,hourlyDrain:2,napPerHour:6,sweetGain:8,sweetCooldownHours:4}};
@@ -24,6 +25,7 @@ export function fatigueMultiplier(s:Spirit,now:number):number {
 export function advanceSpirit(life:Life,now=Date.now()):Spirit {
   const s=ensureSpirit(life,now);
   if(now<=s.updatedAt)return s;
+  const hourlyDrain=s.config.hourlyDrain*CONSUMPTION_MULTIPLIER;
   if(s.mode==='sleep') {
     const start=s.sleepRecoveryAt??s.sleepStartedAt!, base=s.sleepRecoveryValue??s.sleepStartValue!;
     const elapsed=(now-start)/HOUR;
@@ -33,12 +35,12 @@ export function advanceSpirit(life:Life,now=Date.now()):Spirit {
     const end=s.sleepStartedAt!+HOUR/3;
     const recovered=Math.max(0,Math.min(now,end)-s.updatedAt)/HOUR*s.config.napPerHour;
     s.value=Math.max(s.value,Math.min(99,s.value+recovered));
-    if(now>end)s.value=clamp(s.value-(now-Math.max(end,s.updatedAt))/HOUR*s.config.hourlyDrain*fatigueMultiplier(s,(now+Math.max(end,s.updatedAt))/2));
+    if(now>end)s.value=clamp(s.value-(now-Math.max(end,s.updatedAt))/HOUR*hourlyDrain*fatigueMultiplier(s,(now+Math.max(end,s.updatedAt))/2));
   } else {
     // Integrate the late-wake exponential exactly; settlement frequency cannot change fatigue.
     const start=s.awakeSince+Math.min(s.config.awakeHours,12+s.lastSleepHours/4)*HOUR;
     const integral=(t:number)=>{const h=(t-start)/HOUR;if(h<=0)return h;if(h<=8)return (2**(h/2)-1)*2/Math.LN2;return 30/Math.LN2+(h-8)*16;};
-    s.value=clamp(s.value-s.config.hourlyDrain*(integral(now)-integral(s.updatedAt)));
+    s.value=clamp(s.value-hourlyDrain*(integral(now)-integral(s.updatedAt)));
   }
   s.updatedAt=now;return s;
 }
@@ -52,10 +54,10 @@ export function setSpiritRest(life:Life,mode:Spirit['mode'],now=Date.now()):void
 }
 export function spiritCost(kind:string):number {
   if(['body.sleep','body.wake','service.sweet','farm.buy-seeds','service.buy-rice','service.cook-rice','service.eat-rice','qq.send'].includes(kind)||kind.startsWith('care.'))return 0;
-  if(kind==='learning.observe'||kind==='image.observe')return 4;
-  if(kind==='labor.step')return 2;
-  if(kind==='body.activity')return 1;
-  return .5;
+  if(kind==='learning.observe'||kind==='image.observe')return 4*CONSUMPTION_MULTIPLIER;
+  if(kind==='labor.step')return 2*CONSUMPTION_MULTIPLIER;
+  if(kind==='body.activity')return CONSUMPTION_MULTIPLIER;
+  return .5*CONSUMPTION_MULTIPLIER;
 }
 export function checkSpirit(life:Life,kind:string,now=Date.now()):void {
   const s=advanceSpirit(life,now),cost=spiritCost(kind)*fatigueMultiplier(s,now);
