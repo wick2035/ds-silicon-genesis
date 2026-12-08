@@ -118,8 +118,19 @@ export class Cognition {
       const coldSourceId=state.body.health?.cold?.sourceId;
       const coldSource=visible.find(event=>event.eventId===coldSourceId);
       if(coldSource)selected.add(coldSource);
-      snapshot.recentEvents = visible.filter(e=>selected.has(e)).map(e=>({eventId:e.eventId,type:e.type,occurredAt:e.occurredAt,...speechIdentity(e),speakers:speechSources([e.eventId],state),evidenceLevel:e.evidenceLevel,payload:e.payload,...(momentCandidates.has(e.eventId)?{momentSource:true,momentContext:momentLabels.get(e.eventId)}:{})}));
-      snapshot.relevantMemories = await stage('recall',()=>this.retrieval.forCognition(state,signal,diagnostics));
+      const acuteCold=!!coldSource&&state.body.health?.cold?.interferesWithActivity===true;
+      snapshot.recentEvents = visible.filter(e=>selected.has(e)).map(e=>{
+        const identity=speechIdentity(e);
+        const directSpeech=!identity.groupId&&(e.payload as {groupBatch?:boolean}|null)?.groupBatch!==true&&
+          (e.type==='conversation.user'||e.type==='conversation.assistant');
+        return {eventId:e.eventId,type:e.type,occurredAt:e.occurredAt,...identity,
+          speakers:acuteCold&&directSpeech?[]:speechSources([e.eventId],state),evidenceLevel:e.evidenceLevel,payload:e.payload,
+          ...(momentCandidates.has(e.eventId)?{momentSource:true,momentContext:momentLabels.get(e.eventId)}:{})};
+      });
+      // A short window before losing consciousness calls for the current body,
+      // recent speech and local memories already read with the live state.
+      snapshot.relevantMemories = acuteCold ? snapshot.relevantMemories.slice(-6).reverse() :
+        await stage('recall',()=>this.retrieval.forCognition(state,signal,diagnostics));
       const readingByAction=new Map(state.actions.filter(action=>action.goalId&&ongoingGoals.has(action.goalId)&&
         action.actionType==='learning.observe'&&action.parameters.kind==='fetch'&&action.status==='COMPLETED')
         .map(action=>['knowledge:'+action.id,action]));
@@ -130,7 +141,7 @@ export class Cognition {
           ['action.receipt','action.reconciled'].includes(event.type)&&memory.sourceIds.includes(event.eventId));
         return event?[{goalId:action.goalId!,evidenceId:event.eventId,memoryId:memory.id}]:[];
       });
-      snapshot.environment = await stage('environment',()=>this.retrieval.world(state,signal));
+      if(!acuteCold)snapshot.environment = await stage('environment',()=>this.retrieval.world(state,signal));
       const evaluated = await contextGraph.invoke({ state, snapshot, observation: [], recall: [], appraisal: [], motivations: [], rankedGoals: [] });
       const context: CognitiveContext = { diagnostics, observation: evaluated.observation, recall: evaluated.recall, appraisal: evaluated.appraisal, motivations: evaluated.motivations, rankedGoals: evaluated.rankedGoals };
       const raw = await stage('generation',()=>this.budget.withReserved(state.petId, reserved, () => this.model!.generate(snapshot, signal, context)));

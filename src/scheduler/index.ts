@@ -93,15 +93,17 @@ export class LifeScheduler {
             const before = await this.kernel.getState(this.options.petId);
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
             await this.options.deterministic.run(this.options.petId, this.controller.signal, { allowAutonomous: !before.constraints.paused });
-            if(before.body.health && (await this.kernel.getState(this.options.petId)).body.health?.status==='unconscious'){
+            const sensed=before.body.health?await this.kernel.getState(this.options.petId):before;
+            if(sensed.body.health?.status==='unconscious'){
               await this.options.wakeCoordinator.finish(this.options.petId, claim.cursor, new Date(Date.now() + this.options.intervalSeconds * 1000).toISOString());
               continue;
             }
-            if(!before.constraints.paused&&this.options.groupConversation){try{await this.options.groupConversation.run(this.options.petId,this.controller.signal);}catch{this.report({status:'degraded',reason:'group_conversation_unavailable'});}}
+            const acuteCold=sensed.body.health?.cold?.interferesWithActivity===true;
+            if(!acuteCold&&!sensed.constraints.paused&&this.options.groupConversation){try{await this.options.groupConversation.run(this.options.petId,this.controller.signal);}catch{this.report({status:'degraded',reason:'group_conversation_unavailable'});}}
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
             const resumed=await this.options.resultCoordinator.resume(this.options.petId,this.controller.signal);
             const state = await this.kernel.getState(this.options.petId);
-            if(!state.constraints.paused && this.options.development)await this.options.development.run(this.options.petId,this.controller.signal);
+            if(!acuteCold&&!state.constraints.paused && this.options.development)await this.options.development.run(this.options.petId,this.controller.signal);
             // A due turn considers her whole life, including quiet days.
             // Hunger and desktop idleness are not prerequisites for initiative.
             if (!resumed && !state.constraints.paused && await this.options.resultCoordinator.claimCognition(this.options.petId,this.options.cognitiveIntervalSeconds??1800,this.controller.signal)) {

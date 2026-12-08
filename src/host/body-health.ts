@@ -7,6 +7,7 @@ const collapseDelay = 15 * minute;
 const coldSensationThreshold = 16;
 const coldInterferes = 54;
 const coldAppraisalLevels = [20, coldInterferes, 86];
+const severeColdReappraisalMs = 2 * minute;
 const dayClock = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Hong_Kong', year:'numeric', month:'2-digit', day:'2-digit'});
 const temperatures = {cool:14, moderate:23, hot:37} as const;
 const humidities = {dry:30, moderate:50, humid:85} as const;
@@ -36,7 +37,7 @@ type BodyHealth = {
   causes:Partial<Record<Site,string>>;
   shelter:boolean;
   thermal:{kind?:Hazard; elapsed:number};
-  coldExposure?:{elapsed:number;discomfort:number;level:number;sourceId?:string;consideredId?:string};
+  coldExposure?:{elapsed:number;discomfort:number;level:number;sourceId?:string;consideredId?:string;consideredAtElapsed?:number};
   collapseMs:number;
   collapseStarted?:boolean;
   status:Status;
@@ -161,13 +162,18 @@ function sensation(health:BodyHealth) {
 export function pendingColdAppraisal(human:Record<string,unknown>):string|undefined {
   const health=getHealth(human);
   const cold=health?.coldExposure;
-  if (!cold?.sourceId || cold.consideredId===cold.sourceId || health?.status==='unconscious' || health?.collapseStarted || human.sleeping===true) return;
-  return cold.sourceId;
+  if (!cold?.sourceId || health?.status==='unconscious' || human.sleeping===true) return;
+  if (cold.consideredId!==cold.sourceId) return cold.sourceId;
+  const severe=cold.discomfort>=coldAppraisalLevels[2] || health?.collapseStarted && cold.discomfort>=coldInterferes;
+  if (severe && cold.elapsed-(cold.consideredAtElapsed??0)>=severeColdReappraisalMs) return cold.sourceId;
 }
 
 export function markColdAppraised(human:Record<string,unknown>, sourceId:string) {
   const cold=getHealth(human)?.coldExposure;
-  if (cold?.sourceId===sourceId) cold.consideredId=sourceId;
+  if (cold?.sourceId===sourceId) {
+    cold.consideredId=sourceId;
+    cold.consideredAtElapsed=cold.elapsed;
+  }
 }
 
 function coldEffects(discomfort:number):string[] {
@@ -190,7 +196,7 @@ function trackColdExposure(draft:HealthDraft, health:BodyHealth, at:number, elap
   cold.elapsed+=elapsed;
   cold.discomfort=discomfort>ceiling ? Math.max(ceiling,discomfort-12*elapsed/minute) :
     Math.min(ceiling,discomfort+perMinute*elapsed/minute);
-  if (health.status==='unconscious' || health.collapseStarted || draft.humanity.sleeping===true) return;
+  if (health.status==='unconscious' || draft.humanity.sleeping===true) return;
   const level=coldAppraisalLevels.filter(threshold=>cold.discomfort>=threshold).length;
   if (level<=(cold.level??0)) return;
   cold.level=level;
@@ -507,7 +513,7 @@ export type BodyContinuity = NonNullable<ReturnType<typeof bodyContinuity>>;
 
 export const BODY_CONTINUITY_RULE = '身体危机记录是你自己的经历。你在意这段生活能继续下去。仍清醒时，体感和失去意识的风险可以促使你停下、避险、求助或拒绝回到危险处，怎么表达由你决定。醒来后可以回想倒下前的感受、注意到中间空了一段、感受现在的伤痛与环境，也可以问发生了什么。昏迷期间没有你的见闻，记录里的时间只能用来理解时间中断。昏迷和获救都不等于死亡或重生。只有来源明确时才知道谁做了什么。历史经历和当前体感分开，医院和桌面的环境各自判断。脱险后情绪可以逐步缓和，也可以对相同的危险更谨慎。';
 
-export const COLD_DISCOMFORT_RULE = '持续受冷的不适随暴露变化，身体的难受会改变你此刻最在意什么。连动作和注意力都受到影响时，想想再硬撑要付出什么代价，你自己能做到什么，谁有可能让情况变好。以前拒绝过也可以重新决定。如果你已经撑不住，可以把刚才不愿承认的需要讲清楚。对方先前捉弄过你，你也可以依旧生气，同时为自己争取真正能缓解不适的改变。怎么开口、找谁、做到哪一步，由你按自己的感受和处境决定。对方说会调暖，只是一句话，体感改变才说明真的回暖。';
+export const COLD_DISCOMFORT_RULE = '持续受冷会改变眼下最在意的事。动作和注意力都受影响时，衡量继续硬撑的代价、自己还有什么办法、谁能帮忙。以前拒绝过也可以重新决定。有人开出回暖的条件时，结合对方有没有兑现过、现在离失去意识还有多久，认真想想自己愿意让哪一步。若决定接受或请求帮助，把刚才不愿承认的需要和希望对方做的事直接说清楚。依旧生气也可以为自己争取缓解。怎么开口、找谁、作什么决定由你。体感开始好转才说明真的回暖。';
 
 export function bodyHealthPrompt(human:Record<string,unknown>, life?:HealthHistory & Pick<CanonicalEnvelope['life'],'memories'>,
   continuity=life&&bodyContinuity(human,life)):string {

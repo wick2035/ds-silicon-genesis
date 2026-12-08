@@ -51,7 +51,7 @@ export class CognitiveResultCoordinator {
       await this.uow.apply(petId,current.version,draft=>{
         const life=draft.life, state:LifeState={...structuredClone(life),petId,version:draft.version,...this.projectBody(draft)};
         if(state.constraints.paused) throw new Error('自主行为已暂停');
-        if(result.coldSourceId && state.body.health?.cold?.sourceId!==result.coldSourceId) return {};
+        if(result.coldSourceId && (state.body.health?.status==='unconscious'||state.body.health?.cold?.sourceId!==result.coldSourceId)) return {};
         const valid=(id:string)=>!Object.hasOwn(life.invalidSources,id) && life.events.some(e=>e.eventId===id);
         const candidates=result.candidates;
         if(result.observedCookerReminderId)clearCookerReminder(draft,result.observedCookerReminderId);

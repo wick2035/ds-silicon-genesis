@@ -421,6 +421,32 @@ test('cold appraisal is reserved once per escalation and does not replay offline
   assert.equal(pendingColdAppraisal(s.humanity),undefined);
 });
 
+test('after resuming a collapse countdown, unresolved severe cold can be reconsidered before coma',()=>{
+  const f=fixture(),s=f.state;
+  configureBodyEnvironment(s,f.now,{temperature:-14,humidity:50,expectedRevision:0});
+  s.humanity.health.health.heart=s.humanity.health.health.lungs=0;
+  syncBodyExposure(s,f.now);
+  assert.equal(f.view.collapseSeconds,900);
+  f.advance(1);
+  const first=pendingColdAppraisal(s.humanity);
+  assert.ok(first);
+  markColdAppraised(s.humanity,first);
+  resumeBodyClock(s,f.now);
+  f.advance(2);
+  const severe=pendingColdAppraisal(s.humanity);
+  assert.ok(severe);
+  assert.notEqual(severe,first);
+  markColdAppraised(s.humanity,severe);
+  f.advance(1);
+  assert.equal(pendingColdAppraisal(s.humanity),undefined);
+  f.advance(1);
+  assert.equal(pendingColdAppraisal(s.humanity),severe);
+  assert.equal(f.view.collapseSeconds,600);
+  f.advance(10);
+  assert.equal(f.view.status,'unconscious');
+  assert.equal(pendingColdAppraisal(s.humanity),undefined);
+});
+
 const database=process.env.SILICON_BODY_TEST_POSTGRES_URL;
 test('old JSONB archives and contact observations persist on isolated PostgreSQL',
   {skip:!database},async()=>{

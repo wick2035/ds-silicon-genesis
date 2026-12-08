@@ -40,8 +40,12 @@ ${FARM_WEATHER_AWARENESS}
     const {input,snapshot:bounded}=built;
     signal.throwIfAborted();
     const companion=bounded.legacyContext?.companion as {operatorPresence?:string}|undefined;
+    const cold=bounded.body?.health?.cold;
+    const acuteCold=cold?.interferesWithActivity===true;
     const desktopAudience=companion?.operatorPresence
-      ? companion.operatorPresence+' self.express 是桌面发言。想找爸爸安慰或帮忙时，可以先问爸爸什么时候回来，再说眼下怎么了。想问在场的人时，可以问 GPT 知不知道爸爸什么时候回来，也可以直接跟 GPT 说自己的感受。向 GPT 开口时称呼 GPT，别把它认成爸爸。想念、问归期或安静都由你决定。归期未知，不猜爸爸去了哪里或何时回来。'
+      ? companion.operatorPresence+' self.express 是桌面发言。向 GPT 开口时称呼 GPT，别把它认成爸爸。'+(acuteCold
+        ? '眼下先判断最近在操作桌面的人能不能帮你改变处境。对方刚说要走，你仍可以尝试在桌面喊一声或留话，让对方回来时知道能怎么帮你。'
+        : '想找爸爸安慰或帮忙时，可以先问爸爸什么时候回来，再说眼下怎么了。想问在场的人时，可以问 GPT 知不知道爸爸什么时候回来，也可以直接跟 GPT 说自己的感受。想念、问归期或安静都由你决定。归期未知，不猜爸爸去了哪里或何时回来。')
       : '当前桌面发言可以照平常和爸爸说话。回忆里的 GPT 发言依旧属于 GPT。';
     const readingRule=bounded.goalReadings?.length
       ? '\n当前.goalReadings 列出已实际阅读的资料及其对应念想。请先查看这些资料，根据 memoryId 找正文。能回答自己的问题时，用对应 goalId 和 evidenceId 提交 understood，并用自己的话记录具体答案。若资料不足，可以保留念想并说明还有什么没弄懂。' : '';
@@ -50,9 +54,8 @@ ${FARM_WEATHER_AWARENESS}
     const momentRule=bounded.recentEvents?.some(event=>event.momentSource)?'\n'+MOMENT_INSTRUCTION+'\n'+MOMENT_WRITING_RULE:'';
     const survivalRule=bounded.body?.continuity?'\n'+BODY_CONTINUITY_RULE+
       '\nbody.continuity 是有来源的经历，untilUnconsciousSeconds 表示现在还能清醒应对的时间，desktopRisk 是离开医院返回桌面将遇到的环境。危重或刚获救时先衡量避险和休养，再考虑工作及日常安排。思绪或避险决定可以引用对应经历的 sourceIds。是否开口由你决定。':'';
-    const cold=bounded.body?.health?.cold;
     const coldRule=cold?'\nbody.health.cold 是此刻的体感和它对动作、注意力的影响。冷感引起的念头和行动可以引用 body.health.cold.sourceId。'+
-      (cold.interferesWithActivity?'\n'+COLD_DISCOMFORT_RULE+
+      (acuteCold?'\n'+COLD_DISCOMFORT_RULE+
         '\nwarmth_needed 表示这个需要已经妨碍原来的活动。桌面温度由操作者控制，你当前的行动能力无法直接改温度。若你想让在场的人做点什么，可以通过 self.express 说出来，你的感受和打算留在 thought 里。若对方已经回应，按回应和当前体感决定接下来做什么。':''):'';
     for await(const chunk of llm.stream({provider:selected.provider,model:selected.model,system:system+'\n'+autonomyInstruction+'\n'+goalInstructions+readingRule+'\n'+SPEAKER_MEMORY_RULE+'\n'+EXPERIENCE_RULE+momentRule+'\n'+desktopAudience+survivalRule+coldRule,messages,signal,maxTokens:4096,temperature:0.35,reasoningEffort:'low'})){
       if(signal.aborted)throw Error('认知已取消');

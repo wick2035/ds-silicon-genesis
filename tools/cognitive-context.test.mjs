@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createInitialState,workspace} from '../dist/kernel/index.js';
 import {createCognitiveModel} from '../dist/host/cognitive-model.js';
+import {buildCognitiveContext,COGNITIVE_INPUT_LIMIT} from '../dist/host/cognitive-context.js';
 import {MOMENT_WRITING_RULE} from '../dist/host/moment-publishing.js';
 
 test('growing relationship evidence and group history cannot block autonomous moments',async()=>{
@@ -39,4 +40,27 @@ test('growing relationship evidence and group history cannot block autonomous mo
   assert.match(request.system,/本轮有可分享的新经历/);
   assert.deepEqual(result.moment,moment);
   assert.deepEqual(snapshot,before);
+});
+
+test('large environment history cannot crowd the current cold, last exchange and permissions out of cognition',()=>{
+  const at='2026-12-08T09:16:35.000Z',snapshot=workspace(createInitialState('main',at));
+  const event=(eventId,type,source,payload)=>({eventId,type,source,payload,petId:'main',occurredAt:at,receivedAt:at,evidenceLevel:'observed'});
+  const cold=event('body-health:22','body.health','body',{kind:'cold-discomfort',description:'冷痛妨碍活动'});
+  const last=event('sample:last','conversation.user','desktop',{text:'我走了，你想暖和再叫我。'});
+  const reply=event('sample:reply','conversation.assistant','desktop',{text:'我自己扛。'});
+  const images=Array.from({length:10},(_,i)=>event('attachment:'+String(i).padStart(64,'0'),'attachment.shared','desktop',{attachmentId:'image:'+i}));
+  snapshot.sourceEvents=[...images,cold,last,reply];snapshot.recentEvents=[cold,last,reply];
+  snapshot.body.health={cold:{discomfort:100,interferesWithActivity:true,sourceId:cold.eventId},status:'critical'};
+  snapshot.constraints.capabilities=[{name:'self.express',enabled:true}];
+  snapshot.environment={inventory:Array.from({length:30},(_,i)=>({id:'item:'+i,status:'available',name:'历史库存'.repeat(260)})),
+    images:images.map(x=>({attachmentId:x.payload.attachmentId,sourceId:x.eventId})),
+    space:{mode:'outside'},capabilities:snapshot.constraints.capabilities,recentResults:[]};
+  const original=structuredClone(snapshot);
+  const result=buildCognitiveContext(snapshot,{observation:[],recall:[],rankedGoals:[],appraisal:['warmth_needed'],motivations:['warmth_needed']},{});
+  assert.ok(result.input.length<=COGNITIVE_INPUT_LIMIT);
+  assert.equal(result.snapshot.body.health.cold.sourceId,cold.eventId);
+  assert.ok([cold,last,reply].every(item=>result.snapshot.recentEvents.some(e=>e.eventId===item.eventId)));
+  assert.ok(result.snapshot.environment.images.every(item=>JSON.parse(result.input).来源[item.sourceId]));
+  assert.deepEqual(result.snapshot.constraints,snapshot.constraints);
+  assert.deepEqual(snapshot,original);
 });

@@ -19,13 +19,16 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   const score=(item:unknown)=>terms.filter(t=>JSON.stringify(item).toLowerCase().includes(t)).length;
   const ranked=<T>(items:T[])=>items.map((item,index)=>({item,index,score:score(item)})).sort((a,b)=>b.score-a.score||b.index-a.index).map(x=>x.item);
   const legacy=snapshot.legacyContext as Item|undefined,companion=legacy?.companion as Item|undefined;
+  const environment=snapshot.environment;
   const sourceMap=new Map((snapshot.sourceEvents??[]).map(e=>[e.eventId,e]));
   const sources:Item={};
   const current:any={petId:snapshot.petId,stateVersion:snapshot.stateVersion,identity:snapshot.identity,
     spirit:snapshot.spirit,body:snapshot.body,emotions:snapshot.emotions,constraints:snapshot.constraints,
     ...(snapshot.momentFeelings?{momentFeelings:snapshot.momentFeelings}:{}),
     ...(snapshot.momentPresence?{momentPresence:snapshot.momentPresence}:{}),
-    currentActions:snapshot.currentActions??[],unconfirmedActions:[],environment:snapshot.environment,
+    currentActions:snapshot.currentActions??[],unconfirmedActions:[],
+    ...(environment?{environment:{userIdleSeconds:environment.userIdleSeconds,space:environment.space,
+      capabilities:environment.capabilities,inventory:[],images:[],recentResults:[]}}:{}),
     activeGoals:[],goalReviews:[],plans:[],commitments:[],relevantMemories:[],beliefs:[],relationships:[],recentEvents:[],goalReadings:[],
     selfModel:{stableIdentity:snapshot.identity,tendencies:[],evidence:[],conflicts:[]},worldModel:{facts:[]},
     ...(legacy?{legacyContext:{personaDescription:legacy.personaDescription,
@@ -33,7 +36,8 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
       laborPayment:legacy.laborPayment,worksite:legacy.worksite,
       companion:companion?{...Object.fromEntries(Object.entries(companion).filter(([key])=>!['groupActivity','money','subjectiveContinuity','intentions','agreements'].includes(key))),groupActivity:[],subjectiveContinuity:[],intentions:[],agreements:[],money:{recentChanges:[],recentOwnerTalk:[]}}:undefined,
       traits:{},interests:[],skills:[],strategies:[],attempts:[],laborHistory:[]}}:{})};
-  const context:any={observation:clues.observation??[],appraisal:clues.appraisal??[],motivations:clues.motivations??[],recall:[],rankedGoals:[]};
+  const motivations=clues.motivations??[];
+  const context:any={observation:clues.observation??[],appraisal:clues.appraisal??[],motivations:[],recall:[],rankedGoals:[]};
   const serialize=()=>JSON.stringify({可用行动及参数:catalog,当前:current,认知线索:context,来源:sources});
   const dropped=diagnostics?.trimmed??{};
   const evidence=(event:LifeEvent)=>({eventId:event.eventId,type:event.type,occurredAt:event.occurredAt,source:event.source,actorId:event.actorId,...(event.roleplayActor?{roleplayActor:event.roleplayActor}:{}),evidenceLevel:event.evidenceLevel,provenance:experienceProvenance(event)});
@@ -44,13 +48,16 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
     current.goalReadings=(snapshot.goalReadings??[]).filter(r=>memories.has(r.memoryId)&&goals.has(r.goalId)&&current.relevantMemories.some((m:Item)=>m.id===r.memoryId&&m.sourceIds.includes(r.evidenceId)));
     context.recall=(clues.recall??[]).filter(id=>memories.has(id));
     context.rankedGoals=(clues.rankedGoals??[]).filter(g=>goals.has(g.goalId));
+    const includedCommitments=new Set(current.commitments.map((c:Item)=>`commitment:${c.id}`));
+    context.motivations=motivations.filter(m=>!m.startsWith('commitment:')||includedCommitments.has(m));
   };
   sync();
   if(serialize().length>COGNITIVE_INPUT_LIMIT)throw new CognitiveError('context_overflow','当前身份、身体、权限和行动超过认知上下文容量');
   const available=COGNITIVE_INPUT_LIMIT-serialize().length;
   const backlog:Array<{name:string;target:Item;key:string;items:any[];used:number;limit:number}>=[];
-  const shares:Record<string,number>={recentEvents:.20,unconfirmedActions:.03,goals:.10,goalReviews:.03,memories:.25,relationships:.07,commitments:.03,plans:.04,beliefs:.02,facts:.03,'selfModel.tendencies':.10,'selfModel.evidence':.02,'selfModel.conflicts':.03};
-  const add=(name:string,target:Item,key:string,items:any[],budget:number)=>{
+  const shares:Record<string,number>={recentEvents:.20,unconfirmedActions:.03,goals:.10,goalReviews:.03,memories:.25,relationships:.07,commitments:.03,plans:.04,beliefs:.02,facts:.03,'selfModel.tendencies':.10,'selfModel.evidence':.02,'selfModel.conflicts':.03,
+    'environment.inventory':.025,'environment.images':.025,'environment.recentResults':.02};
+  const add=(name:string,target:Item,key:string,items:any[],budget:number,priorityItems:unknown[]=[])=>{
     target[key]=[];let used=0;
     const deferred:any[]=[],limit=budget;
     budget=Math.min(budget,Math.floor(available*(shares[name]??.0025)));
@@ -58,12 +65,12 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
       if(snapshot.sourceEvents&&references(item).some(id=>!sourceMap.has(id))){dropped[name]=(dropped[name]??0)+1;continue;}
       const before=serialize().length;target[key].push(item);sync();
       const after=serialize().length,bytes=after-before;
-      if(used+bytes>budget||after>COGNITIVE_INPUT_LIMIT){target[key].pop();sync();dropped[name]=(dropped[name]??0)+1;deferred.push(item);}
+      if(after>COGNITIVE_INPUT_LIMIT||used+bytes>budget&&!priorityItems.includes(item)){target[key].pop();sync();dropped[name]=(dropped[name]??0)+1;deferred.push(item);}
       else used+=bytes;
     }
     backlog.push({name,target,key,items:deferred,used,limit});
   };
-  const recent=[...(snapshot.recentEvents??[])].reverse().map(event=>{
+  const recent:Item[]=[...(snapshot.recentEvents??[])].reverse().map(event=>{
     const item=event as Item,payload=item.payload;
     // A recent event cites its canonical record, not its entire transitive
     // provenance archive. Text and each selected speaker remain whole.
@@ -77,7 +84,9 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   const feelingMoments=recent.filter(e=>e.momentSource&&e.type==='self.thought'&&typeof e.payload?.feeling==='string'&&e.payload.feeling.trim());
   const physicalMoments=recent.filter(e=>e.momentSource&&['interaction','body.observed'].includes(e.type));
   const currentCold=recent.find(e=>e.eventId===snapshot.body?.health?.cold?.sourceId);
-  add('recentEvents',current,'recentEvents',[...new Set([currentCold,...physicalMoments,latestMoment,latestQuestion,...feelingMoments,...recent].filter(Boolean))],6500);
+  const coldConversation=currentCold?recent.filter(e=>!e.groupId&&e.payload?.groupBatch!==true&&['conversation.user','conversation.assistant'].includes(e.type)).slice(0,4):[];
+  const coldEvidence=currentCold?[currentCold,...coldConversation]:[];
+  add('recentEvents',current,'recentEvents',[...new Set([...coldEvidence,...physicalMoments,latestMoment,latestQuestion,...feelingMoments,...recent].filter(Boolean))],6500,coldEvidence);
   add('unconfirmedActions',current,'unconfirmedActions',[...(snapshot.unconfirmedActions??[])].reverse(),1200);
   add('goals',current,'activeGoals',ranked(snapshot.activeGoals??[]),2500);
   add('goalReviews',current,'goalReviews',ranked(snapshot.goalReviews??[]),1000);
@@ -94,6 +103,11 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   add('plans',current,'plans',(snapshot.plans??[]).filter(p=>!p.goalId||current.activeGoals.some((g:Item)=>g.id===p.goalId)),1800);
   add('beliefs',current,'beliefs',ranked(snapshot.beliefs??[]),1000);
   add('facts',current.worldModel,'facts',ranked(snapshot.worldModel?.facts??[]),1200);
+  if(environment){
+    add('environment.inventory',current.environment,'inventory',environment.inventory??[],2000);
+    add('environment.images',current.environment,'images',[...(environment.images??[])].reverse(),2000);
+    add('environment.recentResults',current.environment,'recentResults',[...(environment.recentResults??[])].reverse(),1200);
+  }
   if(legacy){
     for(const key of ['interests','skills','strategies','attempts','laborHistory'])add('legacy.'+key,current.legacyContext,key,ranked(Array.isArray(legacy[key])?legacy[key]:[]),600);
     if(companion){

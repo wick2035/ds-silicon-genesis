@@ -504,6 +504,7 @@ test('worsening cold bypasses the routine cooldown and leaves expression to the 
  f.state.life.nextCognitionAt=new Date(now+600_000).toISOString();
  configureBodyEnvironment(f.state,now,{temperature:-10,humidity:50,expectedRevision:0});
  const sources=[];
+ let remoteReads=0;
  const model=createCognitiveModel({async *stream(request){
   const input=JSON.parse(request.messages[0].content),cold=input.当前.body.health.cold;
   assert.ok(input.当前.recentEvents.some(event=>event.eventId===cold.sourceId));
@@ -515,7 +516,7 @@ test('worsening cold bypasses the routine cooldown and leaves expression to the 
    interruptPolicy:'interruptible',requiredCapabilities:['self.express'],sourceIds:[cold.sourceId]}})};
  }},()=>({provider:'p',model:'m'}));
  const cognition=new Cognition(model,{reserve:async()=>({}),withReserved:async(_id,_ticket,fn)=>fn()},
-  {forCognition:async()=>[],world:async()=>({})});
+  {forCognition:async()=>{remoteReads++;return [];},world:async()=>{remoteReads++;return {};}});
  const scheduler=new LifeScheduler({getState:()=>f.reader.load()},cognition,
   {connectionString:'postgresql://localhost/unused',petId:'main',intervalSeconds:60,signal,idle:{snapshot:()=>({seconds:300,generation:1})},assertExclusive:async()=>{},
    wakeCoordinator:{claim:async()=>({cursor:'1'}),finish:async()=>{},release:async()=>{}},deterministic:{run:async()=>{}},
@@ -526,10 +527,12 @@ test('worsening cold bypasses the routine cooldown and leaves expression to the 
   advanceBodyHealth(f.state,now+60_000);
   await cycle();await cycle();
   assert.equal(sources.length,1);
+  assert.equal(remoteReads,2);
   assert.deepEqual(f.dispatched,[]);
   advanceBodyHealth(f.state,now+120_000);
   await cycle();
   assert.equal(sources.length,2);
+  assert.equal(remoteReads,2);
   assert.deepEqual(f.dispatched,['self.express']);
   assert.equal(f.state.life.events.find(event=>event.eventId.startsWith('self-expression:')).payload.text,text);
   const result=await cognition.propose(await f.reader.load(),signal,()=>f.reader.load());
