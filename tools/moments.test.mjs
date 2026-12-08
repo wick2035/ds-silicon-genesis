@@ -7,7 +7,7 @@ import {createInitialState, invalidateDependents} from '../dist/kernel/index.js'
 import {appendMoment, momentPublication} from '../dist/host/moment-publishing.js';
 import {CanonicalHumanityAdapter} from '../dist/host/humanity-adapter.js';
 import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
-import {momentEventType, momentLimitReason, momentSources, recentMomentFeelings, selectMomentEvents} from '../dist/kernel/moments.js';
+import {momentEventType, momentSources, recentMomentFeelings, selectMomentEvents} from '../dist/kernel/moments.js';
 
 function event(id, type, at, payload, extra = {}) {
   const stamp = new Date(at).toISOString();
@@ -141,18 +141,24 @@ test('当天说说感受保留不同情绪，并排除前一日、未来和失�
   assert.deepEqual(recentMomentFeelings(history, now), readings);
 });
 
-test('说说按香港日期最多三条，并跨日保留两分钟的间隔', () => {
+test('同一天可以连续发布四条基于不同经历的说说', () => {
   const now = Date.parse('2026-11-19T15:59:00Z');
-  const first = event('first', momentEventType, now - 240_000, {});
-  const second = event('second', momentEventType, now - 120_000, {});
-  const rain = event('rain', 'farm.weather', now - 60_000, {weather:'light-rain'});
-  const history = {invalidSources:{}, events:[first, second, rain]};
-  assert.ok(momentSources(history, now).has('rain'));
-  history.events.push(event('third', momentEventType, now, {}));
-  assert.match(momentLimitReason(history, now + 59_999), /发满三条/);
-  assert.match(momentLimitReason(history, now + 60_000), /不足两分钟/);
-  assert.equal(momentSources(history, now + 119_999).size, 0);
-  assert.ok(momentSources(history, now + 120_000).has('rain'));
+  const life = createInitialState('main', new Date(now).toISOString());
+  const experiences = [
+    event('rain', 'farm.weather', now, {weather:'light-rain'}),
+    event('meal', 'body.meal', now, {}),
+    event('water', 'social.care', now, {action:'water'}),
+    event('plant', 'farm.tended', now, {operation:'plant'}),
+  ];
+  life.events.push(...experiences);
+  for (const [index, source] of experiences.entries()) {
+    const at = now + index * 1000;
+    assert.ok(momentPublication(life, at).sources.some(item => item.sourceId === source.eventId));
+    const result = appendMoment(life, 'main', {text:`本鱼记下了一件事：${source.eventId}。`, sourceId:source.eventId}, `post-${index}`, at);
+    assert.equal(result.status, 'COMPLETED');
+  }
+  assert.equal(life.events.filter(item => item.type === momentEventType).length, 4);
+  assert.equal(momentSources(life, now + 4000).size, 0);
 });
 
 test('说说沿用认知调用和成长接口，撤下来源失效的内容', async () => {

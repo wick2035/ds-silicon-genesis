@@ -71,13 +71,19 @@ function fixture(archive){
  return {get state(){return state;},gate,reader,uow,actions,dispatcher,coordinator,executors,dispatched,accept};
 }
 
-test('自主决定买齐缺种并播种，同时把已经发生的照料写成本机说说',async()=>{
+test('自主决定买齐缺种并播种，同时把照料写成当天第四条说说',async()=>{
  const f=fixture(),now=Date.now(),at=new Date(now).toISOString();
  f.state.life.constraints.capabilities.push({name:'farm.tend',enabled:true,physical:true});
  f.state.legacy.farmSeedBundles=3;
  advanceFarm(f.state,now);changeFarmWeather(f.state,'sunny',now);
  const weather=farmFacts(f.state,now).weatherEventId;
- f.state.life.events.push({eventId:'drink',petId:'main',type:'social.care',source:'executor',occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload:{action:'water'}});
+ const care={petId:'main',type:'social.care',source:'executor',occurredAt:at,receivedAt:at,evidenceLevel:'observed'};
+ for(const action of ['pet','play','soothe']){
+   f.state.life.events.push({...care,eventId:action,payload:{action}},
+     {...care,eventId:'post:'+action,type:'self.moment',source:'model',evidenceLevel:'inferred',
+       payload:{text:'本鱼记下了当时的经历。',context:action,sourceIds:[action]}});
+ }
+ f.state.life.events.push({...care,eventId:'drink',payload:{action:'water'}});
  const budget={async runAs(id,category,fn,purpose){
    assert.equal(category,'autonomous');f.state.legacy.usage[farmDay(now)]={callDetails:[{at,purpose}]};return fn();
  }};
@@ -96,7 +102,9 @@ test('自主决定买齐缺种并播种，同时把已经发生的照料写成�
  assert.equal(f.state.legacy.wallet.balance,100);
  await f.coordinator.accept('main',result,f.gate.signal);
  assert.ok(f.state.legacy.farm.crop);assert.equal(f.state.legacy.wallet.balance,79);assert.equal(f.state.legacy.farmSeedBundles,0);
- assert.equal(f.state.life.events.find(e=>e.type==='self.moment').payload.sourceIds[0],'drink');
+ const moments=f.state.life.events.filter(e=>e.type==='self.moment');
+ assert.equal(moments.length,4);
+ assert.deepEqual(moments.at(-1).payload.sourceIds,['drink']);
  assert.equal(await run('main',f.gate.signal),null);
 });
 

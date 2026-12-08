@@ -208,18 +208,8 @@ export function selectMomentEvents(history: MomentHistory, sources: ReadonlyMap<
   return ordered.filter(event => selected.has(event));
 }
 
-export function momentLimitReason(history: MomentHistory, now: number): string | null {
-  const published = history.events.filter(event => event.type === momentEventType);
-  const today = hongKongDay.format(now);
-  const stamps = published.map(event => Date.parse(event.occurredAt)).filter(Number.isFinite);
-  if (stamps.filter(stamp => hongKongDay.format(stamp) === today).length >= 3) return '今天已发满三条说说，明天可以继续分享';
-  if (stamps.some(stamp => now - stamp < 2 * 60_000)) return '距离上一条说说还不足两分钟，稍后可以继续分享';
-  return null;
-}
-
 export function momentSources(history: MomentHistory, now: number): Map<string, string> {
   const sources = new Map<string, string>();
-  if(momentLimitReason(history,now))return sources;
   const events = new Map(history.events.map(event => [event.eventId, event]));
   const published = history.events.filter(event => event.type === momentEventType);
   const presence = presenceTimeline(history);

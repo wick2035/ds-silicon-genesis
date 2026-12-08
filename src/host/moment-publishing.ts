@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {momentEventType, momentLimitReason, momentPresence, momentSources, readMoments, recentMomentFeelings, selectMomentEvents, type MomentDraft} from '../kernel/moments.js';
+import {momentEventType, momentPresence, momentSources, readMoments, recentMomentFeelings, selectMomentEvents, type MomentDraft} from '../kernel/moments.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {redactDadNames} from '../../vendor/pet-plugins/behavior/memory-privacy.mjs';
 
@@ -14,7 +14,7 @@ export const MOMENT_WRITING_RULE=[
 
 export const speechMomentId=(requestId:string)=>'moment:speech:'+createHash('sha256').update(requestId).digest('hex');
 
-/** Both cognition and chat publish through the same source and frequency checks. */
+/** Both cognition and chat validate the source before publishing. */
 export function appendMoment(life:CanonicalEnvelope['life'],petId:string,draft:MomentDraft,id:string,now=Date.now()) {
   if(typeof draft?.text!=='string'||!draft.text.trim()||draft.text.trim().length>160||typeof draft.sourceId!=='string')throw Error('说说需要160字以内的正文和真实经历来源');
   const text=redactDadNames(draft.text).trim();
@@ -26,7 +26,6 @@ export function appendMoment(life:CanonicalEnvelope['life'],petId:string,draft:M
     if(!posted||data.text!==text||!data.sourceIds?.includes(draft.sourceId))throw Error('这次请求已有不同或失效的说说');
     return {status:'COMPLETED' as const,moment:posted};
   }
-  const limit=momentLimitReason(life,now);if(limit)throw Error(limit);
   const context=momentSources(life,now).get(draft.sourceId);
   if(!context)throw Error('这条经历已分享、过期或失效，请重新选择可分享的经历');
   const presence=momentPresence(life,now);
@@ -46,7 +45,7 @@ export function appendMoment(life:CanonicalEnvelope['life'],petId:string,draft:M
 export function momentPublication(life:CanonicalEnvelope['life'],now=Date.now()) {
   const eligible=momentSources(life,now);
   const topics=selectMomentEvents(life,eligible,now);
-  return {scope:'本机生命空间',unavailableReason:momentLimitReason(life,now),
+  return {scope:'本机生命空间',
     recent:readMoments(life).slice(0,2),
     momentPresence:momentPresence(life,now),
     momentFeelings:topics.length?recentMomentFeelings(life,now,topics):[],
