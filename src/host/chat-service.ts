@@ -27,7 +27,7 @@ import {groupAddressing} from './group-addressing.js';
 import {GROUP_MENTION_RULE,groupMentionCandidates,parseGroupMention,mentionAvailable} from './qq-mentions.js';
 import {groupSleeping,trustedGroupMessages,recordSleepingReply,deferSleepingMessages,groupReplyWindow,type QQTurnResult} from './qq-sleep.js';
 import {projectBody} from './body-projection.js';
-import {bodyHealthPrompt,isUnconscious} from './body-health.js';
+import {bodyHealthPrompt,bodyHealthView,isUnconscious} from './body-health.js';
 import {blocksNewLabor} from './labor-pending.js';
 import {parseSceneMove,sceneLabel,type SceneMove} from './scene-travel.js';
 import type { LifeState, Memory } from '../kernel/types.js';
@@ -231,8 +231,13 @@ export class CanonicalChat {
       const completedUsers=new Set(state.events.filter(e=>e.type==='conversation.assistant'&&live(state,e.eventId)&&e.causationId).map(e=>e.causationId));
       const completedUser=(eventId:string)=>!eventId.startsWith('chat-user:') || completedUsers.has(eventId);
       const privateContext=group?undefined:privateChatContext(state,[userEventId]);
-      const privateHistory=privateContext?.dialogue??[];
-      const privateReactions=privateContext?.reactions??[];
+      const dialogue=privateContext?.dialogue??[],reactions=privateContext?.reactions??[];
+      const lastReaction=reactions.at(-1);
+      const continuedSurvival=lastReaction?.eventId.startsWith('survival-speech:')&&envelope&&
+        (bodyHealthView(envelope.humanity).collapseSeconds??0)>0&&
+        (!dialogue.length||lastReaction.at>dialogue.at(-1)!.at)?lastReaction:undefined;
+      const privateHistory=continuedSurvival?[...dialogue,continuedSurvival]:dialogue;
+      const privateReactions=continuedSurvival?reactions.filter(reaction=>!reaction.eventId.startsWith('survival-speech:')):reactions;
       const worldExperiences=!group&&state.legacyContext.personaDescription.includes(WORLD_EXPERIENCE_HEADING)
         ?recentWorldExperiences(state,'chat-user:'+id):[];
       const privateActivity=group?recentPrivateActivity(state):[];
@@ -313,7 +318,7 @@ export class CanonicalChat {
       ].join('\n');
       if(privateHistory.length){
         system+='\n以下资料按本轮消息之前的历史问答顺序对应。每行的时间和发言者以资料为准。'+
-          (continuing?'这句接的是前文，结合最近一轮完整问答理解指代，再接着回应。':'')+
+          (continuedSurvival?'最近一条是你在濒危时自己说出口的话。对方可能在接这句话。结合你的最新体感作决定，别当成旧台词照念。':continuing?'这句接的是前文，结合最近一轮完整问答理解指代，再接着回应。':'')+
           '\n历史问答来源：'+JSON.stringify(privateHistory.map(({at,speaker,provenance})=>({at,speaker,provenance})));
       }
       if(privateReactions.length)system+='\n自己的近期互动气泡（按发生时间，仅作背景）：'+

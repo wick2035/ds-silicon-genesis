@@ -1,4 +1,4 @@
-import {bodyHealthPrompt,isUnconscious} from './body-health.js';
+import {bodyHealthPrompt,bodyHealthView,isUnconscious} from './body-health.js';
 import {riceInventory,riceAvailability,validateRiceMeal} from './rice-inventory.js';
 import {cookerFacts} from './rice-cooker.js';
 import {foodDecisionBlock,foodDecisionOptions,isFoodAction,recentFoodOutcomes} from './food-decisions.js';
@@ -135,13 +135,15 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
     const speech=options.embodied as Speech|undefined;
     if(!speech){yield* model.stream(options);return;}
     const signal=AbortSignal.any([options.signal??gate.signal,gate.signal,AbortSignal.timeout(90000)]);
-    const canPublishMoment=speech.allowActions&&speech.privateTime===true&&!speech.actionAllowlist;
     const lastUser=options.messages.findLast((m:any)=>m.role==='user')?.content;
     const query=typeof lastUser==='string'?lastUser:Array.isArray(lastUser)?lastUser.filter((b:any)=>b.type==='text').map((b:any)=>b.text).join(' '):'';
     // The prepared snapshot may predate a queued operation or the model budget.
     // Wait for the turn to be committed and read the actual current state.
     await options.beforeActions;
     const initial=await sense(speech.petId,speech.contextExcludeIds??speech.sourceIds,query,options.desktopStream?options.embodiedSnapshot:undefined),messages=[...options.messages];
+    const collapseSeconds=bodyHealthView(initial.envelope.humanity).collapseSeconds;
+    const canPublishMoment=speech.allowActions&&speech.privateTime===true&&!speech.actionAllowlist&&
+      (!collapseSeconds||query.includes('说说'));
     const allowed=initial.envelope.life.constraints.capabilities.filter(c=>c.enabled&&(!c.requiresPermission||initial.envelope.life.constraints.permissions.includes(c.requiresPermission))).map(c=>c.name).filter(n=>executable.has(n)&&n!=='labor.step'&&!['care.feed','care.pet','care.soothe','care.accompany'].includes(n));
     if(!initial.envelope.life.constraints.capabilities.some(c=>c.name==='care.water')&&initial.envelope.life.constraints.capabilities.some(c=>c.name==='care.feed'&&c.enabled))allowed.push('care.water');
     if(speech.actionAllowlist)for(let i=allowed.length-1;i>=0;i--)if(!speech.actionAllowlist.includes(allowed[i]))allowed.splice(i,1);

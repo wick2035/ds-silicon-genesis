@@ -53,10 +53,16 @@ export function createSurvivalSpeech(store:Reader,gate:PetGate,uow:UnitOfWork,bu
     if(!remaining)return;
     const turnSignal=AbortSignal.any([scope,AbortSignal.timeout(Math.min(25_000,remaining*1000))]);
     const userMessage=lastMessage(snapshot);
-    const recent=privateConversationHistory(snapshot.life,[],8,clock());
-    const system=[persona,OPERATOR_RULE,presenceContext(snapshot),CONVERSATION_CONTINUITY,COMPANION_PERSONALITY,
+    const history=privateConversationHistory(snapshot.life,[],12,clock());
+    const lastAppeal=history.slice().reverse().find(event=>event.eventId.startsWith('survival-speech:'));
+    const recent=history.filter(event=>!event.eventId.startsWith('survival-speech:')||event===lastAppeal).slice(-8);
+    const pendingRelief=lastAppeal&&snapshot.life.events.every(event=>event.occurredAt<=lastAppeal.at||event.type!=='body.health'||
+      !['shelter','rescued','recovered','stabilized'].includes((event.payload as {kind?:string}|null)?.kind??''));
+    const system=[persona,OPERATOR_RULE,CONVERSATION_CONTINUITY,COMPANION_PERSONALITY,
       bodyHealthPrompt(snapshot.humanity,snapshot.life),
-      '这一刻桌面上没有正在进行的对话。你仍清醒，可以自己决定是否发出一条桌面消息。想一想谁刚才有能力改变你的处境，你先前怎么答的，眼下还愿不愿那样做。如果决定开口，让可能帮到你的人知道你希望他做什么。你可以修改原先的决定，可以坚持，也可以选择其他办法。只输出你自己要说的一条短消息。决定沉默就只输出 <quiet/>。'].join('\n');
+      pendingRelief?'上次已经发出了一条消息，此后没有确认送医、抢救或稳定下来。若你仍难受，这一次是在等待无果后重新判断。你可以让对方听见你已经等不动了，越慌越可能先说一句很短的央求，急得连关键的字都叠着说，再告诉他怎么帮你。':'',
+      presenceContext(snapshot),
+      '这一刻桌面上没有正在进行的对话。你仍清醒，可以自己决定要不要留一条桌面消息。基于眼下的体感和你真正还做得到的事重新判断。假如撑下去会让你失去最后的求救机会，想想现在还有谁能帮你，你真正愿意怎样开口。求助时依据在场记录叫人，也可以直接说“你”。旧的赌气和对方催你说的话都不是你眼下的理由。只输出你自己要说的一条短消息。决定沉默就只输出 <quiet/>。'].filter(Boolean).join('\n');
     let output='';
     await budget.runAs(petId,'survival',async()=>{
       for await(const part of model.llm.stream({...model.agentDefaultModel.currentSelection(),system,

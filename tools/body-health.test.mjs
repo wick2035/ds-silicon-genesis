@@ -219,6 +219,7 @@ test('one core at 20 stops work, and two zeros are required to start the coma ti
   assert.equal(f.view.collapseSeconds,900);
   f.advance(14);
   assert.equal(f.view.collapseSeconds,60);
+  assert.equal(projectBody(f.state).emotions.fear,100);
   enterBodyShelter(s,f.now);
   f.advance(1);
   assert.equal(f.view.collapseSeconds,undefined);

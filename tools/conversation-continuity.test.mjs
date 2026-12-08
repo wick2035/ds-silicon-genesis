@@ -6,6 +6,7 @@ import {CanonicalChat} from '../dist/host/chat-service.js';
 import {CanonicalMemoryRetrieval} from '../dist/host/memory-retrieval.js';
 import {recallDocuments} from '../dist/host/memory-associations.js';
 import {CompanionStore} from '../vendor/pet-plugins/behavior/core.mjs';
+import {resumeBodyClock,syncBodyExposure} from '../dist/host/body-health.js';
 
 const event=(id,type,text,seconds,extra={})=>({eventId:id,type,source:'desktop',occurredAt:new Date(Date.UTC(2026,10,15,9,7,seconds)).toISOString(),payload:{text},...extra});
 
@@ -101,6 +102,32 @@ test('ordinary chat includes interaction reactions as its own prior speech',asyn
   const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
   assert.equal(await chat.turn({petId:'main',requestId:'continuity',channel:'desktop',actorId:'dad',text:'你到底吃没吃？'},f.gate.signal),'吃完啦，还想吃而已。');
   assert.equal(calls,1);
+});
+
+test('a private follow-up during collapse sees the latest autonomous appeal as the preceding reply',async()=>{
+  const f=fixture(),now=Date.now();
+  resumeBodyClock(f.state,now);
+  f.state.humanity.health.health.heart=f.state.humanity.health.health.lungs=0;
+  for(const limb of ['leftArm','rightArm','leftLeg','rightLeg'])f.state.humanity.health.health[limb]=0;
+  syncBodyExposure(f.state,now);
+  f.state.humanity.health.collapseMs=840_000;
+  const request=event('survival-speech:1','interaction.requested','',53);
+  const earlier='我还想自己撑一会儿。',appeal='我撑不住了，你愿意帮我吗？';
+  f.state.life.events.push(request,
+    event('survival-speech:1:reply','conversation.assistant',earlier,54,{causationId:request.eventId}),
+    event('survival-speech:2','interaction.requested','',55),
+    event('survival-speech:2:reply','conversation.assistant',appeal,56,{causationId:'survival-speech:2'}));
+  const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream(o){
+    assert.equal(o.messages.at(-2).content,appeal);
+    assert.ok(!o.system.includes(earlier));
+    assert.match(o.system,/四肢都已失去活动能力/);
+    assert.match(o.system,/只剩 60 秒/);
+    assert.match(o.system,/真切的恳求/);
+    yield {type:'text',text:'我爬不动了，请你带我去医院。'};
+  }}};
+  const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
+  assert.equal(await chat.turn({petId:'main',requestId:'survival-followup',channel:'desktop',actorId:'dad',text:'怎么帮你？'},f.gate.signal),'我爬不动了，请你带我去医院。');
+  assert.ok(f.state.life.events.at(-1).payload.sourceIds.includes('survival-speech:2:reply'));
 });
 
 test('private chats recover experiences and trust context from the archive after reinitialization',async()=>{
