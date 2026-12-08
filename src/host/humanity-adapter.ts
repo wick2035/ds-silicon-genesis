@@ -5,7 +5,7 @@ import { advanceHumanity, describeHumanity, actHumanity, reactHumanity, adjustHu
 import type { CanonicalEnvelope, HumanityView, PostgresKernelStore } from '../storage/postgres.js';
 import type { BodyObservationDraft, PetGate, UnitOfWork } from '../storage/uow.js';
 import type {PrepareImpactReply} from './impact-reply.js';
-import {bodyInjuryPain,healthActionBlock,isUnconscious,recordBodyContact} from './body-health.js';
+import {adjustBodyHealth,bodyInjuryPain,healthActionBlock,isUnconscious,recordBodyContact,validateBodyHealthPatch} from './body-health.js';
 
 type Reader = Pick<PostgresKernelStore,'loadEnvelope'> & Partial<Pick<PostgresKernelStore,'loadHumanity'>>;
 type HumanState = Record<string, any>;
@@ -14,6 +14,17 @@ const clamp = (n: number) => Math.max(0, Math.min(100, n));
 const identifier = (value: string) => typeof value === 'string' && /^[a-zA-Z0-9:-]{8,140}$/.test(value);
 const humanRestChanged=(before:HumanState,after:HumanState)=>before.restingUntil!==after.restingUntil;
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+function sameAdjustmentPatch(a:Record<string,unknown>, b:Record<string,unknown>):boolean {
+  return Object.keys(a).length===Object.keys(b).length && Object.entries(b).every(([key,value])=>Object.hasOwn(a,key)&&a[key]===value);
+}
+
+function bodyAdjustmentReason(input:unknown):string {
+  if(input===undefined)return '';
+  if(typeof input!=='string'||input.trim().length>300||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(input))
+    throw Error('调整原因须在 300 字以内，且不能含控制字符');
+  return input.trim();
+}
 
 export function describeHumanitySnapshot(human:HumanState|undefined,now=Date.now()):HumanState {
   if(!human?.stats||!human?.emotions||!Number.isFinite(human.updatedAt))throw Error('生命身体状态不存在或无效');
@@ -161,9 +172,61 @@ export class CanonicalHumanityAdapter {
       state.serviceActions = {...human.serviceActions,[requestId]:result}; return {state,result};
     });
   }
-  async adjust(petId: string, patch: Record<string, number>, requestId: string, expectedRevision: number): Promise<HumanState> {
+  async adjust(petId:string, patch:unknown, requestId:string, expectedRevision:number,
+    options:{health?:unknown; reason?:unknown}={}):Promise<HumanState> {
     if(!identifier(requestId))throw Error('调整需要稳定请求标识');
-    return this.apply(petId, (human, now, draft) => { const prior=human.canonicalActions?.[requestId];if(prior){if(prior.kind!=='adjust'||!equal(prior.patch,patch))throw Error('调整标识冲突');return {state:human,result:{ok:true,state:describeHumanity(human,now),duplicate:true}};} const result = adjustHumanity(human, patch, requestId, expectedRevision, now);if(!result.ok)return {state:human,result};const stamp=new Date(now).toISOString();draft.life.events.push({eventId:'body-adjust:'+requestId,petId,type:'body.adjusted',source:'user',actorId:'dad',occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed',payload:{patch}});result.state.canonicalActions={...human.canonicalActions,[requestId]:{kind:'adjust',patch}};return {state:result.state,result}; });
+    const healthPatch=validateBodyHealthPatch(options.health);
+    const hasHealth=Object.keys(healthPatch).length>0;
+    const reason=bodyAdjustmentReason(options.reason);
+    if(hasHealth&&!reason)throw Error('请填写身体部位或器官变化的原因');
+    const stats=patch===undefined&&hasHealth?{}:patch;
+    if(!stats||typeof stats!=='object'||Array.isArray(stats))throw Error('请提交有效的身体指标');
+    const statPatch=stats as Record<string,number>;
+
+    return this.apply(petId,(human,now,draft)=>{
+      const prior=human.canonicalActions?.[requestId];
+      if(prior){
+        if(prior.kind!=='adjust'||!sameAdjustmentPatch(prior.patch??{},statPatch)||
+          !sameAdjustmentPatch(prior.health??{},healthPatch)||(prior.reason??'')!==reason)throw Error('调整标识冲突');
+        return {state:human,result:{ok:true,state:describeHumanity(human,now),duplicate:true}};
+      }
+
+      const eventId='body-adjust:'+requestId;
+      const body=hasHealth?advanceHumanity(human,now):human;
+      const healthEvents:CanonicalEnvelope['life']['events']=[];
+      const changes=hasHealth?adjustBodyHealth({petId,humanity:body,life:{events:healthEvents}},now,healthPatch,reason,eventId):[];
+      const injuryPain=changes.reduce((pain,{before,after})=>after<before?
+        Math.max(pain,before-after,after===0?90:after<=20?70:0):pain,0);
+      const appliedPatch={...statPatch};
+      if(!Object.hasOwn(statPatch,'pain')&&injuryPain>body.stats.pain)appliedPatch.pain=injuryPain;
+
+      const receipt={kind:'adjust',patch:statPatch,...(hasHealth?{health:healthPatch}:{}),...(reason?{reason}:{})};
+      if(hasHealth&&!changes.length&&!Object.keys(statPatch).length){
+        if(expectedRevision!==(human.adjustmentRevision||0))throw Error('另一处已经调整了状态，请读取当前值后再试');
+        body.canonicalActions={...human.canonicalActions,[requestId]:receipt};
+        draft.life.events.push(...healthEvents);
+        return {state:body,result:{ok:true,changed:false,message:'没有需要保存的身体调整',state:describeHumanity(body,now)}};
+      }
+      const result=adjustHumanity(body,appliedPatch,requestId,expectedRevision,now,{knownCause:!!reason,healthChanges:changes.length>0});
+      if(!result.ok)return {state:human,result:{...result,state:describeHumanity(human,now)}};
+      result.state.canonicalActions={...human.canonicalActions,[requestId]:receipt};
+      if(!result.changed&&reason){
+        draft.life.events.push(...healthEvents);
+        return {state:result.state,result:{...result,message:'没有需要保存的身体调整'}};
+      }
+
+      const stamp=new Date(now).toISOString();
+      const readings=changes.map(({label,before,after})=>label+' '+Math.round(before*100)/100+' → '+after).join('、');
+      const pain=result.state.stats.pain as number;
+      const description=reason?reason+(readings?'。'+readings:'')+
+        (pain>body.stats.pain?'。当时的痛苦度升到 '+Math.round(pain):''):undefined;
+      draft.life.events.push({eventId,petId,type:'body.adjusted',source:'user',actorId:'dad',occurredAt:stamp,receivedAt:stamp,
+        evidenceLevel:'observed',payload:{patch:appliedPatch,...(changes.length?{health:changes}:{}),...(description?{reason,description,pain}:{})}},
+        ...healthEvents);
+      if(description)draft.life.memories.push({id:'body-experience:'+requestId,kind:'autobiographical',content:description,
+        sourceIds:[eventId],evidenceLevel:'observed',valid:true,createdAt:stamp});
+      return {state:result.state,result:{...result,...(description?{message:'身体调整与经历已保存'}:{})}};
+    });
   }
   async painThought(petId: string, collisionAt: number, interactionAt: number, thought: string, cryingUntil: number): Promise<HumanState | null> {
     if (typeof thought !== 'string' || thought.length > 2000) throw new Error('身体感受无效');

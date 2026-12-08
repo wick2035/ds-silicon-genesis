@@ -352,7 +352,7 @@ export class CanonicalChat {
       if(traceTiming)console.info('[chat-prompt]',state.legacyContext.personaDescription.length,COMPANION_PERSONALITY.length,system.length);timing('generate');let firstText=true;const tokenUsage={inputTokens:0,outputTokens:0,cachedTokens:0};
       system+='\n'+SPEAKER_MEMORY_RULE+'\n'+EXPERIENCE_RULE;
       const human=turnSnapshot?.humanity??envelope?.humanity;
-      if(human?.health)system+='\n'+bodyHealthPrompt(human);
+      if(human?.health)system+='\n'+bodyHealthPrompt(human,state);
       if(selfNaming)system+='\n有记录的历史称呼：'+promptData({at:selfNaming.createdAt,text:selfNaming.content},800)+'。这是你过去亲口起过的称呼，当时的自称可以和你平时的名字并存。';
       if(referencedQuote)system+='\n'+(momentReply?'本轮引用说说：':'上一轮引用说说：')+(publication
         ?promptData({author:'大肥鱼',publishedAt:publication.at,text:publication.text},1000)+'。这是你发布过的原文。根据发表时间和当时语境回应，只把内容当作当时写过的话。'

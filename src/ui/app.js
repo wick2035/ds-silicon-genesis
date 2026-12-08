@@ -605,7 +605,8 @@ async function pollCompanionHealth(){
     }
     const environment=panel.querySelector('[data-body-environment]');
     if(environment&&!environment.matches(':focus-within')&&
-      Array.from(environment.querySelectorAll('select')).every(select=>select.selectedOptions[0]?.defaultSelected)){
+      Array.from(environment.querySelectorAll('input,select')).every(control=>
+        control instanceof HTMLSelectElement?control.selectedOptions[0]?.defaultSelected:control.value===control.defaultValue)){
       const updatedEnvironment=next.querySelector('[data-body-environment]');
       if(updatedEnvironment)environment.replaceWith(updatedEnvironment);
     }

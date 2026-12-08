@@ -24,7 +24,7 @@ export function createCompanionManagement(adapter:Adapter, domain:LegacyDomain, 
       signal.throwIfAborted();
       if(!envelope)throw Error('生命状态不存在');
       const body=describeHumanitySnapshot(envelope.humanity),p=envelope.legacy as Obj;
-      return {body:{stats:body.stats,adjustmentRevision:body.adjustmentRevision,health:bodyHealthView(envelope.humanity)},config:p.config,...projectCompanionDetails(p),wishes:p.wishes,diaries:p.diaries,persona:p.growth?.persona,diaryRevisionGuard:true};
+      return {body:{stats:body.stats,adjustmentRevision:body.adjustmentRevision,adjustmentReasons:true,health:bodyHealthView(envelope.humanity)},config:p.config,...projectCompanionDetails(p),wishes:p.wishes,diaries:p.diaries,persona:p.growth?.persona,diaryRevisionGuard:true};
     },
     async write(id:string,input:Obj,signal:AbortSignal) {
       if(typeof input.requestId!=='string'||!/^[A-Za-z0-9-]{16,80}$/.test(input.requestId))throw Error('操作标识无效');
@@ -42,7 +42,7 @@ export function createCompanionManagement(adapter:Adapter, domain:LegacyDomain, 
       if(operation==='job'&&!['diary','reflect','explore'].includes(payload.kind))throw Error('整理任务无效');
       if(operation==='growth'&&!['freeze','rollback'].includes(payload.action))throw Error('成长操作无效');
       const result=await call(paths[operation]+'?view=receipt','POST',payload,signal);
-      return {message:result.text || result.result?.message || (result.pending?'请求已提交，等待执行回执':'操作已保存'),pending:!!result.pending || result.result?.status==='pending'};
+      return {message:result.text || result.result?.message || result.message || (result.pending?'请求已提交，等待执行回执':'操作已保存'),pending:!!result.pending || result.result?.status==='pending'};
     }
   };
 }

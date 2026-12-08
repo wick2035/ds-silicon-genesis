@@ -26,7 +26,7 @@ const careOptions=(choices,selected)=>Object.entries(choices).map(([id,label])=>
 
 export function renderBodyHealth(health,detailed=false){
   if(!health)return '';
-  const {status,label,warmth,moisture,feel,wetness,reasons=[],sheltered,settings}=health;
+  const {status,label,warmth,moisture,feel,wetness,humidity,reasons=[],symptoms=[],sheltered,settings}=health;
   const needsCare=status==='warning'||status==='critical';
   const detail=status==='unconscious'?'她会等你回来，随时可以抢救。':
     health.collapseSeconds!==undefined?`多个核心器官已衰竭，约 ${Math.max(1,Math.ceil(health.collapseSeconds/60))} 分钟后昏迷。`:
@@ -37,19 +37,23 @@ export function renderBodyHealth(health,detailed=false){
     status==='stable'&&sheltered?'<button class="secondary" type="button" data-body-operation="body-shelter" data-sheltered="false">结束休养</button>':'';
   const summary=`<div class="body-health-summary">
     <div class="body-health-state"><span class="body-health-label">${esc(label)}</span><span>${esc(health.exposure)}</span></div>
-    <dl class="body-health-senses"><div><dt>冷热</dt><dd>${esc(warmth)} <span>${esc(feel)}°C 体感</span></dd></div><div><dt>干湿</dt><dd>${esc(moisture)} <span>${esc(wetness)} / 100</span></dd></div></dl>
+    <dl class="body-health-senses"><div><dt>冷热</dt><dd>${esc(warmth)} <span>${esc(feel)}°C 体感</span></dd></div><div><dt>干湿</dt><dd>${esc(moisture)} <span>体表 ${esc(wetness)} / 100</span>${Number.isFinite(humidity)?`<span>空气 ${esc(humidity)}%</span>`:''}</dd></div></dl>
   </div>`;
-  const alert=detail||reasons.length||button?`<div class="body-health-alert"><div>${reasons.length?`<p>${reasons.map(esc).join('、')}</p>`:''}${detail?`<p>${esc(detail)}</p>`:''}</div>${button}</div>`:'';
+  const alert=detail||reasons.length||symptoms.length||button?`<div class="body-health-alert"><div>${reasons.length?`<p>${reasons.map(esc).join('、')}</p>`:''}${symptoms.length?`<p>${symptoms.map(esc).join('、')}</p>`:''}${detail?`<p>${esc(detail)}</p>`:''}</div>${button}</div>`:'';
   const list=(title,items)=>`<section class="body-health-table"><h3>${title}</h3><ul>${items.map(part=>{
     const value=Math.max(0,Math.min(100,Number(part.value)||0));
     return `<li data-grade="${bodyGrades[part.grade]||'well'}"><div class="body-health-part"><strong>${esc(part.label)}</strong><span>${esc(part.grade)}</span><b>${value}<small> / 100</small></b></div>
       <meter aria-label="${esc(part.label)}健康值" min="0" max="100" value="${value}"></meter>
       <p>今日最低 ${esc(part.low)}${part.cause?` · 最近受伤 ${esc(part.cause)}`:''}</p></li>`;
   }).join('')}</ul></section>`;
+  const numericEnvironment=Number.isFinite(settings?.temperature)&&Number.isFinite(settings?.humidity);
   const environment=detailed&&settings?`<form class="body-health-environment" data-body-environment data-revision="${esc(settings.revision)}">
     <div><h3>桌面环境</h3>${sheltered?'<p>设置会在结束休养后生效。</p>':health.exposure!=='桌面环境'?'<p>设置会在她回到桌面后生效。</p>':''}</div>
-    <label>温度<select name="temperature">${careOptions(temperatureChoices,settings.temperature)}</select></label>
-    <label>湿度<select name="humidity">${careOptions(humidityChoices,settings.humidity)}</select></label>
+    ${numericEnvironment?`
+      <label>温度（°C）<input name="temperature" type="number" min="-100" max="100" step="any" value="${esc(settings.temperature)}" required></label>
+      <label>空气湿度（%）<input name="humidity" type="number" min="0" max="100" step="any" value="${esc(settings.humidity)}" required></label>`:
+      `<label>温度<select name="temperature">${careOptions(temperatureChoices,settings.temperature)}</select></label>
+      <label>空气湿度<select name="humidity">${careOptions(humidityChoices,settings.humidity)}</select></label>`}
     <button type="submit" class="secondary">保存环境</button>
   </form>`:'';
   return `<div class="body-health" data-body-health data-health-status="${esc(status)}">
@@ -96,9 +100,13 @@ export function installBodyHealth(view,reload){
     const form=event.target;
     if(!form.hasAttribute('data-body-environment'))return;
     event.preventDefault();
-    const fields=new FormData(form);
-    void send(form.closest('[data-body-health]'),event.submitter||form.querySelector('button'),
-      {operation:'body-environment',temperature:fields.get('temperature'),humidity:fields.get('humidity'),expectedRevision:Number(form.dataset.revision)});
+    const temperature=form.elements.temperature,humidity=form.elements.humidity;
+    void send(form.closest('[data-body-health]'),event.submitter||form.querySelector('button'),{
+      operation:'body-environment',
+      temperature:temperature.type==='number'?temperature.valueAsNumber:temperature.value,
+      humidity:humidity.type==='number'?humidity.valueAsNumber:humidity.value,
+      expectedRevision:Number(form.dataset.revision)
+    });
   });
 }
 const status=s=>({pending:'待处理',granted:'已授权',deferred:'暂缓',denied:'已拒绝',revoked:'已撤销',dismissed:'已取消',done:'已完成'}[s]||s||'待处理');
@@ -122,9 +130,22 @@ export function renderCompanion(data,fold){
   const wishes=Array.isArray(w)?w.slice().reverse().map(x=>`<article class="companion-item"><div><strong>${esc(x.topic)}</strong><span class="tag">${esc(status(x.status))}</span></div><p>${esc(a[x.ability]?.title||x.ability||'探索')}</p>${x.status==='pending'?`<div class="entry-actions">${button('explore',x.id,'开始探索')}${button('dismiss',x.id,'取消念想')}</div>`:''}</article>`).join(''):'';
   const entries=Object.entries(diaries).sort(([a],[b])=>b.localeCompare(a)).map(([day,d])=>`<details class="diary-entry" data-disclosure="diary-${esc(day)}"><summary>${esc(day)}</summary><form data-companion-form="diary" data-date="${esc(day)}"><textarea name="text" maxlength="5000" required>${esc(d.text||'')}</textarea><div class="entry-actions"><button class="primary" type="submit">保存日记</button>${button('delete-diary',day,'删除日记')}</div></form></details>`).join('');
   const versions=(persona.versions||[]).filter(v=>!v.reverted).slice().reverse().map(v=>`<article class="companion-item"><div><strong>${esc(v.reason||'人格变化')}</strong>${button('rollback',v.id,'回退至此之前')}</div></article>`).join('');
-  const bodyAdjustment=`<form data-companion-form="body">
-    <p class="card-sub">仅保存改动的指标。身体状态仍会自然变化。</p>
-    <div class="companion-fields">${Object.entries(stats).map(([k,l])=>field(k,l,Math.round(h.stats?.[k]??0),0,100)).join('')}</div>
+  const adjustmentGroup=(title,items)=>items?.length?`<div class="health-adjustment-group">
+    <h3>${title}</h3>
+    <div class="companion-fields">${items.map(item=>field('health.'+item.id,item.label,item.value,0,100)).join('')}</div>
+  </div>`:'';
+  const bodyAdjustment=`<form data-companion-form="body" class="body-adjustment">
+    <p class="card-sub">仅保存改动的数值。身体状态仍会自然变化。</p>
+    <h3>身体指标</h3>
+    <div class="companion-fields">${Object.entries(stats).map(([k,l])=>field(k,l,Math.max(0,Math.min(100,Math.round(h.stats?.[k]??0))),0,100)).join('')}</div>
+    ${h.adjustmentReasons?`<div class="health-adjustment-groups">
+      ${adjustmentGroup('身体部位',h.health?.parts)}
+      ${adjustmentGroup('主要器官',h.health?.organs)}
+    </div>
+    <label class="companion-text-label body-adjustment-cause">调整原因
+      <textarea name="reason" maxlength="300" rows="3" aria-describedby="body-adjustment-cause-hint" placeholder="写下这次身体变化是怎么发生的"></textarea>
+      <span id="body-adjustment-cause-hint">调整部位或器官时需要填写。大肥鱼会记得这次经历。</span>
+    </label>`:''}
     <div class="actions"><button class="primary">保存身体调整</button></div>
   </form>`;
   const diary=`<p class="card-sub">手动整理需要真实经历和可用模型，可能消耗模拟饭钱。</p>
@@ -255,7 +276,30 @@ export function installCompanion(view,reload,isActive){
     if(input)void send(input,b);
   });
   view.addEventListener('submit',event=>{const f=event.target,kind=f.dataset.companionForm;if(!kind||!isActive())return;event.preventDefault();if(view.hasAttribute('data-stale'))return;if(!f.reportValidity())return;const data=new FormData(f),button=f.querySelector('button[type="submit"],button:not([type])');let input;
-    if(kind==='body'){const changed={};for(const key of Object.keys(stats)){const value=Number(data.get(key));if(value!==Math.round(snapshot.body?.stats?.[key]??0))changed[key]=value;}if(!Object.keys(changed).length){latest=undefined;show(button.textContent,'没有需要保存的身体调整','done');return}input={operation:'adjust',stats:changed,expectedRevision:snapshot.body?.adjustmentRevision||0};}
+    if(kind==='body'){
+      const changed={},health={};
+      for(const field of f.querySelectorAll('input[type="number"]')){
+        const value=field.valueAsNumber;
+        if(value===Number(field.defaultValue))continue;
+        if(field.name.startsWith('health.'))health[field.name.slice('health.'.length)]=value;
+        else changed[field.name]=value;
+      }
+      const hasHealth=Object.keys(health).length>0;
+      if(!hasHealth&&!Object.keys(changed).length){
+        latest=undefined;
+        show(button.textContent,'没有需要保存的身体调整','done');
+        return;
+      }
+      const reason=String(data.get('reason')??'').trim();
+      if(hasHealth&&!reason){
+        latest=undefined;
+        f.elements.reason.focus();
+        show(button.textContent,'请填写身体部位或器官变化的原因','error');
+        return;
+      }
+      input={operation:'adjust',stats:changed,expectedRevision:snapshot.body?.adjustmentRevision||0,
+        ...(hasHealth?{health}:{}),...(reason?{reason}:{})};
+    }
     else if(kind==='config'){input={operation:'config',intelligenceEnabled:data.has('intelligenceEnabled'),diaryEnabled:data.has('diaryEnabled'),intelligence:Number(data.get('intelligence')),riceAppeal:Number(data.get('riceAppeal')),exploration:{dailyRuns:Number(data.get('exploration.dailyRuns')),dailySearches:Number(data.get('exploration.dailySearches')),dailyModelCalls:Number(data.get('exploration.dailyModelCalls'))},learning:{dailyModelCalls:Number(data.get('learning.dailyModelCalls'))},begging:{minRounds:Number(data.get('begging.minRounds')),maxRounds:Number(data.get('begging.maxRounds')),intervalMinutes:Number(data.get('begging.intervalMinutes')),hourlyMax:Number(data.get('begging.hourlyMax'))}};}
     else if(kind==='wish')input={operation:'wish',action:'add',topic:data.get('topic'),ability:data.get('ability')};
     else if(kind==='memory')input={operation:'memory',action:'add',text:data.get('text')};

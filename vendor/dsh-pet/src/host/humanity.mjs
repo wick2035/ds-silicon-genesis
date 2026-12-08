@@ -310,7 +310,7 @@ export function describeHumanity(s, now = Date.now()) {
   else if (s.emotions.joy > 65) { mood = '尾巴翘起来了'; thought = s.lastThought; action = '一起玩'; }
   else if (s.emotions.fear > 35) { mood = '有点不安'; thought = '爸爸，先别甩我，坐一会儿'; action = '照料一下'; }
   const sudden = s.bodyAdjustments?.at(-1);
-  if (!resting && sudden?.noticeable && now >= sudden.at && now - sudden.at < 90000)
+  if (!resting && sudden?.noticeable && !sudden.knownCause && now >= sudden.at && now - sudden.at < 90000)
     thought = (sudden.aware ? '咦，' : '睡醒怎么不一样了……') + sudden.sensation.split('；')[0] + '，怎么回事呀？';
   const dominant = Object.entries(s.emotions).sort((a, z) => z[1] - a[1])[0];
   return { ...s, desires, mood, thought, suggestion: action, resting, dominant: HUMAN_EMOTIONS[dominant[0]],
@@ -460,7 +460,7 @@ export function humanityPrompt(state, now = Date.now()) {
 
 // Operator receipts stay local. Only experienced changes enter character context.
 export function suddenBodyPrompt(s, now = Date.now()) {
-  const changes = (s.bodyAdjustments || []).filter(c => c.noticeable && now >= c.at && now - c.at < 10 * 60000).slice(-4);
+  const changes = (s.bodyAdjustments || []).filter(c => c.noticeable && !c.knownCause && now >= c.at && now - c.at < 10 * 60000).slice(-4);
   if (!changes.length) return '';
   const latest = changes.at(-1);
   return '\n【身体忽然变了，起因未知】' + changes.map(c => c.sensation).join('；') +
@@ -489,10 +489,10 @@ function bodySensation(key, before, after) {
     '刚才' + BODY_FEELINGS[key][band(before)] + '，现在忽然' + BODY_FEELINGS[key][band(after)];
 }
 
-export function adjustHumanity(input, patch, requestId, expectedRevision, now = Date.now()) {
+export function adjustHumanity(input, patch, requestId, expectedRevision, now = Date.now(), { knownCause = false, healthChanges = false } = {}) {
   const s = advanceHumanity(input, now);
   const fail = (reason, message) => ({ ok: false, reason, message, state: describeHumanity(s, now) });
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length ||
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch) || (!healthChanges && !Object.keys(patch).length) ||
     Object.entries(patch).some(([k, v]) => !Object.hasOwn(HUMAN_STATS, k) || !Number.isFinite(v) || v < 0 || v > 100) ||
     typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{16,80}$/.test(requestId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
     return fail('bad-request', '请提交有效的身体指标，数值须在 0–100 之间');
@@ -517,15 +517,15 @@ export function adjustHumanity(input, patch, requestId, expectedRevision, now = 
   }
   const noticeable = sensations.length > 0, sensation = sensations.join('；');
   const aware = !describeHumanity(input, now).resting;
-  const receipt = { id: requestId, at: now, source: 'manual-state-adjustment', patch: { ...patch }, before, after, noticeable, sensation, aware };
+  const receipt = { id: requestId, at: now, source: 'manual-state-adjustment', patch: { ...patch }, before, after, noticeable, sensation, aware, ...(knownCause ? { knownCause } : {}) };
   s.bodyAdjustments = [...(s.bodyAdjustments || []), receipt].slice(-64);
   s.adjustmentRevision = (s.adjustmentRevision || 0) + 1;
-  if (noticeable) {
+  if (noticeable && !knownCause) {
     s.memories.unshift({ ts: now, text: '身体出现了一阵起因未知的变化：' + sensation });
     s.memories = s.memories.slice(0, 32);
   }
   reconcileHumanity(s);
-  return { ok: true, changed: Object.keys(after).length > 0, noticeable, sensation, aware, state: describeHumanity(s, now) };
+  return { ok: true, changed: healthChanges || Object.keys(after).length > 0, noticeable, sensation, aware, state: describeHumanity(s, now) };
 }
 
 export function createHumanityStore(file, clock = Date.now) {

@@ -91,6 +91,63 @@ test('thermal damage requires five minutes, and the lease never replays offline 
   assert.equal(bodyHealthView(reload.humanity,restartAt+minute).organs[1].value,90);
 });
 
+test('numeric exposure supports old presets and distinguishes extreme cold from extreme heat',()=>{
+  const old=fixture();
+  old.state.humanity.health.settings={temperature:'cool',humidity:'humid',revision:4};
+  syncBodyExposure(old.state,old.now);
+  assert.deepEqual(old.view.settings,{temperature:14,humidity:85,revision:4});
+
+  const cold=fixture(), hot=fixture();
+  configureBodyEnvironment(cold.state,cold.now,{temperature:-100,humidity:0,expectedRevision:0});
+  configureBodyEnvironment(hot.state,hot.now,{temperature:100,humidity:100,expectedRevision:0});
+  assert.equal(cold.view.warmth,'极寒');
+  assert.equal(cold.view.status,'warning');
+  assert.equal(cold.view.humidity,0);
+  assert.match(cold.view.symptoms.join('、'),/发麻/);
+  assert.equal(hot.view.warmth,'极热');
+  assert.equal(hot.view.status,'warning');
+  assert.equal(hot.view.humidity,100);
+  assert.match(hot.view.symptoms.join('、'),/口渴|头晕/);
+  assert.equal(hot.view.wetness,0);
+  const hydration=hot.state.humanity.stats.hydration, stamina=cold.state.humanity.stats.stamina;
+  cold.advance(1);
+  hot.advance(1);
+  assert.ok(cold.view.parts.find(p=>p.id==='tail').value<100);
+  assert.ok(cold.state.humanity.stats.stamina<stamina);
+  assert.ok(cold.state.humanity.stats.pain>0);
+  assert.ok(hot.view.organs.find(p=>p.id==='kidneys').value<100);
+  assert.ok(hot.state.humanity.stats.hydration<hydration);
+
+  configureBodyEnvironment(cold.state,cold.now,{temperature:22.5,humidity:62.5,expectedRevision:1});
+  assert.deepEqual(cold.view.settings,{temperature:22.5,humidity:62.5,revision:2});
+  for(const patch of [{temperature:-101},{temperature:101},{humidity:-1},{humidity:101}]){
+    assert.throws(()=>configureBodyEnvironment(cold.state,cold.now,{temperature:23,humidity:50,expectedRevision:2,...patch}),/温度|湿度/);
+  }
+});
+
+test('rain wets the surface gradually and high humidity slows drying',()=>{
+  const dry=fixture(), humid=fixture();
+  for(const f of [dry,humid]){
+    f.state.legacy.farm.day.weather='heavy-rain';
+    f.state.legacy.farmVisit={id:'rain'};
+    syncBodyExposure(f.state,f.now);
+    assert.equal(f.view.humidity,100);
+    assert.equal(f.view.wetness,0);
+    f.advance(2);
+    assert.equal(f.view.wetness,40);
+    f.advance(2);
+    assert.equal(f.view.moisture,'湿透');
+    assert.equal(f.view.wetness,80);
+    assert.ok(f.view.feel<f.view.ambient);
+    delete f.state.legacy.farmVisit;
+    configureBodyEnvironment(f.state,f.now,{temperature:23,humidity:f===dry?0:100,expectedRevision:0});
+    f.advance(2);
+  }
+  assert.ok(dry.view.wetness<humid.view.wetness);
+  assert.equal(dry.view.humidity,0);
+  assert.equal(humid.view.humidity,100);
+});
+
 test('contact is directional and tracked once at the trusted observation boundary',async()=>{
   const f=fixture(), observer={};
   const human=new CanonicalHumanityAdapter({loadEnvelope:async()=>f.state},f.uow,gate,{},observer,()=>f.now);

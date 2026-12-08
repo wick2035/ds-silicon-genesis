@@ -98,7 +98,7 @@ export function createLegacyRequestAdapter({store,gate,domain,humanity,resolvePe
         if(!service)return json({ok:false,message:'生活服务尚未接入'},503);return json(await service(petId,input));
       }
       if(path==='humanity/care')result=await humanity.act(petId,input.action,requestId);
-      else if(path==='humanity/adjust')result=await humanity.adjust(petId,input.stats,requestId,input.expectedRevision);
+      else if(path==='humanity/adjust')result=await humanity.adjust(petId,input.stats,requestId,input.expectedRevision,{health:input.health,reason:input.reason});
       else if(path==='humanity/companion/wallet')result=await domain.wallet(petId,requestId,input);
       else if(path==='humanity/companion/config')result=await domain.configure(petId,requestId,input);
       else if(path==='humanity/companion/ability')result=await domain.grant(petId,requestId,input.ability,input.action);

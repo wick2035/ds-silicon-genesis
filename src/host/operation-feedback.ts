@@ -34,6 +34,7 @@ export function eventFeedback(event:Event,state:CanonicalEnvelope):string|undefi
 
 function describeFeedback(event:Event,state:CanonicalEnvelope):string|undefined {
   const p=event.payload as any;
+  if(event.type==='body.adjusted'&&typeof p?.reason==='string')return '身体调整与经历已保存。';
   if(['rice.cooking','rice.ready','rice.taken','rice.reminded','interaction.farm'].includes(event.type))return typeof p?.description==='string'?p.description:undefined;
   if(['action.receipt','action.reconciled'].includes(event.type))return typeof p?.feedback==='string'?p.feedback:undefined;
   if((event.type==='interaction.worksite'||event.type==='farm.weather'&&event.roleplayActor==='gpt'))return typeof p?.description==='string'?p.description:undefined;

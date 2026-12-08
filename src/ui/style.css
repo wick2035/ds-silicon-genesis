@@ -246,8 +246,8 @@ dialog{border:0;border-radius:20px;padding:28px;width:min(520px,calc(100vw - 40p
 .body-health-environment>div{align-self:center;flex:1 1 180px}
 .body-health-environment p{margin:4px 0 0;font-size:12px;color:#466478;line-height:1.6}
 .body-health-environment label{display:grid;gap:5px;color:#23465e;font-size:12px;font-weight:600;min-width:116px}
-.body-health-environment select,.body-health-environment button{min-height:40px}
-.body-health-environment select{padding:7px 10px;border:1px solid #bdd4e1;border-radius:8px;background:#fbfdff;color:#23465e}
+.body-health-environment :is(select,input,button){min-height:40px}
+.body-health-environment :is(select,input){min-inline-size:0;inline-size:116px;padding:7px 10px;border:1px solid #bdd4e1;border-radius:8px;background:#fbfdff;color:#23465e}
 @media(max-width:640px){
   .body-health-detail,.body-health-summary{grid-template-columns:1fr}
   .body-health-summary{gap:10px;padding:13px}
@@ -255,7 +255,7 @@ dialog{border:0;border-radius:20px;padding:28px;width:min(520px,calc(100vw - 40p
   .body-health-alert{align-items:flex-start;flex-wrap:wrap}
   .body-health-part{gap:7px}
   .body-health-environment label{flex:1 0 116px}
-  .body-health-environment button{width:100%}
+  .body-health-environment :is(select,input,button){width:100%}
 }
 
 
@@ -316,7 +316,7 @@ main { flex: 1 1 auto; }
 }
 .toolbar-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 16px; }
 .toolbar-context #updated { color: var(--life-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.life-toolbar .header-actions { flex-wrap: wrap; gap: 6px; }
+.life-toolbar .header-actions { flex-wrap: wrap; gap: 8px; }
 .life-toolbar .secondary { min-block-size: 36px; padding-inline: 11px; white-space: nowrap; }
 .life-toolbar #close-life { background: transparent; color: var(--life-muted); }
 .life-toolbar #close-life:hover { background: #eef4f8; color: var(--life-ink); }
@@ -446,6 +446,13 @@ main { flex: 1 1 auto; }
 .disclosure-body .spirit-adjust { padding-block-start: 0; border-block-start: 0; }
 .finance-work .disclosure { margin-block-start: 10px; background: #f9fcfe; }
 .companion-care .care-actions { margin-block-start: 10px; }
+.body-adjustment h3 { margin: 14px 0 8px; font-size: 14px; }
+.body-adjustment .companion-fields { margin-block-start: 0; }
+.health-adjustment-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; }
+.health-adjustment-group .companion-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 88px), 1fr)); }
+.body-adjustment-cause { display: grid; gap: 8px; margin-block-start: 16px; }
+.body-adjustment-cause textarea { min-block-size: 76px; }
+.body-adjustment-cause span { color: var(--life-muted); font-weight: 400; }
 .companion-options { display: flex; flex-wrap: wrap; gap: 6px 20px; }
 .companion-grid [data-companion-form=config] h3 { font-size: 14px; margin-block-end: 8px; }
 .companion-persona { margin-block: 14px; }
@@ -542,7 +549,7 @@ main { flex: 1 1 auto; }
   .current-metric-group + .current-metric-group { padding-inline-start: 10px; }
   .current-metric-group h2 { margin-block-end: 8px; }
   .current-metrics .body-metrics, .emotion-list { gap: 8px; }
-  .current-activity, .finance-work { grid-template-columns: minmax(0, 1fr); }
+  .current-activity, .finance-work, .health-adjustment-groups { grid-template-columns: minmax(0, 1fr); }
   .current-rest .spirit-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .finance-wallet .finance-balance {
     display: grid;
