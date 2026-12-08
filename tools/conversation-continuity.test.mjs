@@ -111,7 +111,7 @@ test('private chats recover experiences and trust context from the archive after
     const qq=event('chat-user:qq-world','conversation.user','(爸爸把你扶起来)',51,{source:'qq-c2c',actorId:'dad'});
     events.push(desktop,qq,
       event('impact:world','body.observed','',51,{source:'helper',actorId:'dad',roleplayActor:'gpt',evidenceLevel:'observed',
-        payload:{event:'collision',feeling:'撞疼了'}}),
+        payload:{event:'collision',feeling:'撞疼了',relationshipImpact:true}}),
       event('chat-user:ignored-group','conversation.user','（群聊内容）',52,{source:'qq-group',actorId:'dad'}),
       event('chat-user:deleted-world','conversation.user','（已删除的记录）',53,{actorId:'dad'}),
       event('chat-user:invalid-qq','conversation.user','（来源无效）',54,{source:'qq-c2c',actorId:'dad',payload:{text:'（来源无效）',sourceIds:['removed-ingress']}}));

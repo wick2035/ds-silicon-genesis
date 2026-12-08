@@ -108,11 +108,12 @@ export class CanonicalHumanityAdapter {
       const state = reactHumanity(human, event, now, detail);
       const stamp=new Date(now).toISOString(), actor=['knock','impact'].includes(event) || ['user-throw','user-drag'].includes((detail as any)?.origin)?'dad':undefined;
       const collisionHurt=event==='collision' && state.collision?.at===now && human.collision?.at!==now;
-      const payload:{event:string;detail:unknown;impactReply?:true;feeling?:string}={event,detail,...(collisionHurt?{feeling:'撞疼了'}:{})};
+      const payload:{event:string;detail:unknown;impactReply?:true;feeling?:string;relationshipImpact?:true}={event,detail,...(collisionHurt?{feeling:'撞疼了'}:{})};
       const observation={eventId:'body-observation:'+requestId,petId,type:'body.observed',source:'helper',...(actor?{actorId:actor,...operatorFields(operatorMode(draft))}:{}),occurredAt:stamp,receivedAt:stamp,evidenceLevel:'observed' as const,payload};
       draft.life.events.push(observation);
       const hit=state.cooldowns?.['event-'+event]>now && state.cooldowns?.['event-'+event]!==human.cooldowns?.['event-'+event];
       if(hit && (event==='knock'||event==='collision')){
+        if(actor && (event==='knock'||collisionHurt))payload.relationshipImpact=true;
         const contact={...draft,humanity:state};
         recordBodyContact(contact,now,event,detail,observation.eventId);
       }

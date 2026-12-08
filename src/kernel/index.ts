@@ -71,6 +71,10 @@ function validateEvent(event: LifeEvent): void {
   assert(validDate(event.occurredAt) && validDate(event.receivedAt), 'Invalid event time');
   assert(['observed', 'verified', 'reported', 'inferred', 'fictional'].includes(event.evidenceLevel), 'Invalid evidence level');
 }
+export function validRelationshipTrust(value:unknown):value is number {
+  return typeof value==='number' && Number.isFinite(value) && value>=0 && value<=100;
+}
+
 /** Recompute from observed evidence so deleted sources cannot keep affecting trust. */
 export function rebuildRelationships(state: Pick<LifeState,'events'|'invalidSources'|'relationships'>): void {
   const result: Record<string, Relationship> = Object.create(null);
@@ -78,16 +82,21 @@ export function rebuildRelationships(state: Pick<LifeState,'events'|'invalidSour
   const active = (id:string) => !Object.prototype.hasOwnProperty.call(state.invalidSources,id);
   for (const event of [...state.events].sort((a,b) => Date.parse(a.occurredAt)-Date.parse(b.occurredAt))) {
     if (!active(event.eventId) || !['observed','verified'].includes(event.evidenceLevel)) continue;
-    const p = (event.payload ?? {}) as {personId?:unknown;trustDelta?:unknown;familiarityDelta?:unknown;
-      amount?:unknown;outstanding?:unknown;event?:unknown;feeling?:unknown};
-    const person = event.type === 'relationship.feedback' ? p.personId : event.roleplayActor==='gpt' ? 'gpt' : event.actorId;
+    const p = (event.payload ?? {}) as {personId?:unknown;trust?:unknown;trustDelta?:unknown;familiarityDelta?:unknown;
+      amount?:unknown;outstanding?:unknown;relationshipImpact?:unknown};
+    const correction=event.type==='management.relationship-trust' && event.source==='user';
+    const person = correction || event.type === 'relationship.feedback' ? p.personId : event.roleplayActor==='gpt' ? 'gpt' : event.actorId;
     if (!nonempty(person)) continue;
     let trust=0, familiarity=0;
-    if (event.type === 'relationship.feedback') {
+    let correctedTrust:number|undefined;
+    if (correction) {
+      if (!validRelationshipTrust(p.trust)) continue;
+      correctedTrust=p.trust;
+    } else if (event.type === 'relationship.feedback') {
       trust = typeof p.trustDelta === 'number' && Number.isFinite(p.trustDelta) ? Math.max(-10, Math.min(10,p.trustDelta)) : 0;
       familiarity = typeof p.familiarityDelta === 'number' && Number.isFinite(p.familiarityDelta) ? Math.max(-5, Math.min(5,p.familiarityDelta)) : 0;
-    } else if (event.type==='body.observed' && event.source==='helper' &&
-      (p.event==='knock'||p.event==='collision'&&p.feeling==='撞疼了')) {
+    } else if (event.type==='body.observed' && event.source==='helper' && p.relationshipImpact===true) {
+      // Generic observations saved before relationship scoring carry no penalty.
       const at=Date.parse(event.occurredAt);
       if(!Number.isFinite(at)||at-(lastImpact.get(person)??-Infinity)<10*60_000)continue;
       lastImpact.set(person,at);
@@ -99,7 +108,7 @@ export function rebuildRelationships(state: Pick<LifeState,'events'|'invalidSour
     else if (event.type === 'social.labor.payment') { familiarity=.5; if (typeof p.amount==='number' && p.amount>0) trust=1; }
     else if (event.type !== 'social.labor.unpaid') continue;
     const rel = result[person] ?? {personId:person,trust:50,familiarity:0,sourceIds:[],openCommitments:0,outstandingWages:0};
-    rel.trust=clamp(rel.trust+trust); rel.familiarity=clamp(rel.familiarity+familiarity);
+    rel.trust=correctedTrust??clamp(rel.trust+trust); rel.familiarity=clamp(rel.familiarity+familiarity);
     if (event.type === 'social.labor.confirmed') rel.openCommitments=(rel.openCommitments ?? 0)+1;
     if ((event.type === 'social.labor.payment' || event.type === 'social.labor.unpaid') && typeof p.outstanding==='number' && Number.isFinite(p.outstanding) && p.outstanding>=0) {
       rel.outstandingWages=p.outstanding;

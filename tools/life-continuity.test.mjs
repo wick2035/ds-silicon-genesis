@@ -4,6 +4,7 @@ import {createInitialState,invalidateDependents,rebuildRelationships} from '../d
 import {completeReceiptGoals,practiceGoalFor} from '../dist/kernel/goal-lifecycle.js';
 import {experienceProvenance} from '../dist/kernel/experience-provenance.js';
 import {createDevelopment} from '../dist/host/development.js';
+import {createLifeApi,createLifeManagement} from '../dist/host/life-api.js';
 import {developmentMaterial} from '../dist/host/development-material.js';
 import {historicalMemory} from '../dist/host/conversation-history.js';
 import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
@@ -17,8 +18,9 @@ test('trust changes only with attributed observed encounters and recovers separa
  const life=createInitialState('main',stamp(6));
  life.events.push(
   event('gpt-story','conversation.user',stamp(6),{text:'（GPT 害你受伤）'},{source:'desktop',actorId:'dad',roleplayActor:'gpt'}),
-  event('gpt-hit','body.observed',stamp(7),{event:'knock'},{source:'helper',actorId:'dad',roleplayActor:'gpt'}),
-  event('gpt-hit-burst','body.observed',stamp(7),{event:'knock'},{source:'helper',actorId:'dad',roleplayActor:'gpt'}),
+  event('old-dad-hit','body.observed',stamp(6),{event:'knock'},{source:'helper',actorId:'dad'}),
+  event('gpt-hit','body.observed',stamp(7),{event:'knock',relationshipImpact:true},{source:'helper',actorId:'dad',roleplayActor:'gpt'}),
+  event('gpt-hit-burst','body.observed',stamp(7),{event:'knock',relationshipImpact:true},{source:'helper',actorId:'dad',roleplayActor:'gpt'}),
   event('dad-care','social.care',stamp(8),{action:'pet'},{source:'executor',actorId:'dad'}),
   event('gpt-care','social.care',stamp(8),{action:'pet'},{source:'executor',actorId:'dad',roleplayActor:'gpt'}),
  );
@@ -30,6 +32,37 @@ test('trust changes only with attributed observed encounters and recovers separa
  life.invalidSources['gpt-hit-burst']='撤回';
  rebuildRelationships(life);
  assert.equal(life.relationships.find(r=>r.personId==='gpt').trust,50.5);
+});
+
+test('a trust correction is replayed for its subject before future impacts',async()=>{
+ const at='2026-11-14T00:00:00.000Z';
+ const life=createInitialState('main',at);
+ life.events.push(
+  event('dad-message','social.message',at,{}, {actorId:'dad'}),
+  event('gpt-message','social.message',at,{}, {actorId:'dad',roleplayActor:'gpt'}),
+ );
+ rebuildRelationships(life);
+ const state={version:1,legacy:{},life};
+ const gate={signal:new AbortController().signal,run:(_id,op)=>op()};
+ const manage=createLifeManagement({loadEnvelope:async()=>state},gate,{apply:async(_id,_version,edit)=>edit(state)},()=>({}));
+ const api=createLifeApi({authorize:()=>true,petId:()=> 'main',manage,getState:async()=>life});
+ const post=(fields={})=>api(new Request('http://localhost/api/life/manage',{method:'POST',headers:{'content-type':'application/json'},
+  body:JSON.stringify({kind:'relationship-trust',personId:'dad',expectedTrust:50,trust:95,reason:'校正历史记录',version:1,...fields})}));
+ assert.equal((await post({trust:101})).status,400);
+ assert.equal((await post({expectedTrust:5})).status,409);
+ assert.equal((await post()).status,200);
+ const read=(id)=>life.relationships.find(r=>r.personId===id);
+ assert.equal(read('dad').trust,95);
+ assert.equal(read('dad').familiarity,.4);
+ assert.equal(read('gpt').trust,50);
+ const correction=life.events.at(-1);
+ life.events.push(event('later-dad-hit','body.observed',new Date(Date.parse(correction.occurredAt)+60_000).toISOString(),
+  {event:'knock',relationshipImpact:true},{source:'helper',actorId:'dad'}));
+ rebuildRelationships(life);
+ assert.equal(read('dad').trust,90);
+ life.invalidSources[correction.eventId]='撤回';
+ rebuildRelationships(life);
+ assert.equal(read('dad').trust,45);
 });
 
 test('diary and recollection preserve the provenance of edits, roleplay and observations',()=>{
