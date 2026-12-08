@@ -36,7 +36,7 @@ export const projectBody: BodyProjection = (envelope: Readonly<CanonicalEnvelope
   const health = human.health ? bodyHealthView(human) : undefined;
   const continuity = health && bodyContinuity(human,envelope.life,health);
   return {
-    body:{energy,stamina,hunger:100-satiety,hydration,comfort,pain,
+    body:{energy,stamina,hunger:100-satiety,hydration,comfort:Math.min(comfort,100-(health?.cold?.discomfort??0)),pain,
       ...(health ? {health} : {}),
       ...(continuity ? {continuity} : {}),
       sleeping:human.sleeping === true || (Number.isFinite(human.restingUntil) && human.updatedAt < human.restingUntil),
@@ -44,7 +44,7 @@ export const projectBody: BodyProjection = (envelope: Readonly<CanonicalEnvelope
       restrained:human.helperReady !== true || human.restrained !== false, injured:!!injury || pain >= 16},
     emotions:{joy:number(emotions.joy),sadness:number(emotions.sadness),anger:number(emotions.anger),fear:Math.max(number(emotions.fear),bodyFear(human)),love:number(emotions.love),aversion:number(emotions.aversion),longing:number(emotions.longing),
       // Existing humanity calls these desires; expose the same deterministic cues without inventing histories.
-      curiosity:clamp(26+energy*.4-stress*.3-pain*.2-satisfied),
+      curiosity:clamp(26+energy*.4-stress*.3-pain*.2-satisfied-(health?.cold?.discomfort??0)*.5),
       loneliness:clamp(18+Math.max(0,human.updatedAt-interaction)/3600000*4+pain*.12+(100-security)*.12)}
   };
 };

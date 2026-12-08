@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
 import {advanceBodyHealth,bodyHealthPrompt,bodyHealthView,configureBodyEnvironment,enterBodyShelter,healthActionBlock,rescueBody,
-  recordWorkHeat,resumeBodyClock,syncBodyExposure} from '../dist/host/body-health.js';
+  markColdAppraised,pendingColdAppraisal,recordWorkHeat,resumeBodyClock,syncBodyExposure} from '../dist/host/body-health.js';
 import {createBodyCare} from '../dist/host/body-care.js';
 import {CanonicalHumanityAdapter,describeHumanitySnapshot} from '../dist/host/humanity-adapter.js';
 import {projectBody} from '../dist/host/body-projection.js';
@@ -362,6 +362,63 @@ test('collapse cancels pending speech and a committed rescue gets one fresh reac
   assert.deepEqual(calls[1].event.sourceIds,[s.life.events.at(-1).eventId]);
   assert.deepEqual(spoken,['我醒了，先在这里缓一缓。']);
   controller.abort();
+});
+
+test('accumulated discomfort limits activity even before organ damage',()=>{
+  const f=fixture(),s=f.state;
+  const discomfort=()=>s.life.events.filter(e=>e.payload.kind==='cold-discomfort');
+  const setTemperature=temperature=>configureBodyEnvironment(s,f.now,{temperature,humidity:50,expectedRevision:f.view.settings.revision});
+  const initial=projectBody(s);
+  setTemperature(14);
+  f.advance(2);assert.equal(discomfort().length,0);
+  f.advance(1);assert.equal(discomfort().length,1);
+  assert.equal(f.view.status,'stable');
+  assert.equal(healthActionBlock(s.humanity,'body.activity'),undefined);
+  f.advance(4);assert.equal(discomfort().length,1);
+  f.advance(1);assert.equal(discomfort().length,2);
+  assert.equal(f.view.status,'stable');
+  assert.ok(f.view.organs.every(organ=>organ.value===100));
+  assert.match(healthActionBlock(s.humanity,'body.activity'),/需要回暖/);
+  assert.equal(healthActionBlock(s.humanity,'self.express'),undefined);
+  assert.ok(projectBody(s).body.comfort<initial.body.comfort);
+  assert.ok(projectBody(s).emotions.curiosity<initial.emotions.curiosity);
+  assert.match(bodyHealthPrompt(s.humanity),/以前拒绝过也可以重新决定/);
+  f.advance(15);assert.equal(discomfort().length,2);
+  setTemperature(23);
+  assert.equal(f.view.cold,undefined);
+  assert.equal(healthActionBlock(s.humanity,'body.activity'),undefined);
+  setTemperature(-10);
+  f.advance(1);
+  assert.equal(discomfort().length,3);
+  assert.equal(f.view.cold.discomfort,32);
+  assert.equal(f.view.status,'warning');
+  f.advance(2);
+  assert.equal(f.view.cold.discomfort,96);
+  assert.match(discomfort().at(-1).payload.description,/冷痛持续压过其他感受/);
+  assert.equal(f.view.cold.sourceId,discomfort().at(-1).eventId);
+});
+
+test('cold appraisal is reserved once per escalation and does not replay offline time',()=>{
+  const f=fixture(),s=f.state;
+  const setTemperature=temperature=>configureBodyEnvironment(s,f.now,{temperature,humidity:50,expectedRevision:f.view.settings.revision});
+  setTemperature(-10);
+  s.humanity.sleeping=true;
+  f.advance(1);
+  assert.equal(pendingColdAppraisal(s.humanity),undefined);
+  assert.equal(f.view.cold.discomfort,32);
+  resumeBodyClock(s,f.now+2*minute);
+  assert.equal(f.view.cold.discomfort,32);
+  s.humanity.sleeping=false;
+  f.advance(3);
+  const first=pendingColdAppraisal(s.humanity);
+  assert.ok(first);
+  markColdAppraised(s.humanity,first);
+  assert.equal(pendingColdAppraisal(s.humanity),undefined);
+  f.advance(1);
+  assert.ok(pendingColdAppraisal(s.humanity));
+  assert.notEqual(pendingColdAppraisal(s.humanity),first);
+  setTemperature(23);
+  assert.equal(pendingColdAppraisal(s.humanity),undefined);
 });
 
 const database=process.env.SILICON_BODY_TEST_POSTGRES_URL;

@@ -6,6 +6,7 @@ import {createInitialState} from '../dist/kernel/index.js';
 import {ensureSpirit,setSpiritRest} from '../dist/kernel/spirit.js';
 import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
 import {projectBody} from '../dist/host/body-projection.js';
+import {advanceBodyHealth,configureBodyEnvironment} from '../dist/host/body-health.js';
 import {legacyContext} from '../dist/host/legacy-context.js';
 import {Cognition} from '../dist/cognition/index.js';
 import {createCognitiveModel} from '../dist/host/cognitive-model.js';
@@ -492,6 +493,50 @@ test('scheduler wakes comprehensive cognition without hunger or desktop idleness
   await scheduler.start();await wake([{data:{petId:'main'}}]);assert.equal(calls,1);
   await Promise.all([scheduler.requestWake('main'),scheduler.requestWake('main')]);assert.equal(sends.length,2);
   await wake([{data:{petId:'main'}}]);assert.equal(claims,2);assert.equal(calls,1);
+ }finally{await scheduler.stop();}
+});
+
+test('worsening cold bypasses the routine cooldown and leaves expression to the model',async t=>{
+ let wake;
+ for(const [name,method] of Object.entries({start:async()=>{},stop:async()=>{},createQueue:async()=>{},getQueue:async()=>({policy:'exclusive'}),work:async(_name,handler)=>{wake=handler;},send:async()=>{}}))t.mock.method(PgBoss.prototype,name,method);
+ const f=fixture(),now=Date.now(),signal=f.gate.signal;
+ const text='刚才我还想撑着。现在我想你帮我把这里暖起来。';
+ f.state.life.nextCognitionAt=new Date(now+600_000).toISOString();
+ configureBodyEnvironment(f.state,now,{temperature:-10,humidity:50,expectedRevision:0});
+ const sources=[];
+ const model=createCognitiveModel({async *stream(request){
+  const input=JSON.parse(request.messages[0].content),cold=input.当前.body.health.cold;
+  assert.ok(input.当前.recentEvents.some(event=>event.eventId===cold.sourceId));
+  sources.push(cold.sourceId);
+  if(!cold.interferesWithActivity){yield {type:'text',text:JSON.stringify(empty)};return;}
+  assert.equal(input.认知线索.motivations[0],'warmth_needed');
+  assert.match(request.system,/以前拒绝过也可以重新决定/);
+  yield {type:'text',text:JSON.stringify({...empty,action:{actionType:'self.express',parameters:{text},priority:90,
+   interruptPolicy:'interruptible',requiredCapabilities:['self.express'],sourceIds:[cold.sourceId]}})};
+ }},()=>({provider:'p',model:'m'}));
+ const cognition=new Cognition(model,{reserve:async()=>({}),withReserved:async(_id,_ticket,fn)=>fn()},
+  {forCognition:async()=>[],world:async()=>({})});
+ const scheduler=new LifeScheduler({getState:()=>f.reader.load()},cognition,
+  {connectionString:'postgresql://localhost/unused',petId:'main',intervalSeconds:60,signal,idle:{snapshot:()=>({seconds:300,generation:1})},assertExclusive:async()=>{},
+   wakeCoordinator:{claim:async()=>({cursor:'1'}),finish:async()=>{},release:async()=>{}},deterministic:{run:async()=>{}},
+   idleDesktopActivity:async()=>assert.fail('cold appraisal should use comprehensive cognition'),resultCoordinator:f.coordinator});
+ const cycle=()=>wake([{data:{petId:'main'}}]);
+ try{
+  await scheduler.start();
+  advanceBodyHealth(f.state,now+60_000);
+  await cycle();await cycle();
+  assert.equal(sources.length,1);
+  assert.deepEqual(f.dispatched,[]);
+  advanceBodyHealth(f.state,now+120_000);
+  await cycle();
+  assert.equal(sources.length,2);
+  assert.deepEqual(f.dispatched,['self.express']);
+  assert.equal(f.state.life.events.find(event=>event.eventId.startsWith('self-expression:')).payload.text,text);
+  const result=await cognition.propose(await f.reader.load(),signal,()=>f.reader.load());
+  configureBodyEnvironment(f.state,now+120_000,{temperature:23,humidity:50,expectedRevision:1});
+  await f.coordinator.accept('main',result,signal);
+  assert.deepEqual(f.dispatched,['self.express']);
+  assert.equal(f.state.life.events.filter(event=>event.eventId.startsWith('self-expression:')).length,1);
  }finally{await scheduler.stop();}
 });
 

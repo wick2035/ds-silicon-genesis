@@ -32,7 +32,7 @@ export interface CognitiveContext { diagnostics?:CognitiveDiagnostics; observati
 export interface CognitiveModel { generate(snapshot: CognitiveWorkspace, signal: AbortSignal, context: CognitiveContext): Promise<unknown> }
 /** Atomically and durably reserve before each call; failed calls consume the reservation. */
 export interface CognitiveBudget { reserve(petId: string): Promise<object|null>; withReserved<T>(petId:string, ticket:object, fn:()=>Promise<T>):Promise<T> }
-export type CognitiveResult = ({ status: 'proposed'; sourceVersion: number; observedCookerReminderId?:string; proposal: ActionProposal | null; candidates: Omit<ModelOutput, 'action' | 'moment'> & {moment?:MomentDraft} } | { status: 'degraded'; reason: string }) & {diagnostics?:CognitiveDiagnostics};
+export type CognitiveResult = ({ status: 'proposed'; sourceVersion: number; observedCookerReminderId?:string; coldSourceId?:string; proposal: ActionProposal | null; candidates: Omit<ModelOutput, 'action' | 'moment'> & {moment?:MomentDraft} } | { status: 'degraded'; reason: string }) & {diagnostics?:CognitiveDiagnostics};
 
 const ContextGraph = Annotation.Root({
   state: Annotation<LifeState>(), snapshot: Annotation<CognitiveWorkspace>(),
@@ -43,7 +43,7 @@ const ContextGraph = Annotation.Root({
 const contextGraph = new StateGraph(ContextGraph)
   .addNode('Observe', s => ({ observation: [`energy:${s.snapshot.body.energy}`, `hunger:${s.snapshot.body.hunger}`, `pain:${s.snapshot.body.pain}`, `sleeping:${s.snapshot.body.sleeping}`] }))
   .addNode('Recall', s => ({ recall: s.snapshot.relevantMemories.slice(-20).map(m => m.id) }))
-  .addNode('Appraise', s => ({ appraisal: [s.snapshot.body.hunger >= 60 ? 'hungry' : '', s.snapshot.body.energy <= 30 ? 'tired' : '', s.snapshot.body.pain >= 50 ? 'pain' : ''].filter(Boolean) }))
+  .addNode('Appraise', s => ({ appraisal: [s.snapshot.body.health?.cold?.interferesWithActivity ? 'warmth_needed' : '', s.snapshot.body.hunger >= 60 ? 'hungry' : '', s.snapshot.body.energy <= 30 ? 'tired' : '', s.snapshot.body.pain >= 50 ? 'pain' : ''].filter(Boolean) }))
   .addNode('GenerateMotivations', s => ({ motivations: [...s.appraisal, ...s.snapshot.commitments.map(c => `commitment:${c.id}`)] }))
   .addNode('EvaluateGoals', s => ({ rankedGoals: rankGoals(s.state) }))
   .addEdge(START, 'Observe').addEdge('Observe', 'Recall').addEdge('Recall', 'Appraise')
@@ -115,6 +115,9 @@ export class Cognition {
       // conversation out of the next autonomous decision.
       const selected=new Set([...visible.filter(e=>['conversation.user','conversation.assistant'].includes(e.type)).slice(-10),...visible.filter(e=>!['conversation.user','conversation.assistant'].includes(e.type)).slice(-8)]);
       for(const event of momentEvents)selected.add(event);
+      const coldSourceId=state.body.health?.cold?.sourceId;
+      const coldSource=visible.find(event=>event.eventId===coldSourceId);
+      if(coldSource)selected.add(coldSource);
       snapshot.recentEvents = visible.filter(e=>selected.has(e)).map(e=>({eventId:e.eventId,type:e.type,occurredAt:e.occurredAt,...speechIdentity(e),speakers:speechSources([e.eventId],state),evidenceLevel:e.evidenceLevel,payload:e.payload,...(momentCandidates.has(e.eventId)?{momentSource:true,momentContext:momentLabels.get(e.eventId)}:{})}));
       snapshot.relevantMemories = await stage('recall',()=>this.retrieval.forCognition(state,signal,diagnostics));
       const readingByAction=new Map(state.actions.filter(action=>action.goalId&&ongoingGoals.has(action.goalId)&&
@@ -157,7 +160,7 @@ export class Cognition {
         }
       }
       const publish=post.success&&snapshot.recentEvents.some(e=>e.momentSource&&e.eventId===post.data.sourceId);
-      return { status: 'proposed', sourceVersion: state.version, observedCookerReminderId:state.legacyContext?.autonomy?.cookerReminderId, proposal, candidates:{...candidates,...(publish?{moment:post.data}:{})} };
+      return { status: 'proposed', sourceVersion: state.version, observedCookerReminderId:state.legacyContext?.autonomy?.cookerReminderId, ...(coldSource?{coldSourceId}:{}), proposal, candidates:{...candidates,...(publish?{moment:post.data}:{})} };
     } catch(error) { return {status:'degraded',reason:failureCode(signal.aborted?signal.reason:error)}; }
   }
 }

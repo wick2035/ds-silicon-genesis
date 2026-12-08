@@ -76,7 +76,8 @@ export function buildCognitiveContext(snapshot:CognitiveWorkspace,clues:Cognitiv
   const latestQuestion=recent.find(e=>e.type==='conversation.user'),latestMoment=recent.find(e=>e.momentSource);
   const feelingMoments=recent.filter(e=>e.momentSource&&e.type==='self.thought'&&typeof e.payload?.feeling==='string'&&e.payload.feeling.trim());
   const physicalMoments=recent.filter(e=>e.momentSource&&['interaction','body.observed'].includes(e.type));
-  add('recentEvents',current,'recentEvents',[...new Set([...physicalMoments,latestMoment,latestQuestion,...feelingMoments,...recent].filter(Boolean))],6500);
+  const currentCold=recent.find(e=>e.eventId===snapshot.body?.health?.cold?.sourceId);
+  add('recentEvents',current,'recentEvents',[...new Set([currentCold,...physicalMoments,latestMoment,latestQuestion,...feelingMoments,...recent].filter(Boolean))],6500);
   add('unconfirmedActions',current,'unconfirmedActions',[...(snapshot.unconfirmedActions??[])].reverse(),1200);
   add('goals',current,'activeGoals',ranked(snapshot.activeGoals??[]),2500);
   add('goalReviews',current,'goalReviews',ranked(snapshot.goalReviews??[]),1000);

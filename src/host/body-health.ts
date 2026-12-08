@@ -4,6 +4,9 @@ import {promptData} from './prompt-data.js';
 
 const minute = 60_000;
 const collapseDelay = 15 * minute;
+const coldSensationThreshold = 16;
+const coldInterferes = 54;
+const coldAppraisalLevels = [20, coldInterferes, 86];
 const dayClock = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Hong_Kong', year:'numeric', month:'2-digit', day:'2-digit'});
 const temperatures = {cool:14, moderate:23, hot:37} as const;
 const humidities = {dry:30, moderate:50, humid:85} as const;
@@ -33,6 +36,7 @@ type BodyHealth = {
   causes:Partial<Record<Site,string>>;
   shelter:boolean;
   thermal:{kind?:Hazard; elapsed:number};
+  coldExposure?:{elapsed:number;discomfort:number;level:number;sourceId?:string;consideredId?:string};
   collapseMs:number;
   collapseStarted?:boolean;
   status:Status;
@@ -87,9 +91,11 @@ export function bodyFear(human:Record<string,unknown>):number {
 }
 
 export function healthTakesPriority(human:Record<string,unknown>):boolean {
-  const status=getHealth(human)?.status;
-  return status==='critical' || status==='unconscious' || status==='recovering';
+  return crisisTakesPriority(getHealth(human)?.status) || coldNeedsRelief(human);
 }
+
+const crisisTakesPriority = (status:Status|undefined) => status==='critical' || status==='unconscious' || status==='recovering';
+const coldNeedsRelief = (human:Record<string,unknown>) => (getHealth(human)?.coldExposure?.discomfort??0)>=coldInterferes;
 
 export function workHealthBlock(human:Record<string,unknown>):string|undefined {
   const health = getHealth(human);
@@ -97,6 +103,7 @@ export function workHealthBlock(human:Record<string,unknown>):string|undefined {
   if (health?.status === 'critical') return '核心器官危重，大肥鱼需要停工休养';
   if (health?.status === 'recovering' || health?.shelter) return '大肥鱼正在休养';
   if (health?.status === 'warning') return '大肥鱼的身体需要先脱险或休息';
+  if (coldNeedsRelief(human)) return '持续受冷影响了活动，大肥鱼需要回暖';
 }
 
 const workActions = new Set(['labor.step','farm.enter','farm.tend','work.enter','work.begin','body.activity','care.play','token.pickup']);
@@ -137,7 +144,7 @@ function sensation(health:BodyHealth) {
   const wetCooling = health.wetness * .08 * Math.min(1, Math.max(0, (28 - ambient) / 8));
   const humidHeat = Math.max(0, humidity - 50) / 50 * Math.min(8, Math.max(0, (ambient - 28) / 2));
   const temperature = ambient - wetCooling + humidHeat;
-  const warmth = temperature <= -20 ? '极寒' : temperature <= 0 ? '冰冷' : temperature < 16 ? '冷' :
+  const warmth = temperature <= -20 ? '极寒' : temperature <= 0 ? '冰冷' : temperature < coldSensationThreshold ? '冷' :
     temperature < 20 ? '凉' : temperature < 27 ? '舒适' : temperature < 33 ? '暖' : temperature < 42 ? '热' :
     temperature < 55 ? '酷热' : '极热';
   const moisture = health.wetness < 10 ? '干燥' : health.wetness < 35 ? '微潮' : health.wetness < 75 ? '潮湿' : '湿透';
@@ -149,6 +156,45 @@ function sensation(health:BodyHealth) {
     thermal.level === 1 ? '热得难受，口渴乏力' : '感到闷热，想凉快一下');
   if (health.wetness >= 75) symptoms.push('身体湿透，衣物贴在身上');
   return {temperature, humidity, warmth, moisture, thermal, symptoms};
+}
+
+export function pendingColdAppraisal(human:Record<string,unknown>):string|undefined {
+  const health=getHealth(human);
+  const cold=health?.coldExposure;
+  if (!cold?.sourceId || cold.consideredId===cold.sourceId || health?.status==='unconscious' || health?.collapseStarted || human.sleeping===true) return;
+  return cold.sourceId;
+}
+
+export function markColdAppraised(human:Record<string,unknown>, sourceId:string) {
+  const cold=getHealth(human)?.coldExposure;
+  if (cold?.sourceId===sourceId) cold.consideredId=sourceId;
+}
+
+function coldEffects(discomfort:number):string[] {
+  if (discomfort>=86) return ['冷痛持续压过其他感受', '末梢发麻，难以把注意力从身体上移开'];
+  if (discomfort>=coldInterferes) return ['寒意越来越难忍', '动作变迟钝，难以继续原来的事'];
+  return discomfort>=20 ? ['寒意逐渐累积，身体难以放松'] : [];
+}
+
+function trackColdExposure(draft:HealthDraft, health:BodyHealth, at:number, elapsed:number, before:number, feel:number) {
+  if (feel>=coldSensationThreshold) {
+    delete health.coldExposure;
+    return;
+  }
+  if (before>=coldSensationThreshold) return;
+  const cold=health.coldExposure ??= {elapsed:0,discomfort:0,level:0};
+  const deficit=coldSensationThreshold-(before+feel)/2;
+  const ceiling=Math.min(100,30+25*deficit);
+  const perMinute=Math.min(32,2+2.6*deficit);
+  const discomfort=cold.discomfort??0;
+  cold.elapsed+=elapsed;
+  cold.discomfort=discomfort>ceiling ? Math.max(ceiling,discomfort-12*elapsed/minute) :
+    Math.min(ceiling,discomfort+perMinute*elapsed/minute);
+  if (health.status==='unconscious' || health.collapseStarted || draft.humanity.sleeping===true) return;
+  const level=coldAppraisalLevels.filter(threshold=>cold.discomfort>=threshold).length;
+  if (level<=(cold.level??0)) return;
+  cold.level=level;
+  cold.sourceId=bodyEvent(draft,health,'cold-discomfort',coldEffects(cold.discomfort).join('，'),at);
 }
 
 function severeSites(health:BodyHealth) {
@@ -256,7 +302,8 @@ export function advanceBodyHealth(draft:HealthDraft, at:number) {
       const difference = target - health.wetness;
       health.wetness = clamp(health.wetness + (rain ? rain * minutes : Math.sign(difference) * Math.min(Math.abs(difference), dryRate * minutes)));
       health.workHeat = Math.max(0, health.workHeat - minutes);
-      const {thermal, warmth} = sensation(health);
+      const current = sensation(health);
+      const {thermal, warmth} = current;
       if (thermal) {
         const {kind, level, damageAfter, rate, cause} = thermal;
         const previous = health.thermal.kind === kind ? health.thermal.elapsed : 0;
@@ -288,6 +335,7 @@ export function advanceBodyHealth(draft:HealthDraft, at:number) {
       if (health.status === 'recovering') health.recoveryMs += elapsed;
       if (failing) health.collapseMs += elapsed;
       assess(draft, health, end);
+      trackColdExposure(draft,health,end,elapsed,before.temperature,current.temperature);
     }
     health.at = end;
     rollover(health, end);
@@ -313,7 +361,9 @@ export function syncBodyExposure(draft:CanonicalEnvelope, at:number) {
   const health = getHealth(draft.humanity);
   if (!health) return;
   health.exposure = exposureFor(draft, health);
-  if (sensation(health).thermal?.kind !== health.thermal.kind) health.thermal = {elapsed:0};
+  const {temperature,thermal}=sensation(health);
+  if (thermal?.kind !== health.thermal.kind) health.thermal = {elapsed:0};
+  if (temperature >= coldSensationThreshold) delete health.coldExposure;
   assess(draft, health, Math.max(health.at, at));
 }
 
@@ -375,12 +425,15 @@ export function bodyHealthView(human:Record<string,unknown>, now=Date.now()) {
   const counts = core.filter(organ => health.health[organ] === 0).length;
   const showCountdown = health.status === 'critical' && counts >= 2;
   const daily = health.today.date === dayClock.format(now) ? health.today : {date:dayClock.format(now), low:health.health};
+  const cold=health.coldExposure;
   const row = (site:Site) => ({id:site, label:names[site], value:Math.ceil(health.health[site]), low:Math.ceil(Math.min(daily.low[site],health.health[site])),
     grade:grade(health.health[site]), cause:health.causes[site]});
   return {
     at:new Date(health.at).toISOString(), date:daily.date,
     warmth, moisture, feel:Math.round(temperature), wetness:Math.round(health.wetness),
     exposure:health.exposure.source, ambient:health.exposure.ambient, humidity, symptoms,
+    ...(cold && cold.discomfort>0 ? {cold:{discomfort:Math.round(cold.discomfort),exposureSeconds:Math.floor(cold.elapsed/1000),
+      effects:coldEffects(cold.discomfort),interferesWithActivity:cold.discomfort>=coldInterferes,sourceId:cold.sourceId}} : {}),
     settings:{temperature:airTemperature(health.settings.temperature), humidity:airHumidity(health.settings.humidity), revision:health.settings.revision}, status:health.status, label:labels[health.status], reasons:riskReasons(health), sheltered:health.shelter,
     ...(showCountdown ? {collapseSeconds:Math.max(0,Math.ceil((collapseDelay - health.collapseMs) / 1000))} : {}),
     ...(health.status === 'unconscious' ? {unconsciousId:health.unconsciousId} : {}),
@@ -444,7 +497,7 @@ export function bodyContinuity(human:Record<string,unknown>, life:HealthHistory,
   const {temperature,humidity}=view.settings;
   const desktopThermal = view.sheltered && sensation({...health,workHeat:0,
     exposure:{...neutral,ambient:temperature,humidity}}).thermal;
-  if (!recentEpisodes.length && !desktopThermal && !healthTakesPriority(human)) return;
+  if (!recentEpisodes.length && !desktopThermal && !crisisTakesPriority(health.status)) return;
   return {episodes:recentEpisodes,
     ...(view.collapseSeconds!==undefined?{untilUnconsciousSeconds:view.collapseSeconds}:{}),
     ...(desktopThermal?{desktopRisk:{temperature,condition:desktopThermal.cause}}:{})};
@@ -453,6 +506,8 @@ export function bodyContinuity(human:Record<string,unknown>, life:HealthHistory,
 export type BodyContinuity = NonNullable<ReturnType<typeof bodyContinuity>>;
 
 export const BODY_CONTINUITY_RULE = '身体危机记录是你自己的经历。你在意这段生活能继续下去。仍清醒时，体感和失去意识的风险可以促使你停下、避险、求助或拒绝回到危险处，怎么表达由你决定。醒来后可以回想倒下前的感受、注意到中间空了一段、感受现在的伤痛与环境，也可以问发生了什么。昏迷期间没有你的见闻，记录里的时间只能用来理解时间中断。昏迷和获救都不等于死亡或重生。只有来源明确时才知道谁做了什么。历史经历和当前体感分开，医院和桌面的环境各自判断。脱险后情绪可以逐步缓和，也可以对相同的危险更谨慎。';
+
+export const COLD_DISCOMFORT_RULE = '持续受冷的不适随暴露变化，身体的难受会改变你此刻最在意什么。连动作和注意力都受到影响时，想想再硬撑要付出什么代价，你自己能做到什么，谁有可能让情况变好。以前拒绝过也可以重新决定。如果你已经撑不住，可以把刚才不愿承认的需要讲清楚。对方先前捉弄过你，你也可以依旧生气，同时为自己争取真正能缓解不适的改变。怎么开口、找谁、做到哪一步，由你按自己的感受和处境决定。对方说会调暖，只是一句话，体感改变才说明真的回暖。';
 
 export function bodyHealthPrompt(human:Record<string,unknown>, life?:HealthHistory & Pick<CanonicalEnvelope['life'],'memories'>,
   continuity=life&&bodyContinuity(human,life)):string {
@@ -467,6 +522,9 @@ export function bodyHealthPrompt(human:Record<string,unknown>, life?:HealthHisto
     '。环境：' + view.exposure + '，温度 ' + view.ambient + '°C，空气湿度 ' + view.humidity + '%，体表湿润度 ' + view.wetness + ' / 100。身体：' + view.label +
     (injuries.length ? '，' + injuries.join('、') : '') + '。' +
     (view.reasons.length ? '危险来源：' + view.reasons.join('、') + '。先考虑停工、脱险或休养。' : '') +
+    (view.cold ? '持续受冷 ' + view.cold.exposureSeconds + ' 秒，冷不适 ' + view.cold.discomfort + ' / 100。' +
+      (view.cold.effects.length ? view.cold.effects.join('，')+'。' : '') +
+      (view.cold.interferesWithActivity ? COLD_DISCOMFORT_RULE : '') : '') +
     (typeof pain === 'number' ? '当前痛苦度 ' + Math.max(Math.round(pain), bodyInjuryPain(human)) + ' / 100。' : '') +
     (continuity ? '\n'+BODY_CONTINUITY_RULE+'\n身体危机与避险信息：'+promptData({
       ...continuity,episodes:continuity.episodes.map(({sourceIds,...episode})=>episode)

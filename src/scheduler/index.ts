@@ -106,11 +106,12 @@ export class LifeScheduler {
             // Hunger and desktop idleness are not prerequisites for initiative.
             if (!resumed && !state.constraints.paused && await this.options.resultCoordinator.claimCognition(this.options.petId,this.options.cognitiveIntervalSeconds??1800,this.controller.signal)) {
               const idleBefore=this.options.idle?.snapshot();
-              let result=idleBefore && idleBefore.seconds>=120
+              const fresh=await this.kernel.getState(this.options.petId);
+              const affectedByCold=!!fresh.body.health?.cold?.sourceId;
+              let result=!affectedByCold && idleBefore && idleBefore.seconds>=120
                 ? await this.options.idleDesktopActivity?.(this.options.petId,this.controller.signal,idleBefore.seconds) : null;
-              result??=await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
+              if(!affectedByCold)result??=await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
               if(!result){
-                const fresh=await this.kernel.getState(this.options.petId);
                 result=await this.cognition.propose(fresh,this.controller.signal,()=>this.kernel.getState(this.options.petId));
               }
               if (result.status === 'proposed' && !this.controller.signal.aborted) {

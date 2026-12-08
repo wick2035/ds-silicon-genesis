@@ -13,6 +13,7 @@ import {clearCookerReminder} from './rice-cooker.js';
 import {foodDecisionBlock,isFoodAction} from './food-decisions.js';
 import {hasRunningChat} from './active-conversation.js';
 import {autonomousDecisionKey,repeatedAutonomousAction} from './autonomous-context.js';
+import {markColdAppraised,pendingColdAppraisal} from './body-health.js';
 interface Reader {loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>}
 const key=(kind:string,value:unknown)=>`${kind}:${createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0,32)}`;
 type Proposed=Extract<CognitiveResult,{status:'proposed'}>;
@@ -31,8 +32,13 @@ export class CognitiveResultCoordinator {
         state.life.actions.some(a=>a.actionType!=='labor.step'&&['PROPOSED','PENDING','DISPATCHED'].includes(a.status)))return false;
       const spirit=advanceSpirit(state.life);if(spirit.mode!=='awake'||spirit.value<2)return false;
       const now=Date.now(), prior=state.life.nextCognitionAt;
-      if(prior && (!Number.isFinite(Date.parse(prior)) || Date.parse(prior)>now))return false;
-      await this.uow.apply(petId,state.version,draft=>{draft.life.nextCognitionAt=new Date(now+intervalSeconds*(.7+Math.random()*1.6)*1000).toISOString();return {};});
+      const changedCold=pendingColdAppraisal(state.humanity);
+      if(!changedCold && prior && (!Number.isFinite(Date.parse(prior)) || Date.parse(prior)>now))return false;
+      await this.uow.apply(petId,state.version,draft=>{
+        const sourceId=pendingColdAppraisal(draft.humanity);
+        if(sourceId)markColdAppraised(draft.humanity,sourceId);
+        draft.life.nextCognitionAt=new Date(now+intervalSeconds*(.7+Math.random()*1.6)*1000).toISOString();return {};
+      });
       return true;
     });
   }
@@ -45,6 +51,7 @@ export class CognitiveResultCoordinator {
       await this.uow.apply(petId,current.version,draft=>{
         const life=draft.life, state:LifeState={...structuredClone(life),petId,version:draft.version,...this.projectBody(draft)};
         if(state.constraints.paused) throw new Error('自主行为已暂停');
+        if(result.coldSourceId && state.body.health?.cold?.sourceId!==result.coldSourceId) return {};
         const valid=(id:string)=>!Object.hasOwn(life.invalidSources,id) && life.events.some(e=>e.eventId===id);
         const candidates=result.candidates;
         if(result.observedCookerReminderId)clearCookerReminder(draft,result.observedCookerReminderId);
@@ -221,6 +228,7 @@ export class CognitiveResultCoordinator {
       const action=state.life.actions.find(a=>(a.status==='PROPOSED'||a.status==='PENDING')&&
         !this.shouldHold(state,a));
       if(action){await this.runAction(petId,action.id,signal);return true;}
+      if(pendingColdAppraisal(state.humanity))return false;
       const scores=new Map(rankGoals({...state.life,...this.projectBody(state),petId,version:state.version}).map(g=>[g.goalId,g.score]));
       const runnable=(plan:CognitivePlan)=> {
         if(plan.status!=='active'||!goalIsRunnable(state.life,plan.goalId)||

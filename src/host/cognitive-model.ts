@@ -8,7 +8,7 @@ import {MOMENT_WRITING_RULE} from './moment-publishing.js';
 import {CognitiveError} from '../cognition/diagnostics.js';
 import {EXPERIENCE_RULE} from '../kernel/experience-provenance.js';
 import {SPEAKER_MEMORY_RULE} from '../kernel/speech-provenance.js';
-import {BODY_CONTINUITY_RULE} from './body-health.js';
+import {BODY_CONTINUITY_RULE,COLD_DISCOMFORT_RULE} from './body-health.js';
 
 type ModelStream={stream(input:unknown):AsyncIterable<{type:string;text?:string}>};
 type Selection={provider:string;model:string};
@@ -50,7 +50,11 @@ ${FARM_WEATHER_AWARENESS}
     const momentRule=bounded.recentEvents?.some(event=>event.momentSource)?'\n'+MOMENT_INSTRUCTION+'\n'+MOMENT_WRITING_RULE:'';
     const survivalRule=bounded.body?.continuity?'\n'+BODY_CONTINUITY_RULE+
       '\nbody.continuity 是有来源的经历，untilUnconsciousSeconds 表示现在还能清醒应对的时间，desktopRisk 是离开医院返回桌面将遇到的环境。危重或刚获救时先衡量避险和休养，再考虑工作及日常安排。思绪或避险决定可以引用对应经历的 sourceIds。是否开口由你决定。':'';
-    for await(const chunk of llm.stream({provider:selected.provider,model:selected.model,system:system+'\n'+autonomyInstruction+'\n'+goalInstructions+readingRule+'\n'+SPEAKER_MEMORY_RULE+'\n'+EXPERIENCE_RULE+momentRule+'\n'+desktopAudience+survivalRule,messages,signal,maxTokens:4096,temperature:0.35,reasoningEffort:'low'})){
+    const cold=bounded.body?.health?.cold;
+    const coldRule=cold?'\nbody.health.cold 是此刻的体感和它对动作、注意力的影响。冷感引起的念头和行动可以引用 body.health.cold.sourceId。'+
+      (cold.interferesWithActivity?'\n'+COLD_DISCOMFORT_RULE+
+        '\nwarmth_needed 表示这个需要已经妨碍原来的活动。桌面温度由操作者控制，你当前的行动能力无法直接改温度。若你想让在场的人做点什么，可以通过 self.express 说出来，你的感受和打算留在 thought 里。若对方已经回应，按回应和当前体感决定接下来做什么。':''):'';
+    for await(const chunk of llm.stream({provider:selected.provider,model:selected.model,system:system+'\n'+autonomyInstruction+'\n'+goalInstructions+readingRule+'\n'+SPEAKER_MEMORY_RULE+'\n'+EXPERIENCE_RULE+momentRule+'\n'+desktopAudience+survivalRule+coldRule,messages,signal,maxTokens:4096,temperature:0.35,reasoningEffort:'low'})){
       if(signal.aborted)throw Error('认知已取消');
       if(chunk.type==='text'&&typeof chunk.text==='string'){text+=chunk.text;if(text.length>32768)throw new CognitiveError('invalid_model_output','认知回复过长');}
     }
