@@ -12,6 +12,7 @@ import {COMPANION_PERSONALITY} from './companion-personality.js';
 import {MOMENT_WRITING_RULE} from './moment-publishing.js';
 import {farmDay,farmFacts,farmSeedShop} from './farm.js';
 import {checkFarmBody} from './farm-scene.js';
+import {healthTakesPriority} from './body-health.js';
 import type {createModelFacade} from './model-facade.js';
 
 const purpose='农活与说说';
@@ -38,7 +39,7 @@ export function createDailyInitiative(store:{loadEnvelope(id:string):Promise<Can
   budget:DurableCognitiveBudget,model:Pick<ReturnType<typeof createModelFacade>,'agentDefaultModel'|'llm'>,clock=Date.now) {
   return async(id:string,signal:AbortSignal):Promise<CognitiveResult|null>=>{
     const state=await store.loadEnvelope(id),now=clock();
-    if(!state||signal.aborted)return null;
+    if(!state||signal.aborted||healthTakesPriority(state.humanity))return null;
     const pet=state.legacy as Record<string,any>;
     if(state.life.constraints.paused||pet.config?.autonomousPaused||pet.growth?.stopAt||state.humanity.sleeping||hasRunningChat(state,now))return null;
     for(const day of new Set([farmDay(now),farmDay(now-hour)])){

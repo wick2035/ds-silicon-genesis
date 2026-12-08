@@ -6,7 +6,7 @@ import {createImpactReplies} from '../dist/host/impact-reply.js';
 import {createImmediateFeedback} from '../dist/host/operation-feedback.js';
 import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
-const state=events=>({petId:'main',life:{events,invalidSources:{}}});
+const state=events=>({petId:'main',humanity:{},life:{events,invalidSources:{}}});
 const event=(id,type='management.pause',payload={paused:true})=>({eventId:id,type,source:'user',payload});
 const flush=()=>new Promise(setImmediate);
 const settle=async(t)=>{t.mock.timers.tick(INTERACTION_QUIET_MS);await flush();};

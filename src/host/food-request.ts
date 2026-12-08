@@ -8,6 +8,7 @@ import {riceInventory} from './rice-inventory.js';
 import {foodActionTypes,foodDecisionOptions} from './food-decisions.js';
 import {privateConversationHistory,CONVERSATION_CONTINUITY} from './conversation-history.js';
 import {promptData} from './prompt-data.js';
+import {healthTakesPriority} from './body-health.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate,UnitOfWork} from '../storage/uow.js';
 import type {DurableCognitiveBudget} from './cognitive-budget.js';
@@ -33,7 +34,7 @@ export function foodRequestPolicy(state:CanonicalEnvelope,now=Date.now()) {
     Date.parse(e.occurredAt)<=now&&now-Date.parse(e.occurredAt)<interval&&/饭|饿|吃|肚子/u.test(String((e.payload as any)?.text??'')));
   const eligible=hourlyMax>0&&recent.length<hourlyMax&&(!latest||now-latest>=interval)&&!justSaid&&
     !state.life.constraints.paused&&!pet.config?.autonomousPaused&&!pet.growth?.stopAt&&human.helperReady===true&&!human.sleeping&&
-    !hasRunningChat(state,now)&&!hasForcedWork(state)&&!farmVisit(state)&&
+    !hasRunningChat(state,now)&&!hasForcedWork(state)&&!farmVisit(state)&&!healthTakesPriority(human)&&
     (riceMotivation(human,pet.config??{},now).mealDue||canConsiderCooking(state));
   return {eligible,recent,interval,hourlyMax};
 }
@@ -82,7 +83,7 @@ export function createFoodRequests(reader:{loadEnvelope(id:string):Promise<Canon
           const pet=draft.legacy as any,attempt=pet.foodRequestAttempt;if(attempt?.id!==requestId)return {};
           attempt.status=signal.aborted||gate.signal.aborted?'cancelled':'completed';
           const human=draft.humanity as any;
-          if(!signal.aborted&&!gate.signal.aborted&&!draft.life.constraints.paused&&!pet.config?.autonomousPaused&&!pet.growth?.stopAt&&
+          if(!signal.aborted&&!gate.signal.aborted&&!draft.life.constraints.paused&&!pet.config?.autonomousPaused&&!pet.growth?.stopAt&&!healthTakesPriority(human)&&
             !human.sleeping&&human.helperReady===true&&!hasRunningChat(draft,clock())&&!hasForcedWork(draft)&&
             foodKey(draft)===foodKey(decided)&&ownerKey(draft)===ownerKey(snapshot!)&&
             pet.config?.begging?.hourlyMax!==0&&

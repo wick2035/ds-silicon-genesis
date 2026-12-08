@@ -181,7 +181,7 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
       // Reuse it once; later rounds and stale retries always read afresh.
       const decision=firstDecision?initial:await sense(speech.petId,speech.contextExcludeIds??speech.sourceIds,query);firstDecision=false;
       const signature=decisionFacts(decision.envelope);
-      const {近期真实经历:recentExperiences,...currentContext}=decision.context;
+      const {近期真实经历:recentExperiences,感受:physical,...currentContext}=decision.context;
       const field=currentContext.生活.farm;
       const liveFarm=field?'\n稻田实况：'+JSON.stringify(field)+'。'+FARM_WEATHER_AWARENESS+'米缸只存生米。'+
         'seedling、heading 或 ripe 表示田里已有一季水稻；种子库存只算未使用的种子。careProgress / careTarget 是当天合计照料进度，careCompleted 是实际人工次数，rain 是雨水次数，nextCareAt 是最早可继续的时间。小雨抵一次照料，大雨抵两次；同日雨水取最高次数，与人工合计两次即达标，截至香港时间23:59，零点归档。weatherBlocked 为 true 时等天气好转再去。'+
@@ -192,7 +192,7 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
       const directPrefix='[直答]';
       const replyProtocol=options.desktopStream?'\n可以直接回答时，正文以 [直答] 开头，随后直接说给爸爸听。这个前缀表示你的话可以立即显示。本轮还需要感知或行动时先调用工具，不要加前缀或提前声称结果。':'';
       const time=timeFor(decision.envelope);
-      const liveBody='\n当前身体与食物（优先于旧对话和历史摘要）：'+JSON.stringify(liveFoodFor(decision.envelope));
+      const liveBody='\n'+physical+'\n当前身体与食物（优先于旧对话和历史摘要）：'+JSON.stringify(liveFoodFor(decision.envelope));
       const requiredSystem=system+time.clock+liveWorkFor(decision.envelope)+liveFarm;
       const liveSystem=appendPromptSections(requiredSystem,[
         '\n此刻实况：'+promptData(currentContext,1600),

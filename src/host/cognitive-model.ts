@@ -8,6 +8,7 @@ import {MOMENT_WRITING_RULE} from './moment-publishing.js';
 import {CognitiveError} from '../cognition/diagnostics.js';
 import {EXPERIENCE_RULE} from '../kernel/experience-provenance.js';
 import {SPEAKER_MEMORY_RULE} from '../kernel/speech-provenance.js';
+import {BODY_CONTINUITY_RULE} from './body-health.js';
 
 type ModelStream={stream(input:unknown):AsyncIterable<{type:string;text?:string}>};
 type Selection={provider:string;model:string};
@@ -47,7 +48,9 @@ ${FARM_WEATHER_AWARENESS}
     const messages=[{role:'user',content:input}];
     let text='';
     const momentRule=bounded.recentEvents?.some(event=>event.momentSource)?'\n'+MOMENT_INSTRUCTION+'\n'+MOMENT_WRITING_RULE:'';
-    for await(const chunk of llm.stream({provider:selected.provider,model:selected.model,system:system+'\n'+autonomyInstruction+'\n'+goalInstructions+readingRule+'\n'+SPEAKER_MEMORY_RULE+'\n'+EXPERIENCE_RULE+momentRule+'\n'+desktopAudience,messages,signal,maxTokens:4096,temperature:0.35,reasoningEffort:'low'})){
+    const survivalRule=bounded.body?.continuity?'\n'+BODY_CONTINUITY_RULE+
+      '\nbody.continuity 是有来源的经历，untilUnconsciousSeconds 表示现在还能清醒应对的时间，desktopRisk 是离开医院返回桌面将遇到的环境。危重或刚获救时先衡量避险和休养，再考虑工作及日常安排。思绪或避险决定可以引用对应经历的 sourceIds。是否开口由你决定。':'';
+    for await(const chunk of llm.stream({provider:selected.provider,model:selected.model,system:system+'\n'+autonomyInstruction+'\n'+goalInstructions+readingRule+'\n'+SPEAKER_MEMORY_RULE+'\n'+EXPERIENCE_RULE+momentRule+'\n'+desktopAudience+survivalRule,messages,signal,maxTokens:4096,temperature:0.35,reasoningEffort:'low'})){
       if(signal.aborted)throw Error('认知已取消');
       if(chunk.type==='text'&&typeof chunk.text==='string'){text+=chunk.text;if(text.length>32768)throw new CognitiveError('invalid_model_output','认知回复过长');}
     }

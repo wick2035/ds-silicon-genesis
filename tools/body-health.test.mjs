@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
-import {advanceBodyHealth,bodyHealthView,configureBodyEnvironment,enterBodyShelter,healthActionBlock,
+import {advanceBodyHealth,bodyHealthPrompt,bodyHealthView,configureBodyEnvironment,enterBodyShelter,healthActionBlock,rescueBody,
   recordWorkHeat,resumeBodyClock,syncBodyExposure} from '../dist/host/body-health.js';
 import {createBodyCare} from '../dist/host/body-care.js';
 import {CanonicalHumanityAdapter,describeHumanitySnapshot} from '../dist/host/humanity-adapter.js';
@@ -15,6 +15,9 @@ import {checkFarmBody} from '../dist/host/farm-scene.js';
 import {createWorksite} from '../dist/host/worksite.js';
 import {ChatArchiveReader} from '../dist/storage/chat-write.js';
 import {UnitOfWork} from '../dist/storage/uow.js';
+import {buildCognitiveContext} from '../dist/host/cognitive-context.js';
+import {createInteractionReactions,INTERACTION_QUIET_MS} from '../dist/host/interaction-reactions.js';
+import {foodRequestPolicy} from '../dist/host/food-request.js';
 
 const minute=60_000, start=Date.parse('2026-12-08T23:50:00+08:00');
 const episodeEvents=state=>state.life.events.filter(event=>event.type==='body.health').map(event=>event.payload.kind);
@@ -290,6 +293,75 @@ test('unconscious work and ordinary wake are blocked, and an episode is rescued 
   assert.ok(healthActionBlock(f.state.humanity,'farm.tend'));
   await care.write('main',{operation:'body-shelter',requestId:randomUUID(),sheltered:false});
   assert.equal(healthActionBlock(f.state.humanity,'farm.tend'),undefined);
+});
+
+test('legacy health events inform chat and cognition of the interruption, recovery and return risk',()=>{
+  const f=fixture(),s=f.state;
+  configureBodyEnvironment(s,f.now,{temperature:-10,humidity:50,expectedRevision:0});
+  s.humanity.stats.satiety=10;
+  assert.equal(foodRequestPolicy(s,f.now).eligible,true);
+  s.humanity.health.health.heart=s.humanity.health.health.lungs=0;
+  syncBodyExposure(s,f.now);
+  assert.equal(projectBody(s).body.continuity.untilUnconsciousSeconds,900);
+  assert.equal(projectBody(s).emotions.fear,95);
+  assert.equal(foodRequestPolicy(s,f.now).eligible,false);
+  f.advance(15);
+  const coma=f.view.unconsciousId;
+  f.advance(12);
+  rescueBody(s,f.now,coma);
+  // Older archives already have the same observed transitions with a shorter description.
+  s.life.events.find(e=>e.payload.kind==='collapse-risk').payload.description='多个核心器官衰竭，大肥鱼进入濒危倒计时';
+  const reloaded=structuredClone(s);
+  const {body,emotions}=projectBody(reloaded);
+  const rescue=s.life.events.find(e=>e.payload.kind==='rescued');
+  assert.equal(body.health.exposure,'医院');
+  assert.equal(body.health.ambient,23);
+  assert.deepEqual(body.continuity.desktopRisk,{temperature:-10,condition:'持续受冷'});
+  assert.equal(body.continuity.episodes[0].blackoutSeconds,720);
+  assert.ok(body.continuity.episodes[0].sourceIds.includes(rescue.eventId));
+  assert.equal(body.continuity.untilUnconsciousSeconds,undefined);
+  assert.equal(emotions.fear,65);
+  assert.equal(foodRequestPolicy(s,f.now).eligible,false);
+  const prompt=bodyHealthPrompt(reloaded.humanity,reloaded.life);
+  assert.match(prompt,/昏迷期间没有你的见闻/);
+  assert.match(prompt,/"blackoutSeconds":720/);
+  assert.match(prompt,/"temperature":-10/);
+  const workspace={...s.life,...projectBody(s),identity:{name:'大肥鱼',role:'桌宠'},sourceEvents:s.life.events};
+  const projected=JSON.parse(buildCognitiveContext(workspace,{},{}).input);
+  assert.equal(projected.当前.body.continuity.episodes[0].blackoutSeconds,720);
+  assert.equal(projected.来源[rescue.eventId].type,'body.health');
+  f.advance(8);
+  assert.ok(projectBody(s).emotions.fear<emotions.fear);
+  s.life.invalidSources[coma]='removed';
+  assert.equal(projectBody(s).body.continuity.episodes[0].blackoutSeconds,undefined);
+  assert.ok(!projectBody(s).body.continuity.episodes[0].sourceIds.includes(coma));
+});
+
+test('collapse cancels pending speech and a committed rescue gets one fresh reaction',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f=fixture(),s=f.state,controller=new AbortController(),calls=[],spoken=[];
+  let finish;
+  const observe=createInteractionReactions(s,async(_id,event,signal)=>{
+    calls.push({event,signal});
+    if(calls.length===1)return new Promise(resolve=>{finish=resolve;});
+    return '我醒了，先在这里缓一缓。';
+  },text=>spoken.push(text),controller.signal);
+  const settle=async()=>{t.mock.timers.tick(INTERACTION_QUIET_MS);await new Promise(setImmediate);};
+  s.humanity.health.health.heart=s.humanity.health.health.lungs=0;
+  syncBodyExposure(s,f.now);
+  observe(s);await settle();
+  assert.match(calls[0].event.description,/可能失去意识/);
+  f.advance(15);observe(s);
+  assert.equal(calls[0].signal.aborted,true);
+  finish('这是已经过时的回应。');await settle();
+  assert.deepEqual(spoken,[]);
+  rescueBody(s,f.now,f.view.unconsciousId);
+  observe(s);observe(s);await settle();
+  assert.equal(calls.length,2);
+  assert.match(calls[1].event.description,/医院休养/);
+  assert.deepEqual(calls[1].event.sourceIds,[s.life.events.at(-1).eventId]);
+  assert.deepEqual(spoken,['我醒了，先在这里缓一缓。']);
+  controller.abort();
 });
 
 const database=process.env.SILICON_BODY_TEST_POSTGRES_URL;

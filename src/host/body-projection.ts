@@ -1,6 +1,6 @@
 import type { BodyProjection, CanonicalEnvelope } from '../storage/postgres.js';
 import {actHumanity} from '../../vendor/dsh-pet/src/host/humanity.mjs';
-import {bodyFear,bodyHealthView,bodyInjuryPain} from './body-health.js';
+import {bodyContinuity,bodyFear,bodyHealthView,bodyInjuryPain} from './body-health.js';
 
 /** Rest is not physical sleep; an awake, hungry pet can accept a meal. */
 export function projectActionBody(envelope: Readonly<CanonicalEnvelope>, projection: ReturnType<BodyProjection>, actionType: string) {
@@ -34,9 +34,11 @@ export const projectBody: BodyProjection = (envelope: Readonly<CanonicalEnvelope
   const satisfied = Number.isFinite(human.satisfaction?.curiosity) ? human.satisfaction.curiosity : 0;
   const injury = human.injury && Number.isFinite(human.injury.guardUntil) && human.updatedAt < human.injury.guardUntil;
   const health = human.health ? bodyHealthView(human) : undefined;
+  const continuity = health && bodyContinuity(human,envelope.life,health);
   return {
     body:{energy,stamina,hunger:100-satiety,hydration,comfort,pain,
       ...(health ? {health} : {}),
+      ...(continuity ? {continuity} : {}),
       sleeping:human.sleeping === true || (Number.isFinite(human.restingUntil) && human.updatedAt < human.restingUntil),
       // The renderer must explicitly report release; absent observation cannot authorize movement.
       restrained:human.helperReady !== true || human.restrained !== false, injured:!!injury || pain >= 16},

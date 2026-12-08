@@ -1,10 +1,18 @@
 import {operatorDescription} from '../kernel/operator-presence.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {runReaction} from './reaction-response.js';
+import {bodyHealthView,isUnconscious} from './body-health.js';
 
 type Event = CanonicalEnvelope['life']['events'][number];
-type ReactionEvent={eventId:string;description:string;at:number;desktop:boolean};
+type HealthReaction='collapse-risk'|'rescued';
+type ReactionEvent={eventId:string;description:string;at:number;desktop:boolean;health?:HealthReaction};
 export const INTERACTION_QUIET_MS=1500;
+
+function healthReaction(event:Event):HealthReaction|undefined {
+  if(event.type!=='body.health'||event.source!=='body'||event.evidenceLevel!=='observed')return;
+  const kind=(event.payload as {kind?:string}|null)?.kind;
+  return kind==='collapse-risk'||kind==='rescued'?kind:undefined;
+}
 
 function desktopInteraction(event:Event):boolean {
   return event.type==='interaction'&&event.source==='canonical-legacy'&&typeof (event.payload as Record<string,unknown>).semanticAction==='string';
@@ -23,6 +31,9 @@ export function interactionDescription(event:Event,state?:CanonicalEnvelope):str
 
 function describeInteraction(event:Event,state?:CanonicalEnvelope):string|undefined {
   const p=event.payload as Record<string,any>;
+  const health=healthReaction(event);
+  if(health==='collapse-risk')return '你还清醒，但身体快撑不住了，可能失去意识。根据自己现在的感受，想想怎样先脱离危险、留住接下来的生活。向在场的人说你此刻想让对方知道什么。';
+  if(health==='rescued')return '抢救后你已经醒过来，现在在医院休养。可以根据倒下前的感受、醒来时的时间空白和此刻的处境，表达最在意的事。谁做了什么、昏迷时发生了什么，以已有的证据为准。';
   if(desktopInteraction(event))return typeof p.text==='string'?p.text:undefined;
   if(event.type==='management.group-chat'&&event.source==='user'&&event.actorId==='dad'&&typeof p.blocked==='boolean')return p.blocked?
     '爸爸刚刚禁止你看群消息和参与群聊，这是爸爸对你的限制。现在已生效，私聊仍然可以。根据自己真实的性格和当下感受回应，可以表达不满、商量或接受；不能自行恢复权限，不知道群里现在说了什么。':
@@ -85,6 +96,19 @@ export function createInteractionReactions(initial:CanonicalEnvelope,
   };
   return (state:CanonicalEnvelope)=>{
     if(signal.aborted||state.petId!==initial.petId)return;
+    if(isUnconscious(state.humanity)){
+      for(const event of state.life.events)seen.add(event.eventId);
+      active?.cancel.abort();active=undefined;
+      clearTimeout(timer);timer=undefined;queued=[];
+      return;
+    }
+    let health:ReturnType<typeof bodyHealthView>|undefined;
+    const valid=(event:ReactionEvent)=>{
+      if(Object.hasOwn(state.life.invalidSources,event.eventId))return false;
+      if(!event.health)return true;
+      health??=bodyHealthView(state.humanity);
+      return event.health==='collapse-risk'?health.collapseSeconds!==undefined:health.status==='recovering';
+    };
     const incoming:ReactionEvent[]=[];
     for(const event of state.life.events){
       if(seen.has(event.eventId))continue;seen.add(event.eventId);
@@ -96,9 +120,9 @@ export function createInteractionReactions(initial:CanonicalEnvelope,
       const desktop=desktopInteraction(event);
       const {observedAt}=event.payload as {observedAt?:number};
       const at=desktop&&typeof observedAt==='number'&&Number.isFinite(observedAt)?observedAt:Date.parse(event.occurredAt);
-      incoming.push({eventId:event.eventId,description,at:Number.isFinite(at)?at:Date.now(),desktop});
+      const reaction={eventId:event.eventId,description,at:Number.isFinite(at)?at:Date.now(),desktop,health:healthReaction(event)};
+      if(valid(reaction))incoming.push(reaction);
     }
-    const valid=(event:ReactionEvent)=>!Object.hasOwn(state.life.invalidSources,event.eventId);
     if(active&&(incoming.length||active.batch.some(event=>!valid(event)))){
       queued=[...active.batch,...queued];
       active.cancel.abort();
