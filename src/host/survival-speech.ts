@@ -19,6 +19,30 @@ export function canRunSurvivalSpeech(state:BodyObservationDraft,now=Date.now()):
     state.humanity.sleeping!==true&&!hasRunningChat(state,now)&&(bodyHealthView(state.humanity,now).collapseSeconds??0)>0;
 }
 
+/** A general wake job can still be busy when the next minute begins. */
+export function watchSurvivalSpeech(run:(petId:string,signal:AbortSignal)=>Promise<void>,signal:AbortSignal,onError:()=>void) {
+  let petId:string|undefined,timer:ReturnType<typeof setTimeout>|undefined,lastMinute=-1,running=false;
+  const clear=()=>{if(timer){clearTimeout(timer);timer=undefined;}};
+  signal.addEventListener('abort',clear,{once:true});
+  const schedule=()=>{
+    if(!petId||timer||running||signal.aborted)return;
+    const now=Date.now(),currentMinute=Math.floor(now/minute);
+    timer=setTimeout(()=>{
+      timer=undefined;
+      if(!petId||signal.aborted)return;
+      running=true;
+      lastMinute=Math.floor(Date.now()/minute);
+      void run(petId,signal).catch(()=>{if(!signal.aborted)onError();}).finally(()=>{running=false;schedule();});
+    },currentMinute===lastMinute?(currentMinute+1)*minute-now:0);
+    timer.unref();
+  };
+  return (state:CanonicalEnvelope)=>{
+    if(canRunSurvivalSpeech(state))petId=state.petId;
+    else {petId=undefined;clear();}
+    schedule();
+  };
+}
+
 function survivalSpeechSource(state:CanonicalEnvelope,now:number):string|undefined {
   if(!canRunSurvivalSpeech(state,now))return;
   return state.life.events.slice().reverse().find(event=>event.type==='body.health'&&event.source==='body'&&event.evidenceLevel==='observed'&&

@@ -72,7 +72,7 @@ import {createLegacyServiceActions} from './legacy-service-actions.js';
 import {createDeterministicLife} from './deterministic-life.js';
 import {autonomousWorkTypes,createAutonomousWorkExecutors} from './autonomous-work.js';
 import {createFoodRequests} from './food-request.js';
-import {createSurvivalSpeech} from './survival-speech.js';
+import {createSurvivalSpeech,watchSurvivalSpeech} from './survival-speech.js';
 import {localRiceReconciler} from './rice-purchase.js';
 import {mealJournal,mealReconciler,createMealManagement} from './meal-recovery.js';
 import {createHelperTokens} from './helper-tokens.js';
@@ -354,6 +354,9 @@ export async function main():Promise<void> {
       hostReady:(deps,helpers)=>{
         let unconscious=isUnconscious(reactionBaseline.humanity);
         let healthEventCount=reactionBaseline.life.events.length;
+        const watchSurvival=watchSurvivalSpeech(survivalSpeech,lease.signal,()=>{
+          void cognitionDiagnostics.record({status:'degraded',reason:'survival_speech_unavailable'});
+        });
         const writeSpeech=(leaf:Parameters<typeof deps.state.writePet>[2])=>{
           if(!unconscious)deps.state.writePet(petId,'say',leaf);
         };
@@ -364,13 +367,12 @@ export async function main():Promise<void> {
           const help=healthEvents.find(event=>(event.payload as any)?.kind==='help');
           healthEventCount=state.life.events.length;
           if(help)writeSpeech({text:(help.payload as any).description,physicalReaction:true,anim:false,duration:9000});
-          if(healthEvents.some(event=>(event.payload as any)?.kind==='collapse-risk'))lease.detach(()=>{
-            void survivalSpeech(petId,lease.signal).catch(()=>{if(!lease.signal.aborted)void cognitionDiagnostics.record({status:'degraded',reason:'survival_speech_unavailable'});});
-          });
+          lease.detach(()=>watchSurvival(state));
         });
         memeSource=async(id,mode)=>{const who=deps.requirePet(new URLSearchParams({pet:id}),()=>helpers.readAllConfig(deps.configPaths));return who.ok?readMemeChoices(who.conf,deps.memeDirsFor(who.entry),mode):[];};
         configuredPetIds=()=>{const cfg=helpers.readAllConfig(deps.configPaths),ids=new Set<string>([petId]);if(!cfg||typeof cfg!=='object'||!Object.keys(cfg).length)throw Error('宠物配置不可用');for(const conf of Object.values(cfg) as any[]){if(!Array.isArray(conf?.pets))throw Error('宠物配置结构无效');for(const pet of conf.pets){if(typeof pet?.id!=='string'||!pet.id)throw Error('宠物配置标识无效');ids.add(pet.id);}}return ids;};
         publishWhisper=(text:string,image?:string,surface?:string)=>{const cfg=helpers.readAllConfig(deps.configPaths);const voiceTo=cfg.main?.voiceEnabled===true&&(surface==='web'||surface==='desktop')?surface:undefined;writeSpeech({text,companionWhisper:true,...((image??replyMemes.get(text))?{image:image??replyMemes.get(text)}:{}),...(voiceTo?{voiceTo}:{})});};
+        watchSurvival(reactionBaseline);
         const immediateFeedback=createImmediateFeedback(reactionBaseline,createFeedbackLeafPublisher(leaf=>writeSpeech(leaf)));
         observeCommits(immediateFeedback);
         const impactReplies=createImpactReplies(budget,model!,unitOfWork,lease.signal,persona,

@@ -18,7 +18,7 @@ import {UnitOfWork} from '../dist/storage/uow.js';
 import {buildCognitiveContext} from '../dist/host/cognitive-context.js';
 import {createInteractionReactions,INTERACTION_QUIET_MS} from '../dist/host/interaction-reactions.js';
 import {foodRequestPolicy} from '../dist/host/food-request.js';
-import {createSurvivalSpeech} from '../dist/host/survival-speech.js';
+import {createSurvivalSpeech,watchSurvivalSpeech} from '../dist/host/survival-speech.js';
 import {DurableCognitiveBudget} from '../dist/host/cognitive-budget.js';
 
 const minute=60_000, start=Date.parse('2026-12-08T23:50:00+08:00');
@@ -274,6 +274,38 @@ test('survival speech has one independent opportunity per minute while conscious
   assert.equal(f.state.life.spirit.value,0);
   assert.deepEqual(survivalSpeechDetails.map(detail=>detail.status),['completed','completed','completed']);
   assert.equal(f.state.life.events.filter(event=>event.type==='conversation.assistant').length,1);
+});
+
+test('a survival model call crossing the minute boundary does not skip the next minute',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:start+minute-2000});
+  const f=fixture(),controller=new AbortController(),times=[];
+  f.state.humanity.health.health.heart=f.state.humanity.health.health.lungs=0;
+  syncBodyExposure(f.state,f.now);
+  let finish;
+  const observe=watchSurvivalSpeech(async petId=>{
+    assert.equal(petId,'main');
+    times.push(Date.now());
+    if(times.length===1)await new Promise(resolve=>{finish=resolve;});
+  },controller.signal,()=>assert.fail('Survival minute failed'));
+  observe(f.state);
+  t.mock.timers.tick(1);
+  t.mock.timers.tick(4000);
+  assert.equal(times.length,1);
+  finish();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1);
+  assert.equal(times.length,2);
+  assert.equal(Math.floor(times[1]/minute),Math.floor(times[0]/minute)+1);
+  await new Promise(setImmediate);
+  f.state.legacy.chatTurns={busy:{status:'running',at:Date.now()}};
+  observe(f.state);
+  t.mock.timers.tick(minute);
+  assert.equal(times.length,2);
+  f.state.legacy.chatTurns={};
+  observe(f.state);
+  t.mock.timers.tick(1);
+  assert.equal(times.length,3);
+  controller.abort();
 });
 
 test('weather danger asks for help and leaves her in the scene until the owner sends her to the hospital',async()=>{
