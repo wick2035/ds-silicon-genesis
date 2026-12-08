@@ -18,6 +18,8 @@ Object.assign(PetSprite.prototype, {
     const d = this.dragState;
     if (d.active || d.dragging || this.justDragged || this.menuOpen || this.operatorMenuBusy) return;
     e.preventDefault();
+    this.interruptLifeScene?.();
+    if (this.sleepPhase === 'end') this.wakeLifeSuppressed = true;
     this.stopThrow(); // 菜单弹出前停住飞行中的宠物
     this.stopMove(); // 菜单悬停期间宠物不漫游
     // 桌面专属工具根项 + 共享菜单树（动作 → 分类 → 具体动画）。碎碎念/对话无条件显示：手动触发
@@ -208,6 +210,19 @@ Object.assign(PetSprite.prototype, {
   // 挂着的长轮询那一拍立刻返回并展示（同一展示路径）。数据只有一个出口（S），菜单只负责让它刷新。
   // 不做 balanceEnabled 门控：手动请求不受开关限制，关了余额的宠物被点一次也该看到数据。
   showBalanceFromMenu() {
+    if (window.petBridge?.worksiteOnly) {
+      void fetch(BALANCE_URL, { method: 'POST', signal: this.ac.signal })
+        .then(response => response.json())
+        .then(state => {
+          if (this.ac.signal.aborted) return;
+          if (state?.ok === true && ['money', 'points', 'windows', 'custom'].includes(state.shape)) {
+            this.showBalanceNow(state, true);
+          } else if (state?.ok === false && typeof state.reason === 'string') this.showBalanceNotice(state, true);
+        }).catch(error => {
+          if (!this.ac.signal.aborted) console.warn('[dsh-pet] 菜单查看余额：刷新动作未成功', error.message);
+        });
+      return;
+    }
     S.postAction(BALANCE_URL)
       .then((ok) => {
         if (!ok) console.warn('[dsh-pet] 菜单查看余额：刷新动作未成功');
@@ -298,6 +313,7 @@ Object.assign(PetSprite.prototype, {
   },
 
   showChatFromMenu(image, encoded) {
+    this.interruptLifeScene?.();
     if (this.chatMount) {
       this.chatMount.close();
       this.chatMount = null;
@@ -356,6 +372,7 @@ Object.assign(PetSprite.prototype, {
       this.closeTodo();
       return;
     }
+    this.interruptLifeScene?.();
     const panel = S.createTodoPanel({
       baseUrl: BASE + '/todos',
       onClose: () => this.closeTodo(),

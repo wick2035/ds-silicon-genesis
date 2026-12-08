@@ -61,6 +61,7 @@ Object.assign(PetSprite.prototype, {
     else delete this.painStage.dataset.impactStage;
     this.painStage.dataset.bodyPhase = impactStage === 'settled' ? 'curled' : 'startled';
     this.bodyProtected = true;
+    this.cancelLifeScene?.();
     this.stopMove();
     this.cancelBody?.();
     this.painStage.dataset.cryingActive = 'true';
@@ -102,6 +103,7 @@ Object.assign(PetSprite.prototype, {
     if (phase === 'well' && !crying) { this.stopPainReaction(); return; }
     const changed = this.painStage?.dataset.bodyPhase !== phase;
     this.bodyProtected = crying || phase !== 'recovering';
+    this.cancelLifeScene?.();
     this.stopMove();
     this.painStage?.classList.add('is-crying');
     if (this.painStage) {this.painStage.dataset.bodyPhase = phase;this.painStage.dataset.cryingActive = String(crying);}

@@ -94,6 +94,9 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
   this.renderBubble();
   // 睡觉：气泡与 workState 已经更新，动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
   if (this.sleeping) return;
+  if (this.hasLifeScenes?.() && (this.bodyExecuting || this.bodyProtected || this.phoneUsing ||
+    this.dragState.active || this.throwRef != null || this.chatOpen || this.affectWorld?.chatActive ||
+    this.lifeWindowVisible === false || document.hidden)) return;
   // 循环语义：终态播一遍回 idle；非终态多候选档位播一遍 → ended 轮换到下一候选；
   // 非终态单候选档位无限循环。
   const rotating = !terminal && Array.isArray(slot) && slot.length > 1;
@@ -246,6 +249,7 @@ PetSprite.prototype.showBalanceNow = function showBalanceNow(state, manual) {
   if (this.sleeping) return;
   if (!this.pet.balanceEnabled) return;
   if (p === undefined) return;
+  if (this.hasLifeScenes?.() && this.lifeSceneBlocked()) return;
   const pool = this.animations.events?.balance;
   if (!pool || pool.length === 0) {
     console.error('[dsh-pet] 配置缺少 animations.events.balance，无法播放余额事件动画');
@@ -335,6 +339,7 @@ function applySayLeaf(petId, leaf) {
       s.showInnerThought?.(said.text);
       continue;
     }
+    if (leaf.data?.companionWhisper === true && said.anim !== false) s.playLifeWhisper?.();
     if (leaf.data?.careReaction === true && s.showCareReaction) s.showCareReaction(said.text,said.duration,said.anim);
     else s.showWhisper(said.text, said.image, said.url, said.duration, said.anim);
     // 两端各判各的：叶子点名 desktop 才念，没点名或点了网页端就只弹气泡。

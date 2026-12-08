@@ -19,6 +19,15 @@ Object.assign(PetSprite.prototype, {
   onPointerDown(e) {
     // 只认左键：右键进入拖拽判定会与右键菜单打架
     if (e.button !== 0 || this.unconscious) return;
+    this.lifeTap = null;
+    const lifePress = this.hasLifeScenes?.() ? {
+      id: e.pointerId,
+      at: performance.now(),
+      dozing: this.lifeScene?.kind === 'doze' && this.frontGen === this.lifeScene.generation,
+    } : null;
+    if (this.sleepPhase === 'end') this.wakeLifeSuppressed = true;
+    if (lifePress?.dozing) this.cancelLifeScene();
+    else this.interruptLifeScene?.();
     this.cancelBody?.();
     // 占用锁：用户点了或拖了这只宠物 = 用户接管，立刻撤掉第三方占用。这是唯一一处「渲染端 → 宿主」
     // 的锁上报——宿主看不见鼠标，而锁在它手里（/lock/release 的 force 形态）。
@@ -119,6 +128,7 @@ Object.assign(PetSprite.prototype, {
     this.dragState.anchorX = this.pos.x + this.halfW;
     this.dragState.anchorY = this.pos.y + this.halfH;
     this.dragState.petPress = petPress;
+    this.dragState.lifePress = lifePress;
   },
 
   onPointerMove(e) {
@@ -250,6 +260,14 @@ Object.assign(PetSprite.prototype, {
           window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
         }
       }
+    }
+    const lifePress = d.lifePress;
+    if (lifePress && !wasDragging) {
+      const tap = e?.type === 'pointerup' && e.pointerId === lifePress.id && !isOpenShortcut(e) &&
+        performance.now() - lifePress.at < PET_HOLD_MS &&
+        Math.hypot(toLocal(e.screenX) - d.sx, toLocal(e.screenY) - d.sy) < S.DRAG_THRESHOLD;
+      if (tap) this.lifeTap = { at: performance.now(), dozing: lifePress.dozing };
+      else if (lifePress.dozing && this.anim === desktopLifeScenes.doze) this.playIdle();
     }
   },
 
@@ -391,6 +409,8 @@ Object.assign(PetSprite.prototype, {
     const d = this.dragState;
     const petGesture = this.petGestureReady;
     this.petGestureReady = false;
+    const lifeTap = this.lifeTap;
+    this.lifeTap = null;
     if (d.active || d.dragging || this.justDragged) return;
     // Ctrl（macOS 为 Cmd）+ 左键 = 呼出 DSH：与菜单首项同一动作，只是快捷键——
     // 不播点击动画、也不参与积分。
@@ -410,7 +430,11 @@ Object.assign(PetSprite.prototype, {
     }
     this.stopThrow();
     this.stopMove();
-    if (!petGesture || this.petCarePending) return;
+    if (!petGesture) {
+      if (lifeTap && performance.now() - lifeTap.at < 400) this.playLifeTap(lifeTap.dozing);
+      return;
+    }
+    if (this.petCarePending) return;
     this.petCarePending = true;
     playClickSound();
     void this.requestCare('pet').catch(error=>{

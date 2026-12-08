@@ -102,6 +102,7 @@ class PetSprite {
   }
 
   dispose() {
+    this.cancelLifeScene?.();
     this.stopPainReaction();
     this.ac.abort();
     this.inputRegionMutation.disconnect();

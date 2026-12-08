@@ -241,6 +241,13 @@ function createWindows({
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     // 被遮挡的窗口默认暂停渲染，表现成「消失」；关掉后台节流让它持续渲染
     win.webContents.setBackgroundThrottling(false);
+    if (process.env.SILICON_HELPER_EPOCH) {
+      const shareVisibility = () => {
+        if (!win.webContents.isDestroyed()) win.webContents.send('pet:life-visibility', win.isVisible() && !win.isMinimized());
+      };
+      for (const event of ['hide', 'show', 'minimize', 'restore']) win.on(event, shareVisibility);
+      win.webContents.on('did-finish-load', shareVisibility);
+    }
     // 屏蔽 Electron 默认右键菜单：右键菜单由渲染端统一自绘，绝无双菜单
     win.webContents.on('context-menu', (event) => event.preventDefault());
     // 页面级缩放与渲染端 CONFIG.scale 同源；show:false 的窗口 zoomFactor 不生效，须加载后设置

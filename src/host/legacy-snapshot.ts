@@ -5,6 +5,7 @@ import { SOFT_SCENES } from '../../vendor/pet-plugins/behavior/soft-tantrum.mjs'
 import { describeHumanity } from '../../vendor/dsh-pet/src/host/humanity.mjs';
 import { spiritCost } from '../kernel/spirit.js';
 import {bodyFear,isUnconscious} from './body-health.js';
+import {hasRunningChat} from './active-conversation.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 type Obj=Record<string,any>;
 
@@ -41,5 +42,5 @@ export function projectLegacySnapshot(envelope:CanonicalEnvelope, providers:Reco
   const soft={scenes:Object.entries(SOFT_SCENES).map(([id,s])=>({id,label:s.label,pose:s.pose})),current:p.world?.soft?.current?.expires>now?p.world.soft.current:null};
   const world={...(p.world||{}),command:null,soft,activity:null,body:h.body||null,...(unconscious?{unconscious}:{}),sleeping:unconscious||!!(h.sleeping||h.resting),confirmedSleep:unconscious||envelope.humanity.sleeping===true,space:p.space||null,paused:envelope.life.constraints.paused,actions:{...BODY_ACTIONS,drink:['喝水','喝水'],pet:['点击回应-挠痒咯咯笑','被摸摸'],soothe:['点击回应-害羞惊讶','被安慰'],accompany:['待机呼吸休闲','安静陪伴']},affect:deriveAffect(h),services:service,labor};
   const state={...p,world:{...(p.world||{}),command:null},facts,sources:Object.fromEntries(events.filter((e:Obj)=>sources.has(e.id)).map((e:Obj)=>[e.id,{ts:e.ts,text:String(e.text||'').slice(0,1000)}])),seen:undefined,forgotten:undefined,events:events.slice(-100),reactionError:null,providers:{search:!!providers.search,fetch:!!providers.fetch,image:!!providers.image,model:!!providers.model,bili:!!providers.bili},abilities,jobs:(p.jobs||[]).slice(-20),stats:{events:events.length,memories:facts.length},growth:{...growth,memories:(growth.memories||[]).filter((m:Obj)=>!m.deleted),strategies:(growth.strategies||[]).filter((m:Obj)=>!m.deleted),attempts:(growth.attempts||[]).slice(-60),goals:(growth.goals||[]).slice(-30)},learning,services:service};
-  return {state,world,labor,services:service};
+  return {state,world:{...world,chatActive:hasRunningChat(envelope,now)},labor,services:service};
 }

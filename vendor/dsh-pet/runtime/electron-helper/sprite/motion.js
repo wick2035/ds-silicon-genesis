@@ -103,6 +103,7 @@ Object.assign(PetSprite.prototype, {
   /** 抛掷驱动：重力 + 边缘反弹 + 落地摩擦，落定后写入 customPos */
   startThrow(px, py, vx, vy, origin = 'unknown') {
     if (this.priorityCare) return;
+    this.interruptLifeScene?.();
     this.stopDragFollow();
     this.stopMove();
     this.wakeForThrow(origin);

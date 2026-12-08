@@ -6,6 +6,6 @@ export function isPresentationRoute(pathname:string,method:string):boolean {
   const path=pathname.replace(/^\/dsh-pet-7340\//,'');
   if(method==='POST' && ['position','throw','anim','broadcast','focus-session','work-status','pet-avatar','pose/report','menu/click','menu/item','bubble/clear','lock','lock/release','reload','pet-display','pet-config','config'].includes(path))return true;
   if(method==='PUT' && path==='config')return true;
-  if(method==='DELETE' && path==='menu/item')return true;
+  if(method==='DELETE' && ['menu/item','work-status'].includes(path))return true;
   return method==='POST' && /^playback\/[A-Za-z0-9-]+\/report$/.test(path);
 }

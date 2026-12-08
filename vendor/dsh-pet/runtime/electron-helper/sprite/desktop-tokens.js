@@ -124,7 +124,7 @@
     if(this.sleeping||this.frozen||this.phoneUsing||this.dragState.active||this.tokenScene?.dragging){await post('interrupted',{reason:'身体被抓住、入睡或正在占用'}).catch(()=>{});return;}
     if(this.tokenScene && !this.tokenScene.canPickUp(c.coinId)){await post('interrupted').catch(()=>{});return;}
     this.bodyExecuting=true;this.bodyCommandId=c.id;this.pickupCoinId=c.coinId;this.stopMove();this.stopThrow();
-    let timer,frame,played=false,front,ended;
+    let timer,frame,played=false,front,ended,collected=false;
     try{
       const asset=actions?.[c.steps[c.index].action]?.[0];
       if(!asset||c.locomotion==='crawl'||this.bodyProtected||this.humanity?.body?.phase==='recovering'){await this.crawlForToken(c,post);return;}
@@ -153,8 +153,17 @@
         };frame=requestAnimationFrame(watch);
       });
       await post('completed',{played,x:(this.pos.x+this.halfW)/VIEW.w,y:(this.pos.y+this.height)/VIEW.h});
+      collected=c.index===1;
     }catch(e){if(!this.ac.signal.aborted&&!/爸爸抓住|身体被抓住|已收起/.test(e.message))this.tokenScene?.announce(e.message);await post('interrupted',{reason:e.message}).catch(()=>{});}
-    finally{clearTimeout(timer);cancelAnimationFrame(frame);if(front&&ended)front.removeEventListener('ended',ended);this.bodyExecuting=false;this.pickupCoinId=null;this.cancelBody=null;if(!this.ac.signal.aborted){this.pollTokenSoon();if(!this.bodyProtected&&!this.sleeping)this.playIdle();}}
+    finally{
+      clearTimeout(timer);cancelAnimationFrame(frame);
+      if(front&&ended)front.removeEventListener('ended',ended);
+      this.bodyExecuting=false;this.pickupCoinId=null;this.cancelBody=null;
+      if(!this.ac.signal.aborted){
+        this.pollTokenSoon();
+        if(!this.bodyProtected&&!this.sleeping&&!(collected&&this.playLifeToken?.(c.id)))this.playIdle();
+      }
+    }
   };
   // A stable desktop canvas: only the character moves inside it. The floor layer
   // never inherits a moving OS window origin. Transparent regions still pass through.

@@ -11,7 +11,7 @@
   proto.showWhisper=function(...args){if(this.renderingInnerThought)return old.whisper.apply(this,args);};
   proto.showInnerThought=function(text){if(Date.now()<(this.careBubbleUntil||0))return;this.renderingInnerThought=true;try{return this.showWhisper(text,undefined,undefined,6500,false);}finally{this.renderingInnerThought=false;}};
   proto.showCareReaction=function(text,duration=12000,anim=false){this.careBubbleUntil=Date.now()+duration;this.renderingInnerThought=true;const play=anim===true&&!this.sleeping&&!this.bodyExecuting&&!this.bodyProtected&&!this.phoneUsing&&!this.dragState?.active&&!this.playback&&this.animations?.events?.whisper?.length>0;try{return this.showWhisper(text,undefined,undefined,duration,play);}finally{this.renderingInnerThought=false;}};
-  proto.playIdle=function(...args){if(this.bodyProtected || this.bodyExecuting || this.phoneUsing)return;if(this.playAngerPose()||this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
+  proto.playIdle=function(...args){if(this.bodyProtected || this.bodyExecuting || this.phoneUsing || this.lifeScene)return;if(this.playAngerPose()||this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
   proto.switchTo=function(name,...args){
     if(this.priorityCare)return;
     const sleepAsset=this.sleeping&&name===this.sleepSet?.[this.sleepPhase];
@@ -33,6 +33,7 @@
   };
   proto.switchAffectPose=function(name,once,pace){this.affectIdleRate=pace;try{return this.switchTo(name,once);}finally{this.affectIdleRate=null;}};
   proto.playAngerPose=function(){
+    if(this.lifeScene)return false;
     const a=this.liveAffect,w=this.affectWorld,anger=a?.emotions?.anger;
     if(!(anger>=32)||affectBlocked(this,w)||w.body?.phase!=='well'||this.pending||this.ac?.signal.aborted||this.throwRef!=null||this.moveRef!=null||
       this.posFollow!=null||this.riceDragging||this.riceFlying||this.tokenScene?.dragging||this.workState&&this.workState!=='success'&&this.workState!=='error')return false;
@@ -43,12 +44,14 @@
     this.stopMove();this.switchAffectPose(asset,true,Math.max(.9,a.pace));return true;
   };
   proto.playAffectIdle=function(){
+    if(this.lifeScene)return false;
     const a=this.liveAffect,w=this.affectWorld;
     if(!a||affectBlocked(this,w))return false;
     const fatigue=w.actions?.rest?.[0];
     const idle=this.animations?.idle?.[0]||w.actions?.listen?.[0];
     const loopingFatigue=fatigue&&this.anim===fatigue&&this.once;
     if(fatigue&&(a.hardRest||a.idleAction==='rest')){
+      if(this.tryLifeDoze?.())return true;
       if(!loopingFatigue){
         this.stopMove();
         this.switchAffectPose(fatigue,false,a.pace);
@@ -64,7 +67,7 @@
     const asset=w.actions?.[a.idleAction]?.[0];if(!asset)return false;
     const now=Date.now();
     if(this.lastAffectPose && now-this.lastAffectPose<18000){
-      this.stopMove();this.switchAffectPose(idle,false,a.pace);return true;
+      this.stopMove();this.switchAffectPose(idle,!!this.hasLifeScenes?.(),a.pace);return true;
     }
     this.lastAffectPose=now;this.stopMove();
     this.switchAffectPose(asset,true,a.pace);return true;
@@ -112,6 +115,7 @@
       }
       if(data.world)this.syncPhoneBody(data.world);
       if(data.world)this.syncAffectBody(data.world);
+      void this.pollLifeScenes?.();
       const confirmedSleep=data.world?.confirmedSleep;
       if(this.restAction&&c?.id!==this.restAction.id&&typeof confirmedSleep==='boolean'&&!this.sleepReportPending){
         this.restAction=null;
@@ -123,7 +127,14 @@
         }
       }
       // Rehydrate a committed sleep after a reconnect or interrupted wake.
-      if(confirmedSleep===true&&!this.sleeping&&!this.bodyExecuting&&!this.sleepReportPending&&this.throwRef==null&&this.throwToken===throwToken){const set=(this.animations.sleep||[]).find(s=>s?.start?.length&&s?.loop?.length&&s?.end?.length);if(set){this.sleeping=true;this.sleepSet={start:set.start[0],loop:set.loop[0],end:set.end[0]};this.sleepPhase='loop';this.stopMove();this.stopPainReaction?.();this.switchTo(this.sleepSet.loop,false);}}
+      if(confirmedSleep===true&&!this.sleeping&&!this.bodyExecuting&&!this.sleepReportPending&&
+        !this.lifeScene?.gate.wake&&this.throwRef==null&&this.throwToken===throwToken){
+        const set=(this.animations.sleep||[]).find(s=>s?.start?.length&&s?.loop?.length&&s?.end?.length);
+        if(set){
+          this.sleeping=true;this.sleepSet={start:set.start[0],loop:set.loop[0],end:set.end[0]};
+          this.sleepPhase='loop';this.stopMove();this.stopPainReaction?.();this.switchTo(this.sleepSet.loop,false);
+        }
+      }
       const thought=data.world?.body?.phase!=='well'?data.world?.body?.label:c?.source==='curiosity'?data.world.questions.at(-1)?.text:'';
       if(!this.unconscious && thought && thought!==this.lastInnerThought){this.lastInnerThought=thought;this.showInnerThought(thought);}
       if(this.unconscious)return;

@@ -8,14 +8,15 @@
 'use strict';
 
 Object.assign(PetSprite.prototype, {
-  switchTo(next, nextOnce, playbackId, url) {
+  switchTo(next, nextOnce, playbackId, url, scene) {
     if (!next) return;
+    if (this.lifeScene && this.lifeScene !== scene) this.cancelLifeScene();
     // 「当前在播哪一段」只在这里写：ended 分流、回空闲补丁、随机链避重都读它。
     // 交给调用方维护时 switchTo(x, false) 会留下过期值，events.js 判「是不是工作动画」就永远不成立。
     this.anim = next;
     this.once = !nextOnce;
     const pending = this.pending;
-    if (pending && pending.anim === next && pending.once === nextOnce) {
+    if (!scene && pending && pending.anim === next && pending.once === nextOnce) {
       // 防重命中（单动画点击时目标=当前动画，不重播）：仍消费 Q 弹标记，压当前前台视频，
       // 保证「点击唯一动画」时挤压反馈不丢（与浏览器同构）。
       if (this.pendingSquash) {
@@ -30,6 +31,7 @@ Object.assign(PetSprite.prototype, {
       return;
     }
     const gen = ++this.gen;
+    if (scene) scene.generation = gen;
     this.pending = { anim: next, once: nextOnce, gen };
     const target = this.front === 0 ? this.videoB : this.videoA;
     const el = target;
@@ -41,7 +43,9 @@ Object.assign(PetSprite.prototype, {
     el.muted = true;
     el.autoplay = true;
     el.playsInline = true;
-    el.onended = nextOnce ? () => this.handleEnded() : () => this.restartLoop(el);
+    el.onended = nextOnce ? () => {
+      if (this.frontGen === gen) this.handleEnded(gen);
+    } : () => this.restartLoop(el);
     // 加载兜底（同浏览器端 10s 超时）：素材加载失败或卡住时必须释放 pending，否则它永久挂起——
     // 相同目标会被防重分支吞掉、不同目标靠 gen 覆盖，表现就是「点了没反应」。
     const loadGuard = (why) => {
@@ -53,6 +57,7 @@ Object.assign(PetSprite.prototype, {
         if (this.playback === playbackId) this.playback = null;
         this.reportPlayback(playbackId, 'failed', why === 'video error' ? 'decode-error' : 'asset-load');
       }
+      if (scene) this.failLifeClip(scene, gen);
     };
     const loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
     el.onerror = () => {
@@ -64,7 +69,7 @@ Object.assign(PetSprite.prototype, {
       el.removeEventListener('loadeddata', onReady);
       window.clearTimeout(loadTimer);
       if (this.pending?.gen !== gen) return;
-      el.onerror = null;
+      el.onerror = scene ? () => this.failLifeClip(scene, gen) : null;
       const old = this.front === 0 ? this.videoA : this.videoB;
       el.classList.add('is-front');
       if (old && old !== el) {
@@ -78,6 +83,7 @@ Object.assign(PetSprite.prototype, {
         }
       }
       this.front = this.front === 0 ? 1 : 0;
+      this.frontGen = gen;
       this.pending = null;
       this.playback = playbackId || null;
       el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
@@ -87,6 +93,7 @@ Object.assign(PetSprite.prototype, {
           if (playbackId) this.reportPlayback(playbackId, 'playing');
         })
         .catch(() => {
+          if (scene) this.failLifeClip(scene, gen);
           // 自动播放被拒 / 元素不可播：如实回 failed，不改播放控制
           if (!playbackId) return;
           if (this.playback === playbackId) this.playback = null;
@@ -140,6 +147,7 @@ Object.assign(PetSprite.prototype, {
     const el = this.front === 0 ? this.videoA : this.videoB;
     const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;
     if (next) {
+      this.cancelLifeScene?.();
       // 停住正在播的那一段：宿主停不掉一段视频，完全静止只能由渲染端执行；只堵随机链入口不够，
       // 那个入口要等动画播完才被调用。
       this.stopMove();
@@ -216,6 +224,7 @@ Object.assign(PetSprite.prototype, {
         return;
       }
       this.sleepPhase = 'end';
+      this.wakeLifeSuppressed = false;
       this.stopMove();
       this.playOnce(this.sleepSet.end);
       console.log(stamp + ' 醒来：播 ' + this.sleepSet.end + ' 一遍');
@@ -223,6 +232,7 @@ Object.assign(PetSprite.prototype, {
     }
     // 已在睡（含正在播「起来」的过渡段）：重复叶子不重放，保持原套
     if (this.sleeping) return;
+    this.cancelLifeScene?.();
     this.sleeping = true;
     this.sleepSet = { start: state.start, loop: state.loop, end: state.end };
     this.sleepPhase = 'start';
@@ -269,9 +279,14 @@ Object.assign(PetSprite.prototype, {
       : window.petBridge.reportInteraction(kind,detail)).then(result => {
       if (!result?.ok) throw Error(result?.message || '桌宠休息状态未确认');
       if (this.restAction === action) this.restAction = null;
-    }).catch(error => console.warn('[大肥鱼] 休息状态未保存',error.message));
+      return true;
+    }).catch(error => {
+      console.warn('[大肥鱼] 休息状态未保存', error.message);
+      return false;
+    });
     this.sleepReportPending = report;
     void report.finally(() => { if (this.sleepReportPending === report) this.sleepReportPending = null; });
+    return report;
   },
 
   // 动画链（纯逻辑在 shared）
@@ -282,6 +297,7 @@ Object.assign(PetSprite.prototype, {
     // 睡觉：随机链整个停住——不掷骰、不自己走、不自己翻朝向。醒来时 setSleep 先播 end，
     // 播完由 handleEnded 清掉睡觉态再回到这里（那时 sleeping 已经为 false）。
     if (this.sleeping) return;
+    if (this.hasLifeScenes?.() && (document.hidden || this.lifeWindowVisible === false || this.lifeScene)) return;
     this.stopMove();
     const { animations, animationWeights } = { animations: this.animations, animationWeights: this.weights };
     // Tiredness and discomfort actually reduce autonomous movement, while explicit commands retain control.
@@ -289,6 +305,14 @@ Object.assign(PetSprite.prototype, {
     if (this.humanity?.resting || (body && (body.stamina < 25 || body.energy < 25 || body.pain > 35))) {
       this.playOnce(S.pick(animations.idle, this.anim));
       return;
+    }
+    if (this.hasLifeScenes?.()) {
+      if (!this.dragState.active && !this.chatOpen && !this.menuOpen && !this.todoOpen && !this.affectWorld?.chatActive &&
+        this.resumeWorkStatusAnim()) return;
+      if (this.lifeSceneBlocked({ ambient: true })) {
+        this.playOnce(S.pick(animations.idle, this.anim));
+        return;
+      }
     }
     const roll = Math.random();
     // 宠物固定：掷骰时把「转向 / 移动」两档权重按 0 算，随机链不再让宠物自己翻朝向或走开；
@@ -302,8 +326,7 @@ Object.assign(PetSprite.prototype, {
     } else if (k === 'move') {
       const moved = this.tryMove();
       if (moved === false) {
-        const act = S.pickCategoryAction(animations.categories, animations.idle, this.facing, this.anim);
-        next = act.name;
+        next = this.pickIdleAction();
       } else if (typeof moved === 'string') {
         next = moved;
       } else {
@@ -312,13 +335,18 @@ Object.assign(PetSprite.prototype, {
         return;
       }
     } else {
-      const act = S.pickCategoryAction(animations.categories, animations.idle, this.facing, this.anim);
-      next = act.name;
+      next = this.pickIdleAction();
     }
     this.playOnce(next);
   },
 
-  handleEnded() {
+  pickIdleAction() {
+    const { categories, idle } = this.animations;
+    return this.hasLifeScenes?.() ? S.pick(idle, this.anim)
+      : S.pickCategoryAction(categories, idle, this.facing, this.anim).name;
+  },
+
+  handleEnded(generation) {
     if (this.priorityCare) return;
     // 播放回执：前台视频真的播完了 → 如实回 ended。放在拖拽守卫之前——「播完了」是既成事实，
     // 拖拽守卫管的是动画链怎么推进，不该影响回执的准确性。
@@ -327,6 +355,7 @@ Object.assign(PetSprite.prototype, {
       this.playback = null; // 先清再上报：后续链式换源不该把它当成「被打断」
       this.reportPlayback(done, 'ended');
     }
+    if (this.pending) return;
     // 睡觉：动画链的推进归睡觉状态机（start 播完 → loop；end 播完 → 清态回随机链）。
     // 放在拖拽守卫之前：睡着时拖拽不换动画、睡姿照播，start 播完必须照常切 loop，否则松手就停在末帧。
     // 这几条分支都提前 return，其余 ended 逻辑（事件轮换、朝向翻转、随机链）在被拦住时一律不执行。
@@ -346,8 +375,10 @@ Object.assign(PetSprite.prototype, {
         this.sleeping = false;
         this.sleepSet = null;
         this.sleepPhase = null;
-        this.reportSleepPlayback('wake');
-        this.playIdle();
+        const restId = this.restAction?.id;
+        const receipt = this.reportSleepPlayback('wake');
+        if (this.hasLifeScenes?.() && !this.wakeLifeSuppressed) void this.playLifeWake(receipt, restId);
+        else this.playIdle();
         return;
       }
       // loop 段本不该有 ended；真收到说明前台被别的动画（本地菜单点播）顶掉过，接回睡姿，别停在末帧
@@ -362,6 +393,7 @@ Object.assign(PetSprite.prototype, {
     // 恢复档位」：持锁者每投一次带 anim 的气泡，说话动画播完就把工作状态动画点回来。
     // 播放回执已在上面上报，不受这一行影响。
     if (this.frozen) return;
+    if (this.onLifeClipEnded?.(generation)) return;
     const { animations } = { animations: this.animations };
     // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
     const isEvent = S.isEventAnim(animations.events, this.anim);
@@ -400,7 +432,7 @@ Object.assign(PetSprite.prototype, {
       if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
       return;
     }
-    this.playIdle();
+    if (!this.tryLifeIdle?.(generation)) this.playIdle();
   },
 
   // 互动/事件动画播完后恢复工作状态档位循环：非终态 → 按当前档位重选动画（避开当前段）；

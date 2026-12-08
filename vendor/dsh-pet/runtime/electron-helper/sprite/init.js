@@ -200,7 +200,20 @@ Object.assign(PetSprite.prototype, {
     // 事件（与浏览器同一套：pointerdown/move、click、window pointerup/cancel）
     const ac = new AbortController();
     this.ac = ac;
-    document.addEventListener('visibilitychange', () => { if (document.hidden) this.stopPainReaction(); }, { signal: ac.signal });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.stopPainReaction();
+      if (this.hasLifeScenes?.()) this.syncLifeVisibility();
+    }, { signal: ac.signal });
+    if (this.hasLifeScenes?.()) {
+      const off = window.petBridge.onLifeWindowVisibility?.(visible => {
+        this.lifeWindowVisible = visible;
+        this.syncLifeVisibility();
+      });
+      if (off) ac.signal.addEventListener('abort', off, { once: true });
+      matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', event => {
+        if (event.matches) this.interruptLifeScene();
+      }, { signal: ac.signal });
+    }
     // 级联菜单新增面板、聊天输入增长都可能在鼠标停住时发生，不能只等下一次 mousemove。
     this.inputRegionResize = new ResizeObserver(() => this.syncInputRegions());
     this.inputRegionElements = new Set();

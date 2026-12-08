@@ -63,6 +63,16 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, hostReq
     if(!petId || !restraint.get(petId) || !sender.isVisible())return false;
     try{return powerMonitor.getSystemIdleTime()>=120;}catch{return false;}
   });
+  ipcMain.handle('pet:desktop-idle', event => {
+    const sender = BrowserWindow.fromWebContents(event.sender);
+    const petId = [...petWindows.state.windows].find(([, win]) => win === sender)?.[0];
+    const current = restraint.get(petId);
+    if (!epoch || !current || current.sender !== event.sender || current.failed ||
+      !sender.isVisible() || sender.isMinimized()) return null;
+    try {
+      return { seconds: powerMonitor.getSystemIdleTime(), sampledAt: Date.now() };
+    } catch { return null; }
+  });
   ipcMain.handle('pet:action-receipt', async (event, receipt) => {
     const sender=BrowserWindow.fromWebContents(event.sender);
     const petId=[...petWindows.state.windows].find(([,win])=>win===sender)?.[0];
