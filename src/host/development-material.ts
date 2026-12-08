@@ -1,3 +1,4 @@
+import {conversationEvidence} from './dialogue-evidence.js';
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 import {promptData} from './prompt-data.js';
 import {SPEAKER_MEMORY_RULE,speechIdentity,speechSources} from '../kernel/speech-provenance.js';
@@ -16,7 +17,8 @@ export function developmentMaterial(state:CanonicalEnvelope,date:string,used=new
   const all=state.life.events,byId=new Map(all.map(e=>[e.eventId,e]));
   const valid=(e:typeof all[number])=>!Object.hasOwn(state.life.invalidSources,e.eventId)&&
     (!Array.isArray((e.payload as any)?.sourceIds)||(e.payload as any).sourceIds.every((id:string)=>!Object.hasOwn(state.life.invalidSources,id)&&(e.type!=='self.thought'||byId.has(id))));
-  const eligible=all.filter(e=>!used.has(e.eventId)&&valid(e)&&developmentDay(e.occurredAt)===date&&
+  const ledger=conversationEvidence(state.life);
+  const eligible=all.filter(e=>!used.has(e.eventId)&&valid(e)&&(e.type!=='conversation.assistant'||!e.source?.startsWith('qq-')||!!ledger.evidence(e))&&developmentDay(e.occurredAt)===date&&
     (['observed','verified','reported'].includes(e.evidenceLevel)||['self.thought','conversation.assistant'].includes(e.type))&&!e.type.startsWith('development.'))
     .sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt));
   const selected=new Map<string,typeof all[number]>();

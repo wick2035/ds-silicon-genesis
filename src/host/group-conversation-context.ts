@@ -21,7 +21,7 @@ export function recentGroupActivity(state:Pick<LifeState,'events'|'actions'|'rec
       if(!incoming.length&&!proactive)return [];
       const action=(state.actions??[]).find(a=>a.actionType==='qq.send'&&a.parameters.scene==='group'&&a.parameters.content===p.text&&a.sourceIds.some(id=>proactive?id===request.eventId:incoming.some((m:typeof e)=>m.eventId===id)));
       const receipt=(state.receipts??[]).find(r=>r.actionId===action?.id&&r.receiptId===action?.receiptId&&live(r.receiptId));
-      const receiptEvent=receipt?state.events.find(event=>event.type==='action.receipt'&&event.causationId===receipt.receiptId&&(event.payload as any)?.actionId===action?.id&&live(event.eventId)):undefined;
+      const receiptEvent=receipt?state.events.find(event=>(event.type==='action.receipt'||event.type==='action.reconciled')&&event.causationId===receipt.receiptId&&(event.payload as any)?.actionId===action?.id&&live(event.eventId)):undefined;
       const sent=action?.status==='COMPLETED'&&receipt?.status==='COMPLETED'&&receiptEvent&&receipt.details?.kind==='qq.send'&&typeof receipt.details.messageId==='string';
       return [{channel:'qq-group',groupId:p.groupId,at:e.occurredAt,speaker:'大肥鱼',text:p.text.slice(0,300),
         delivery:sent?'已确认发送':action?.status==='FAILED'||action?.status==='CANCELLED'?'未发送成功':'发送尚未确认',

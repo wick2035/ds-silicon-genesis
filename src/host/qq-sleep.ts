@@ -38,11 +38,14 @@ export function trustedGroupMessages(state:CanonicalEnvelope,ids:string[]):LifeE
     assertGroupReplyAllowed(state,id);return event;
   });
   if(events.some(e=>(e.payload as any)?.groupId!==(events[0]?.payload as any)?.groupId))throw Error('群聊消息不在同一个群');
-  return events;
+  return events.sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt));
 }
 
 export function deferSleepingMessages(state:CanonicalEnvelope,events:LifeEvent[]):void {
-  for(const event of events)if(event.actorId!=='dad')(event.payload as Record<string,unknown>).sleepDeferred=true;
+  for(const event of events)if(event.actorId!=='dad'&&!(event.payload as any).sleepDeferred){
+    const index=state.life.events.indexOf(event);
+    if(index>=0)state.life.events[index]={...event,payload:{...event.payload as object,sleepDeferred:true}};
+  }
   const qq=(state.legacy as any).qq;
   if(!qq)return;
   const ids=new Set<string>([...(qq.sleepInbox?.eventIds??[]),...events.filter(e=>e.actorId!=='dad').map(e=>e.eventId)]);

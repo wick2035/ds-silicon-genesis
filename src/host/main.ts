@@ -1,3 +1,4 @@
+import {conversationEvidence} from './dialogue-evidence.js';
 import {createCognitionDiagnostics} from './cognition-diagnostics.js';
 import {createWorksiteReviews} from './worksite-reviews.js';
 import {createWorksiteChatWait} from './worksite-chat-coordination.js';
@@ -198,7 +199,7 @@ export async function main():Promise<void> {
       if(action.status==='UNKNOWN')await dispatcher.reconcile(action.id);
       return ['COMPLETED','FAILED','CANCELLED','UNKNOWN'].includes(action.status);
     };
-    dispatcher.onCommit(state=>{for(const action of state.life.actions)if(action.actionType==='service.eat-rice'&&action.status==='UNKNOWN'&&receiptJournal.read(state.petId,action.id))lease.detach(()=>{void dispatcher.reconcile(action.id).catch(()=>{});});});
+    dispatcher.onCommit(state=>{for(const action of state.life.actions)if(action.actionType==='service.eat-rice'&&action.status==='UNKNOWN'&&receiptJournal.read(state.petId,action.id))lease.detach(()=>{void dispatcher.reconcile(action.id).catch(()=>{});});},true);
     await dispatcher.recoverInterrupted();
     const recovered=await store.loadEnvelope(petId);
     for(const action of recovered?.life.actions??[])if([...localRiceActions,'service.eat-rice'].includes(action.actionType)&&action.status==='UNKNOWN')await dispatcher.reconcile(action.id);
@@ -240,7 +241,7 @@ export async function main():Promise<void> {
     });
     const reranker=new LocalReranker(root,lease.signal);
     const commitObservers=createCommitObservers(),dispatchObservers=createCommitObservers();
-    unitOfWork.onCommit(commitObservers.notify);dispatcher.onCommit(dispatchObservers.notify);
+    unitOfWork.onCommit(commitObservers.notify,true);dispatcher.onCommit(dispatchObservers.notify,true);
     const observeCommits=(observer:Parameters<typeof commitObservers.add>[0])=>{commitObservers.add(observer);dispatchObservers.add(observer);};
     const observeBody=(draft:Parameters<typeof bodyCare.observe>[0])=>{
       lease.detach(()=>{void bodyCare.observe(draft)?.catch(error=>console.error('[body] 避险待重试',error));});
@@ -427,7 +428,7 @@ export async function main():Promise<void> {
         if(/\/chat$/.test(pathname) && ['GET','POST','DELETE'].includes(method)) {try {
           const requested=new URL(url,'http://127.0.0.1').searchParams.get('pet');if(requested && requested!==petId)throw Error('宠物不存在');
           if(method==='DELETE'){const query=new URL(url,'http://127.0.0.1'),raw=query.searchParams.getAll('ts');if(raw.some(v=>!/^\d+$/.test(v)||!Number.isSafeInteger(Number(v))))throw Error('删除时间无效');const selected=new Set(raw.map(Number));const removed=await lease.run(petId,async()=>{const current=await store.loadEnvelope(petId);if(!current)throw Error('状态不存在');let count=0;await unitOfWork.apply(petId,current.version,draft=>{const events=draft.life.events.filter(e=>['conversation.user','conversation.assistant'].includes(e.type)&&isOwnerPrivateConversation(e) && (!selected.size || selected.has(Date.parse(e.occurredAt))) && !Object.hasOwn(draft.life.invalidSources,e.eventId));for(const e of events){draft.life.invalidSources[e.eventId]='用户删除聊天';count++;if(e.type==='conversation.assistant'&&e.causationId){const user=draft.life.events.find(x=>x.eventId===e.causationId && x.type==='conversation.user' && isOwnerPrivateConversation(x));if(user && !Object.hasOwn(draft.life.invalidSources,user.eventId)){draft.life.invalidSources[user.eventId]='用户删除聊天';count++;}}}invalidateDependents(draft.life as unknown as LifeState);return {};});return count;});return {kind:'json',status:200,obj:{ok:true,removed},headers:{'cache-control':'no-store'}};}
-          if(method==='GET'){const state=await store.loadEnvelope(petId);if(!state)throw Error('状态不存在');const messages=state.life.events.filter(e=>['conversation.user','conversation.assistant'].includes(e.type)&&isOwnerPrivateConversation(e)&&!Object.hasOwn(state.life.invalidSources,e.eventId)).slice(-40).map(e=>({role:e.type==='conversation.user'?'user':'assistant',content:String((e.payload as any)?.text||''),...((e.payload as any)?.meme?{meme:(e.payload as any).meme}:{}),ts:Date.parse(e.occurredAt)}));return {kind:'json',status:200,obj:{ok:true,messages,rounds:20},headers:{'cache-control':'no-store'}};}
+          if(method==='GET'){const state=await store.loadEnvelope(petId);if(!state)throw Error('状态不存在');const ledger=conversationEvidence(state.life);const messages=state.life.events.filter(e=>isOwnerPrivateConversation(e)&&!Object.hasOwn(state.life.invalidSources,e.eventId)&&(e.type!=='conversation.assistant'||e.source!=='qq-c2c'||!!ledger.evidence(e))).slice(-40).map(e=>({role:e.type==='conversation.user'?'user':'assistant',content:String((e.payload as any)?.text||''),...((e.payload as any)?.meme?{meme:(e.payload as any)?.meme}:{}),ts:Date.parse(e.occurredAt)}));return {kind:'json',status:200,obj:{ok:true,messages,rounds:20},headers:{'cache-control':'no-store'}};}
           const input=JSON.parse(body||'{}');if(typeof input.text!=='string'||!input.text.trim()||input.text.length>2000)throw Error('消息无效');const requestId=typeof input.requestId==='string'?input.requestId:'legacy-chat:'+randomUUID();let refs:Awaited<ReturnType<typeof attachments.put>>[]=[];
           if(input.attachment){const a=input.attachment;if(typeof a.data!=='string'||a.data.length>900000||typeof a.mediaType!=='string')throw Error('图片无效');const bytes=Buffer.from(a.data,'base64');if(bytes.toString('base64')!==a.data)throw Error('图片无效');refs=[await attachments.put(petId,'chat-image:'+createHash('sha256').update(requestId).digest('hex'),{mediaType:a.mediaType,data:bytes})];}
           let meme:string|undefined;const text=await chat.turn({requestId,petId,channel:'desktop',actorId:'dad',text:input.text,attachments:refs,onMeme:value=>{meme=value;}},signal??lease.signal);return {kind:'json',status:200,obj:{ok:true,text,...(meme?{image:meme}:{})},headers:{'cache-control':'no-store'}};

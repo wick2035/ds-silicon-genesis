@@ -7,7 +7,7 @@ export type GroupPerson={actorId:string;names:NameEvidence[];remark?:NameEvidenc
 export function cleanGroupName(value:unknown):string|undefined {
   if(typeof value!=='string')return;
   const name=value.trim();
-  if(name && name.length<=40 && !/[\x00-\x1f\x7f<>\u2028\u2029]/u.test(name))return name;
+  if(name && name!=='[爸爸姓名不记录]' && name.length<=40 && !/[\x00-\x1f\x7f<>\u2028\u2029]/u.test(name))return name;
 }
 
 /** Only authenticated platform fields supply a platform nickname. */
@@ -15,21 +15,33 @@ export function platformNickname(author:{nickname?:unknown;username?:unknown}|un
   return cleanGroupName(author?.nickname)??cleanGroupName(author?.username);
 }
 
+// Name evidence is ordered by platform time. Keep exact inputs so retractions,
+// edits, and late messages can rebuild the directory from surviving sources.
+let directory:{keys:string[];people:Map<string,GroupPerson>;latest:number}|undefined;
+
 /** Names are source-backed descriptions, never identity or authority. Rebuild
  * from the event log so old conversations work without changing the archive. */
 export function groupPeople(state:RecordState,groupId?:string):GroupPerson[] {
-  const people=new Map<string,GroupPerson>();
+  const events=state.events.filter(e=>!Object.hasOwn(state.invalidSources,e.eventId)&&
+    (e.type==='social.message'&&e.source==='qq'&&(e.payload as any)?.scene==='group'||
+     e.type==='conversation.user'&&e.actorId==='dad'&&['desktop','qq-c2c'].includes(e.source)&&String((e.payload as any)?.text).includes('qq-member:')||
+     e.type==='management.group-remark'));
+  const keys=events.map(e=>{const p=(e.payload??{}) as Record<string,unknown>;return JSON.stringify([e.eventId,e.occurredAt,e.type,e.source,e.actorId,e.roleplayActor,p.groupId,p.nickname,p.text,p.actorId,p.remark]);});
+  const prior=directory;
+  const reset=!prior||prior.keys.length>keys.length||prior.keys.some((k,i)=>k!==keys[i])||
+    events.slice(prior.keys.length).some(e=>Date.parse(e.occurredAt)<prior.latest);
+  const changes=(reset?events:events.slice(prior!.keys.length)).sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt));
+  const people=reset?new Map<string,GroupPerson>():prior!.people;
   const person=(actorId:string)=>{
     if(!people.has(actorId))people.set(actorId,{actorId,names:[],groupIds:[]});
     return people.get(actorId)!;
   };
-  const events=[...state.events].sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt));
   const add=(actorId:string,name:unknown,event:typeof events[number],kind:NameEvidence['kind'])=>{
     const clean=cleanGroupName(name);
     if(!clean)return;
     person(actorId).names.push({name:clean,at:event.occurredAt,sourceId:event.eventId,kind});
   };
-  for(const e of events){
+  for(const e of changes){
     if(Object.hasOwn(state.invalidSources,e.eventId))continue;
     const p=e.payload as Record<string,unknown>|undefined;
     if(e.type==='social.message'&&e.source==='qq'&&p?.scene==='group'&&e.actorId?.startsWith('qq-member:')){
@@ -50,7 +62,8 @@ export function groupPeople(state:RecordState,groupId?:string):GroupPerson[] {
       else if(p.remark==='')delete member.remark;
     }
   }
-  return [...people.values()].filter(p=>!groupId||p.groupIds.includes(groupId));
+  directory={keys,people,latest:changes.length?Date.parse(changes[changes.length-1].occurredAt):reset?-Infinity:prior!.latest};
+  return structuredClone([...people.values()].filter(p=>!groupId||p.groupIds.includes(groupId)));
 }
 
 export function groupPeopleDirectory(state:RecordState) {

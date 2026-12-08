@@ -1,3 +1,4 @@
+import {correctionFollowup,denial} from './dialogue-evidence.js';
 import { readFile } from 'node:fs/promises';
 import { writeFileSync, renameSync } from 'node:fs';
 import { QQPetBridge } from '../../vendor/pet-plugins/behavior/qq-bridge.mjs';
@@ -30,11 +31,12 @@ function diagnostics(path?:string) {
   return (stage:string,details:Record<string,unknown>)=>{
     if(!path)return;
     latest[stage]={at:new Date().toISOString(),...details};
+    latest.recentStages=[...(Array.isArray(latest.recentStages)?latest.recentStages:[]),{stage,...latest[stage] as object}].slice(-120);
     if(stage==='inbound')latest.recentInbound=[...(Array.isArray(latest.recentInbound)?latest.recentInbound:[]),latest[stage]].slice(-12);
     try {writeFileSync(path+'.tmp',JSON.stringify(latest,null,2)+'\n',{mode:0o600});renameSync(path+'.tmp',path);}catch{}
   };
 }
-type Item={text:string;isOwner:boolean;eventId:string;messageId:string;receivedAt:number;sleepCatchupId?:string;deliveryAnchor?:{eventId:string;messageId:string}};
+type Item={text:string;isOwner:boolean;eventId:string;messageId:string;receivedAt:number;priority?:boolean;actor?:string;reference?:string;sleepCatchupId?:string;deliveryAnchor?:{eventId:string;messageId:string}};
 const qqId=(value:unknown):value is string=>typeof value==='string'&&value.length>0&&value.length<=200&&!/[\s<>\x00-\x1f]/u.test(value);
 /** Reuses only original QQ gateway handshake, heartbeat and reconnection. All
  * application input, pairing and outbound delivery are overridden below. */
@@ -54,7 +56,7 @@ export class CanonicalQQGateway extends QQPetBridge {
   #groupBlocked=false;
   #groupEpoch=0;
   #groupAbort=new AbortController();
-  #privateTurns=0;
+  #ingress={group:Promise.resolve(),c2c:Promise.resolve()};
   #privateSerial:Promise<void>=Promise.resolve();
   #closed=false;
   #abort=()=>{this.stop();};
@@ -109,7 +111,6 @@ export class CanonicalQQGateway extends QQPetBridge {
       if(this.#groupBlocked || await this.#options.canonical.groupBlocked?.(this.#options.config.petId||'main') || epoch!==this.#groupEpoch)throw Error('爸爸已禁止群聊');
       signal=AbortSignal.any([signal,this.#groupAbort.signal]);
     }
-    if(input.scene==='group' && [...new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(input.content)].length>15) throw new Error('群回复超过 15 字');
     const memberOpenid=input.mention?await this.#options.canonical.mentionForSend(this.#options.config.petId||'main',input):undefined;
     const content=qqMentionContent(input.content,memberOpenid);
     const route=(input.scene==='group'?'/v2/groups/':'/v2/users/')+encodeURIComponent(input.destination)+'/messages';
@@ -117,14 +118,21 @@ export class CanonicalQQGateway extends QQPetBridge {
     if(typeof result?.id!=='string'||!result.id) throw new Error('QQ 未返回消息回执');
     return {messageId:result.id};
   }
-  async receive(message:any,scene:'c2c'|'group'='c2c',eventType=''):Promise<void> {
+  receive(message:any,scene:'c2c'|'group'='c2c',eventType=''):Promise<void> {
+    const gatewayAt=Date.now();
+    const receive=()=>this.accept(message,scene,eventType,gatewayAt);
+    const next=this.#ingress[scene].then(receive,receive);
+    this.#ingress[scene]=next.catch(()=>{});
+    return next;
+  }
+  private async accept(message:any,scene:'c2c'|'group',eventType:string,gatewayAt:number):Promise<void> {
     if(this.#closed || this.#options.signal.aborted) return;
     const epoch=this.#groupEpoch;
     if(scene==='group'&&(this.#groupBlocked || await this.#options.canonical.groupBlocked?.(this.#options.config.petId||'main') || epoch!==this.#groupEpoch))return;
     this.#diagnostic('inbound',{scene,eventType});
     const actor=scene==='group'?message?.author?.member_openid:message?.author?.user_openid;
     if(typeof actor!=='string'||typeof message?.id!=='string'||typeof message?.content!=='string'||message.author?.bot===true || (scene==='group'&&this.botId===actor)) {this.#diagnostic('inbound',{scene,eventType,result:'invalid-or-self-message'});return;}
-    const age=Date.now()-Date.parse(message.timestamp); if(!Number.isFinite(age)||age>240000||age < -60000){this.#diagnostic('inbound',{scene,eventType,result:'invalid-or-stale-timestamp'});return;}
+    const age=Date.now()-Date.parse(message.timestamp); if(!Number.isFinite(age)||age < -60000){this.#diagnostic('inbound',{scene,eventType,result:'invalid-or-stale-timestamp'});return;}
     const text:string=message.content.trim().replace(/<qqbot-at-user\s+id=(["'])([^"'<>\s]+)\1\s*\/>/giu,(_tag:string,_quote:string,id:string)=>`<@!${id}>`);
     const platformAt=eventType==='GROUP_AT_MESSAGE_CREATE';
     let mentionsPet=false,mentionOpenids:string[]=[],referencedOpenids:string[]=[];
@@ -145,7 +153,7 @@ export class CanonicalQQGateway extends QQPetBridge {
       referencedOpenids=[...new Set(inline.map(m=>m[1]).filter(qqId).filter(id=>!isPet(id)&&!mentionOpenids.includes(id)))].slice(0,16);
     }
     const reference=message.message_reference?.message_id;
-    const input:QQIncoming={messageId:message.id,scene,actorOpenid:actor,text,occurredAt:message.timestamp,...(scene==='group'?{
+    const input:QQIncoming={messageId:message.id,scene,actorOpenid:actor,text,occurredAt:message.timestamp,gatewayAt:new Date(gatewayAt).toISOString(),...(scene==='group'?{
       groupOpenid:message.group_openid,mentioned:platformAt,mentionsPet,mentionOpenids,referencedOpenids,...(qqId(reference)?{replyToMessageId:reference}:{}),
       nickname:platformNickname(message.author)
     }:{})};
@@ -162,28 +170,32 @@ export class CanonicalQQGateway extends QQPetBridge {
     const withoutMentions=scene==='group'?text.replace(/^(?:<@!?[^>\s]+>\s*)+/u,''):text;
     const plainMentionCommand=scene==='group'?/^@[^\r\n]*?\s+(\/绑定群 \S+)\s*$/u.exec(withoutMentions)?.[1]:undefined;
     const pairingText=scene==='group'?(plainMentionCommand??(withoutMentions.startsWith('/绑定群 ')?withoutMentions:text)):text;
-    const paired=await this.#options.canonical.pair(petId,{...input,text:pairingText},this.#options.ingressAuthority);
+    const paired=age>240000?{paired:false,eventId:undefined}:await this.#options.canonical.pair(petId,{...input,text:pairingText},this.#options.ingressAuthority);
     if(/^\/绑定(?:群)?\s/u.test(pairingText))this.#diagnostic('pairing',{scene,paired:paired.paired});
     if(paired.paired && paired.eventId) { await this.respond(scene,[{text:'',isOwner:true,eventId:paired.eventId,messageId:message.id,receivedAt:Date.now()}],scene==='group'?'群绑定好啦。':'绑定好啦。'); return; }
     if(scene==='group')input.text=text.replace(/<@!?([^>\s]+)>/gu,(_tag,id,offset)=>
       offset===0&&[this.botId,this.#options.config.appId].includes(id)?'':[this.botId,this.#options.config.appId].includes(id)?'@大肥鱼':'@群友').trim();
     if(!input.text)return;
+    if(age>240000&&/^\/绑定(?:群)?\s/u.test(pairingText))return;
     const result=await this.#options.canonical.receive(petId,input,this.#options.ingressAuthority);
     if(!result.accepted||!result.eventId||this.#closed) return;
-    const item={text:input.text,isOwner:result.isOwner,eventId:result.eventId,messageId:input.messageId,receivedAt:Date.parse(input.occurredAt)};
+    if(age>240000){this.#diagnostic('listened',{scene,eventId:result.eventId,reason:'past-reply-window'});return;}
+    const item:Item={actor,reference:input.replyToMessageId,priority:mentionsPet||!!input.replyToMessageId||correctionFollowup(input.text),text:input.text,isOwner:result.isOwner,eventId:result.eventId,messageId:input.messageId,receivedAt:Date.parse(input.occurredAt)};
+    this.#diagnostic('queued',{eventId:item.eventId,scene,gatewayAt,platformAt:item.receivedAt});
     if(scene==='c2c') { this.enqueuePrivateTurn(item); return; }
     if(this.#groupBlocked||epoch!==this.#groupEpoch)return;
     if (!this.#items.length) this.#batchStarted=Date.now();
+    if(denial.test(item.text))this.#groupReplies=this.#groupReplies.filter(r=>!this.clarifies(item,r.anchor));
     this.#items.push(item);
-    while(this.#items.length>24 || (this.#items.length>1 && this.#items.reduce((n,x)=>n+x.text.length,0)>6000)) this.#items.shift();
+    while(this.#items.length>24 || (this.#items.length>1 && this.#items.reduce((n,x)=>n+x.text.length,0)>6000)) {const oldest=this.#items.findIndex(x=>!x.priority);this.#items.splice(Math.max(0,oldest),1);}
     this.scheduleGroup();
   }
   private scheduleGroup():void {
     if(this.#timer)clearTimeout(this.#timer);
-    if(this.#closed || this.#groupBlocked || this.#groupPending || this.#sendingGroup || this.#groupReplies.length || (!this.#items.length&&!this.#catchupItems.length))return;
+    if(this.#closed || this.#groupBlocked || this.#groupPending || this.#groupReplies.length>=2 || (!this.#items.length&&!this.#catchupItems.length))return;
     // Four messages trigger immediately; otherwise wait one short pause.
     // Generation can overlap the send cooldown. Only delivery is rate limited.
-    const now=Date.now(), readyAt=this.#catchupItems.length||this.#items.length>=4?now:Math.min(now+1000,this.#batchStarted+3000);
+    const now=Date.now(), readyAt=this.#catchupItems.length||this.#items.length>=4||this.#items.some(m=>m.priority)?now:Math.min(now+1000,this.#batchStarted+3000);
     const flushAt=Math.max(readyAt,this.#catchupItems.length?this.#lastGroupReply+10000:0);
     this.#timer=setTimeout(()=>{
       this.#timer=undefined;
@@ -195,15 +207,12 @@ export class CanonicalQQGateway extends QQPetBridge {
     },flushAt-now);
   }
   private enqueuePrivateTurn(item:Item):void {
-    if(this.#privateTurns>=4) {
-      // Never silently drop an owner's message: reply with a transient notice
-      // instead, so the sender knows to retry rather than assuming a send died.
-      this.statusSafe('queue-full');
-      if(!this.#closed&&!this.#options.signal.aborted) void this.respond('c2c',[item],'我这边有点忙，稍等再发一次。').catch(()=>{});
-      return;
-    }
-    this.#privateTurns++;
-    this.#privateSerial=this.#privateSerial.then(()=>this.runTurn('c2c',[item])).catch(()=>this.statusSafe('message-failed')).finally(()=>{this.#privateTurns--;});
+    this.#privateSerial=this.#privateSerial.then(()=>this.runTurn('c2c',[item])).catch(()=>this.statusSafe('message-failed'));
+  }
+  private clarifies(newer:Item,older:Item):boolean {
+    if(!newer.actor||newer.actor!==older.actor||newer.receivedAt<older.receivedAt||newer.receivedAt-older.receivedAt>120000||!denial.test(newer.text))return false;
+    return newer.reference===older.messageId||!!newer.reference&&newer.reference===older.reference||
+      correctionFollowup(older.text)&&(!older.reference&&!newer.reference);
   }
   private statusSafe(state:string):void { try{this.#options.onStatus?.(state);}catch{} }
   private async runTurn(scene:'c2c'|'group',items:Item[],epoch=this.#groupEpoch):Promise<void> {
@@ -215,7 +224,7 @@ export class CanonicalQQGateway extends QQPetBridge {
     items=items.filter(item=>Date.now()-item.receivedAt<=240000);
     if(!items.length||this.#closed||this.#options.signal.aborted)return;
     const started=Date.now();
-    this.#diagnostic('turnStarted',{scene,messages:items.length,oldestAgeMs:started-items[0].receivedAt});
+    this.#diagnostic('turnStarted',{scene,eventIds:items.map(m=>m.eventId),messages:items.length,oldestAgeMs:started-items[0].receivedAt});
     let text:QQTurnResult,anchor=items.at(-1)!;
     // Bound a single turn so a stalled model/gateway can never wedge the whole
     // serial queue; the next owner message is then free to proceed.
@@ -234,17 +243,18 @@ export class CanonicalQQGateway extends QQPetBridge {
     if(this.#closed||this.#options.signal.aborted||scene==='group'&&(this.#groupBlocked||epoch!==this.#groupEpoch))return;
     // Keep the generated reply paired with its source. New arrivals are
     // coalesced in #items until this reply has had its send slot.
-    this.#diagnostic('turnFinished',{scene,durationMs:Date.now()-started,pendingMessages:this.#items.length});
+    this.#diagnostic('turnFinished',{scene,eventId:anchor.eventId,disposition:text?'generated':'listened',durationMs:Date.now()-started,pendingMessages:this.#items.length});
+    if(scene==='group'&&this.#items.some(m=>this.clarifies(m,anchor)))return;
     if(typeof text==='string'){if(text.trim())await this.respond(scene,[anchor],text);}
     else if(text&&scene==='group'){
       for(const reply of text.replies){const target=items.find(item=>item.eventId===reply.anchorEventId);if(target&&reply.text.trim())this.#groupReplies.push({anchor:target,text:reply.text,epoch,mentionActorId:reply.mentionActorId});}
-      await this.flushGroupReplies();
+      void this.flushGroupReplies().catch(()=>this.statusSafe('message-failed'));
     }
   }
   private async respond(scene:'c2c'|'group',items:Item[],text:string):Promise<void> {
     if(scene==='group'){
       const anchor=items.at(-1);if(!anchor||this.#closed||this.#groupBlocked)return;
-      this.#groupReplies.push({anchor,text,epoch:this.#groupEpoch});await this.flushGroupReplies();return;
+      this.#groupReplies.push({anchor,text,epoch:this.#groupEpoch});void this.flushGroupReplies().catch(()=>this.statusSafe('message-failed'));return;
     }
     await this.sendResponse(scene,items,text);
   }
@@ -263,7 +273,7 @@ export class CanonicalQQGateway extends QQPetBridge {
     const epoch=this.#groupEpoch;if(scene==='group'&&this.#groupBlocked)return;
     const last=items.at(-1); if(!last||this.#closed||this.#options.signal.aborted)return;
     const target=last.deliveryAnchor??last;
-    const started=Date.now();this.#diagnostic('sendStarted',{scene,anchorAgeMs:started-last.receivedAt});
+    const started=Date.now();this.#diagnostic('sendStarted',{scene,eventId:last.eventId,anchorAgeMs:started-last.receivedAt});
     const action=await this.#options.canonical.enqueue(this.#options.config.petId||'main',(last.sleepCatchupId?last.sleepCatchupId+':':'reply:')+target.messageId,scene,text,target.eventId,target.messageId,this.#options.ingressAuthority,mentionActorId);
     if(!this.#closed&&!this.#options.signal.aborted && (scene!=='group'||!this.#groupBlocked&&epoch===this.#groupEpoch)) {
       let status:ExecutionReceipt['status']='unknown';
@@ -272,7 +282,7 @@ export class CanonicalQQGateway extends QQPetBridge {
         if(status!=='completed')this.statusSafe('message-failed');
       } finally {
         if(scene==='group')this.#lastGroupReply=Date.now();
-        this.#diagnostic('sendFinished',{scene,status,durationMs:Date.now()-started});
+        this.#diagnostic('sendFinished',{scene,eventId:last.eventId,status,durationMs:Date.now()-started});
       }
     }
   }

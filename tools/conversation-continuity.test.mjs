@@ -240,6 +240,12 @@ test('short follow-ups carry recent cross-channel turns above reaction bursts an
       i===8?'[历史发言 2026-12-08T01:00:00Z] 接着说桥边的事':'回应 '+i,0,
       {source,causationId:user.eventId,occurredAt:new Date(at+i*2000+1000).toISOString()}));
   }
+  for(const user of f.state.life.events.filter(e=>e.type==='conversation.user'&&e.source==='qq-c2c')){
+    const answer=f.state.life.events.find(e=>e.causationId===user.eventId),id='send:'+user.eventId,r='receipt:'+id;
+    f.state.life.actions.push({id,actionType:'qq.send',status:'COMPLETED',sourceIds:[user.eventId],receiptId:r,parameters:{scene:'c2c',content:answer.payload.text}});
+    f.state.life.receipts.push({actionId:id,receiptId:r,status:'COMPLETED',details:{kind:'qq.send',messageId:id}});
+    f.state.life.events.push({...answer,eventId:'delivered:'+id,type:'action.receipt',causationId:r,payload:{actionId:id}});
+  }
   const replyId='chat-assistant:turn-1';
   f.state.life.invalidSources[replyId]='用户删去错误回复';
   for(let i=0;i<30;i++){
@@ -353,10 +359,10 @@ test('chat timing reports recall route without writing query text',async t=>{
   };
   const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,search);
   const send=(requestId,channel,text)=>chat.turn({petId:'main',requestId,channel,actorId:'dad',text},f.gate.signal);
-  await send('diagnostics-normal','qq-c2c','桥边的花开了');
+  await send('diagnostics-normal','desktop','桥边的花开了');
   await send('diagnostics-skip','desktop','那我继续');
   const [lookup,skipped]=logs.map(value=>JSON.parse(value));
-  assert.equal(lookup.channel,'qq-c2c');
+  assert.equal(lookup.channel,'desktop');
   assert.equal(lookup.mode,'lexical');
   assert.equal(lookup.reason,'embedding_unavailable');
   assert.ok(lookup.elapsedMs>=0);

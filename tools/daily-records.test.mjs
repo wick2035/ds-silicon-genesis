@@ -47,9 +47,10 @@ test('每日浏览显示最新日期与最新内容，保留空白日期，不�
   const source=await readFile(new URL('../src/ui/app.js',import.meta.url),'utf8');
   const helpers=source.slice(source.indexOf('const recordCalendar='),source.indexOf('function timeline('));
   const items=[{at:'2026-11-12T23:00:00Z',text:'旧记录'},{at:'2026-11-14T23:00:00Z',text:'较早'},{at:'2026-11-15T02:00:00Z',text:'最新'}],original=structuredClone(items);
+  const clock=class extends Date {constructor(...args){super(...(args.length?args:['2026-11-15T04:00:00Z']));}static now(){return Date.parse('2026-11-15T04:00:00Z');}};
   const [html,newest,gap,old]=runInNewContext(helpers+
-    "\n[dailyRows(items,e=>e.text,'at','记忆'),deferredDayRecords.get('2026-11-15')?.(),deferredDayRecords.get('2026-11-14')?.(),deferredDayRecords.get('2026-11-13')?.()]",
-    {items,rows:(arr,fn)=>arr.map(fn).join(''),empty:String,Date,Intl,view:{addEventListener(){}}});
+    "\n[dailyRows(items,day=>day.map(e=>e.text).join(''),'at','记忆'),deferredDayRecords.get('2026-11-15')?.(),deferredDayRecords.get('2026-11-14')?.(),deferredDayRecords.get('2026-11-13')?.()]",
+    {items,rows:(arr,fn)=>arr.map(fn).join(''),empty:String,Date:clock,Intl,view:{addEventListener(){}}});
   assert.match(newest??html,/最新较早/);
   assert.match(html,/2026-11-14/);assert.equal(gap,'这一天没有记忆记录。');assert.equal(old,'旧记录');
   assert.doesNotMatch(html,/旧记录/);assert.deepEqual(items,original);

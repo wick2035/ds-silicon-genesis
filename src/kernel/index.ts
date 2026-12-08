@@ -75,12 +75,24 @@ export function validRelationshipTrust(value:unknown):value is number {
   return typeof value==='number' && Number.isFinite(value) && value>=0 && value<=100;
 }
 
+/** Normal ingress extends one relationship. When historical evidence arrives
+ * out of order (or an old archive lacks a projection), replay chronologically. */
+export function recordSocialMessage(state:Pick<LifeState,'events'|'invalidSources'|'relationships'>,message:LifeEvent):void {
+  const personId=message.roleplayActor==='gpt'?'gpt':message.actorId;
+  const previous=state.relationships.find(r=>r.personId===personId);
+  const last=previous?.sourceIds.at(-1);
+  const priorTime=last?Date.parse(state.events.find(e=>e.eventId===last)?.occurredAt??''):NaN;
+  if(!previous||!Number.isFinite(priorTime)||Date.parse(message.occurredAt)<priorTime){rebuildRelationships(state);return;}
+  if(Object.hasOwn(state.invalidSources,message.eventId)||previous.sourceIds.includes(message.eventId))return;
+  state.relationships=state.relationships.map(r=>r!==previous?r:{...r,familiarity:clamp(r.familiarity+.4),sourceIds:[...r.sourceIds,message.eventId]});
+}
+
 /** Recompute from observed evidence so deleted sources cannot keep affecting trust. */
 export function rebuildRelationships(state: Pick<LifeState,'events'|'invalidSources'|'relationships'>): void {
   const result: Record<string, Relationship> = Object.create(null);
   const lastImpact = new Map<string,number>();
   const active = (id:string) => !Object.prototype.hasOwnProperty.call(state.invalidSources,id);
-  for (const event of [...state.events].sort((a,b) => Date.parse(a.occurredAt)-Date.parse(b.occurredAt))) {
+  for (const event of state.events.filter(e=>e.type.startsWith('social.')||e.type==='relationship.feedback'||e.type==='management.relationship-trust'||e.type==='body.observed'&&(e.payload as any)?.relationshipImpact===true).sort((a,b) => Date.parse(a.occurredAt)-Date.parse(b.occurredAt))) {
     if (!active(event.eventId) || !['observed','verified'].includes(event.evidenceLevel)) continue;
     const p = (event.payload ?? {}) as {personId?:unknown;trust?:unknown;trustDelta?:unknown;familiarityDelta?:unknown;
       amount?:unknown;outstanding?:unknown;relationshipImpact?:unknown};

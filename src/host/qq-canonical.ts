@@ -1,11 +1,12 @@
-import {operatorFields,operatorMode} from '../kernel/operator-presence.js';
+import {recentPrivateActivity} from './conversation-history.js';
+import {operatorFields,operatorModeAt} from '../kernel/operator-presence.js';
 import { createHash,randomUUID } from 'node:crypto';
 import {groupChatBlocked,groupMessageAllowed,assertGroupReplyAllowed} from './qq-group-access.js';
 import {groupSleeping,deferSleepingMessages,trustedGroupMessages,sleepReplyAnchor} from './qq-sleep.js';
 import {boundGroupId,groupProactiveState,assertGroupOpportunity,GROUP_OPENER_PRICE} from './qq-group-proactive-policy.js';
 import {groupActorId,rememberGroupMember,resolveGroupMember,mentionAvailable,rawMentionMarkup,type GroupMention} from './qq-mentions.js';
 import { redactDadNames } from '../../vendor/pet-plugins/behavior/memory-privacy.mjs';
-import { rebuildRelationships, validateProposal } from '../kernel/index.js';
+import { recordSocialMessage, validateProposal } from '../kernel/index.js';
 import type { ActionProposal, LifeState } from '../kernel/types.js';
 import type { BodyProjection, CanonicalEnvelope } from '../storage/postgres.js';
 import {writeChatEnvelope} from '../storage/chat-write.js';
@@ -33,7 +34,7 @@ function nextReplySeq(draft:CanonicalEnvelope,replyTo:string,scene:string):numbe
   return Math.max(0,...draft.life.actions.filter(a=>a.actionType==='qq.send' && (a.parameters as Obj).replyTo===replyTo && (a.parameters as Obj).scene===scene).map(a=>Number((a.parameters as Obj).replySeq)||1))+1;
 }
 export interface QQIdentity { appId:string; ownerOpenid?:string; groupOpenid?:string; groupOwnerOpenid?:string; groupEnabled:boolean; groupMode:'owner'|'mentions'|'all' }
-export interface QQIncoming { messageId:string; scene:'c2c'|'group'; actorOpenid:string; groupOpenid?:string; text:string; occurredAt:string; mentioned?:boolean; nickname?:string; mentionsPet?:boolean; mentionOpenids?:string[]; referencedOpenids?:string[]; replyToMessageId?:string }
+export interface QQIncoming { messageId:string; scene:'c2c'|'group'; actorOpenid:string; groupOpenid?:string; text:string; occurredAt:string; gatewayAt?:string; mentioned?:boolean; nickname?:string; mentionsPet?:boolean; mentionOpenids?:string[]; referencedOpenids?:string[]; replyToMessageId?:string }
 
 /** Canonical storage for one already authenticated QQ account. It never opens
  * a socket, reads old files, stores appSecret, or invokes the old QQ bridge. */
@@ -51,7 +52,8 @@ export class CanonicalQQ {
       const change=(draft:CanonicalEnvelope)=>{const result=edit(draft);value=structuredClone(result.value);return {intents:result.intents};};
       // The UoW already locks and reads the current envelope. Do not transfer
       // the entire archive once more just to obtain its version.
-      if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change,writeChatEnvelope);
+      if(this.uow.applyChat)await this.uow.applyChat(petId,change);
+      else if(this.uow.applyCurrent)await this.uow.applyCurrent(petId,change,writeChatEnvelope);
       else {
         const envelope=await this.reader.loadEnvelope(petId);if(!envelope||envelope.petId!==petId)throw Error('生命状态不存在');
         await this.uow.apply(petId,envelope.version,change);
@@ -144,8 +146,8 @@ export class CanonicalQQ {
         ...(referencedActors.length?{referencedActors}:{}),
         ...(key(message.replyToMessageId)&&message.replyToMessageId!==message.messageId?{replyToMessageId:message.replyToMessageId}:{})
       }:undefined;
-      draft.life.events.push({eventId,petId,type:'social.message',source:'qq',actorId:message.scene==='group'?groupActorId(identity,message.actorOpenid):'dad',...(isOwner?operatorFields(operatorMode(draft)):{}),occurredAt:message.occurredAt,receivedAt:now,evidenceLevel:'observed',payload:{scene:message.scene,...(message.scene==='group'?{groupId:hash(identity.appId+':'+message.groupOpenid)}:{}),messageId:message.messageId,text:redactDadNames(message.text),isOwner,...(addressing&&Object.keys(addressing).length?{addressing}:{}),...(message.scene==='group' && typeof message.nickname==='string' && message.nickname.trim() && message.nickname.trim().length<=40 && !/[\x00-\x1f<>]/u.test(message.nickname) ? {nickname:message.nickname.trim()} : {})}});
-      rebuildRelationships(draft.life);
+      draft.life.events.push({eventId,petId,type:'social.message',source:'qq',actorId:message.scene==='group'?groupActorId(identity,message.actorOpenid):'dad',...(isOwner?operatorFields(operatorModeAt(draft,Date.parse(message.occurredAt))):{}),occurredAt:message.occurredAt,receivedAt:now,evidenceLevel:'observed',payload:{scene:message.scene,...(message.gatewayAt?{gatewayAt:message.gatewayAt}:{}),...(isOwner?{operatorAtIngress:true}:{}),...(message.scene==='group'?{groupId:hash(identity.appId+':'+message.groupOpenid)}:{}),messageId:message.messageId,text:redactDadNames(message.text),isOwner,...(addressing&&Object.keys(addressing).length?{addressing}:{}),...(message.scene==='group' && typeof message.nickname==='string' && message.nickname.trim() && message.nickname.trim().length<=40 && !/[\x00-\x1f<>]/u.test(message.nickname) ? {nickname:message.nickname.trim()} : {})}});
+      recordSocialMessage(draft.life,draft.life.events[draft.life.events.length-1]);
       if(message.scene==='group')rememberGroupMember(draft,message.actorOpenid,eventId);
       if(message.scene==='group'&&!isOwner&&groupSleeping(draft)){
         const event=draft.life.events.find(e=>e.eventId===eventId)!;
@@ -178,7 +180,6 @@ export class CanonicalQQ {
   /** Queues a send, never sends it. Destination comes solely from the paired identity. */
   async enqueue(petId:string, requestId:string, scene:'c2c'|'group', text:string, sourceEventId:string, replyTo:string, authority:object,mentionActorId?:string):Promise<string> {
     if(authority!==this.#ingress || !key(replyTo) || !key(requestId)||!['c2c','group'].includes(scene)||typeof text!=='string'||!text.trim()||text.length>1800||!key(sourceEventId)) throw new Error('QQ 发送意图无效');
-    if(scene==='group' && [...new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(text.trim())].length>15) throw new Error('群回复超过 15 字');
     if(rawMentionMarkup(text)||mentionActorId!==undefined&&scene!=='group')throw Error('QQ 点名意图无效');
     return this.change(petId,draft=>{
       const qq=(draft.legacy as Obj).qq; if(!qq?.identity || !qq.outbound) throw new Error('QQ 尚未接管');
@@ -195,7 +196,7 @@ export class CanonicalQQ {
       if(mentionActorId!==undefined&&(!member||!mentionAvailable(draft,mentionActorId)))throw Error('QQ 点名目标不可用或仍在提醒间隔内');
       const replySeq=nextReplySeq(draft,replyTo,scene);if(replySeq>MAX_REPLIES)throw Error('QQ 连续回复最多三条');
       const proposal:ActionProposal={id:actionId,petId,actionType:'qq.send',parameters:{scene,destination,content,replyTo,replySeq,...(member?{mentionActorId,mentionSourceEventId:member.sourceEventId}:{})},priority:50,interruptPolicy:'noninterruptible',requiredCapabilities:['qq.send'],expectedStateVersion:draft.version,sourceIds:[sourceEventId]};
-      const state:LifeState={...structuredClone(draft.life),petId,version:draft.version,...this.body(draft)};
+      const state:LifeState={...draft.life,petId,version:draft.version,...this.body(draft)};
       qq.outbound[id]={at:Date.now(),state:'pending',actionId,fingerprint,...(member?{mentionSourceEventId:member.sourceEventId}:{})};
       validateQQReply(draft,state,proposal);
       const at=new Date().toISOString();
@@ -226,6 +227,7 @@ export class CanonicalQQ {
       const id='group-opportunity:'+randomUUID(),at=new Date(now).toISOString();
       qq.groupProactive.lastAttemptAt=now;qq.groupProactive.lastAttemptId=id;
       const contextSourceIds=draft.life.events.filter(e=>!Object.hasOwn(draft.life.invalidSources,e.eventId)&&(e.payload as Obj)?.groupId===groupId&&(e.type==='social.message'&&e.source==='qq'||e.type==='conversation.assistant'&&e.source==='qq-group')).slice(-8).map(e=>e.eventId);
+      contextSourceIds.push(...recentPrivateActivity(draft.life).map(e=>e.eventId));
       draft.life.events.push({eventId:id,petId,type:'social.group-opportunity',source:'qq-group',occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload:{groupId,price:GROUP_OPENER_PRICE,contextSourceIds}});
       return {value:structuredClone(draft)};
     });
@@ -234,7 +236,7 @@ export class CanonicalQQ {
     if(authority!==this.#ingress)throw Error('QQ 通道凭据无效');
     const content=redactDadNames(text.trim());
     if(!content||content==='<qq-silent/>')return null;
-    if([...new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(content)].length>15||/[<>]/u.test(content))throw Error('群聊主动表达必须是15字内的完整正文');
+    if(content.length>1800||/[<>]/u.test(content))throw Error('群聊主动表达正文无效');
     return this.change(petId,draft=>{
       const legacy=draft.legacy as Obj,qq=legacy.qq,id=hash('group-proactive:'+sourceId),old=qq?.outbound?.[id];
       if(old){if(draft.life.actions.find(a=>a.id===old.actionId)?.parameters.content!==content)throw Error('群聊主动表达内容冲突');return {value:old.actionId as string};}
@@ -246,7 +248,7 @@ export class CanonicalQQ {
       const contextSourceIds=(draft.life.events.find(e=>e.eventId===sourceId)?.payload as Obj).contextSourceIds??[];
       draft.life.events.push({eventId:answerId,petId,type:'conversation.assistant',source:'qq-group',occurredAt:at,receivedAt:at,causationId:sourceId,evidenceLevel:'inferred',payload:{groupId:boundGroupId(draft),text:content,sourceIds:[sourceId,...contextSourceIds],proactive:true}});
       const proposal:ActionProposal={id:actionId,petId,actionType:'qq.send',parameters:{scene,destination:qq.identity.groupOpenid,content,groupProactive:true},priority:50,interruptPolicy:'noninterruptible',requiredCapabilities:['qq.send'],expectedStateVersion:draft.version,sourceIds:[sourceId,answerId]};
-      const state:LifeState={...structuredClone(draft.life),petId,version:draft.version,...this.body(draft)};validateQQReply(draft,state,proposal);
+      const state:LifeState={...draft.life,petId,version:draft.version,...this.body(draft)};validateQQReply(draft,state,proposal);
       legacy.wallet.balance=Math.round((legacy.wallet.balance-GROUP_OPENER_PRICE)*100)/100;
       if(legacy.wallet.balance===0){legacy.wallet.emptySince=Date.now();delete legacy.wallet.emptyAskedAt;}
       const financeId='finance:'+actionId;
@@ -291,7 +293,7 @@ export class CanonicalQQ {
       const fingerprint=hash(JSON.stringify({scene,text:content,sourceEventId}));
       const proposal:ActionProposal={id:actionId,petId,actionType:'qq.send',parameters:{scene,destination:qq.identity.ownerOpenid,content,proactive:true},priority:50,interruptPolicy:'noninterruptible',requiredCapabilities:['qq.send'],expectedStateVersion:draft.version,sourceIds:[sourceEventId]};
       qq.outbound[id]={at:now,state:'pending',actionId,fingerprint,proactive:true,amount};
-      const state:LifeState={...structuredClone(draft.life),petId,version:draft.version,...this.body(draft)};validateQQReply(draft,state,proposal);
+      const state:LifeState={...draft.life,petId,version:draft.version,...this.body(draft)};validateQQReply(draft,state,proposal);
       // Reserve the price with the durable send intent. Unknown delivery must
       // never be retried or charged a second time. Explicit contact fees also
       // apply when ordinary daily consumption is frozen.
@@ -323,15 +325,6 @@ export function createQQExecutor(transport:QQTransport) {
     } catch(error) { return error instanceof QQPlatformRejection?{status:'failed',evidence:{reason:p.groupProactive===true?'QQ 平台拒绝主动群消息':'QQ 平台拒绝消息'}}:{status:'unknown',evidence:{reason:'QQ 发送结果不明，必须先对账'}}; }
   };
 }
-
-
-
-
-
-
-
-
-
 
 /** Only a host-authenticated reply recorded in the canonical QQ outbox may
  * continue while autonomous behavior is paused. All other validation remains. */

@@ -8,12 +8,16 @@ export function operatorMode(state: {legacy: Record<string, unknown>} | null | u
 
 export function operatorModeAt(state: {legacy: Record<string, unknown>; life: {events: LifeEvent[]}}, at?: number): OperatorMode {
   if(at===undefined)return operatorMode(state);
-  for(let index=state.life.events.length-1;index>=0;index--){
-    const event=state.life.events[index];
-    if(event.type==='operator.presence'&&Date.parse(event.occurredAt)<=at)
-      return (event.payload as {mode?:OperatorMode}).mode==='gpt'?'gpt':'dad';
+  let latest=-Infinity, found=false, mode:OperatorMode='dad';
+  for(const event of state.life.events){
+    if(event.type!=='operator.presence')continue;
+    found=true;
+    const time=Date.parse(event.occurredAt);
+    if(time<=at&&time>=latest){
+      latest=time;mode=(event.payload as {mode?:OperatorMode}).mode==='gpt'?'gpt':'dad';
+    }
   }
-  return 'dad';
+  return found?mode:operatorMode(state);
 }
 
 export function operatorFields(mode: OperatorMode): Pick<LifeEvent, 'roleplayActor'> {
@@ -44,7 +48,7 @@ export function presenceContext(state: {legacy: Record<string, unknown>} | null 
 export function attributeOwnerInputs(events: LifeEvent[], mode: OperatorMode): void {
   if (mode !== 'gpt') return;
   for (const event of events) {
-    if (event.roleplayActor || (event.actorId && event.actorId !== 'dad')) continue;
+    if ((['qq','desktop'].includes(event.source)&&(event.payload as {operatorAtIngress?:boolean})?.operatorAtIngress) || event.roleplayActor || (event.actorId && event.actorId !== 'dad')) continue;
     const ownerInput = event.source === 'user' && !((event.type === 'service.requested'||event.type === 'interaction.requested') && event.causationId) ||
       (event.source === 'helper' && event.actorId === 'dad') ||
       (event.source === 'qq' && event.type === 'social.message' && event.actorId === 'dad') ||

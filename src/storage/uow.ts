@@ -17,13 +17,29 @@ export interface BodyClock {
   sync(draft:CanonicalEnvelope, at:number):void;
 }
 
+/** Chat appends canonical history. A changed past event is replaced by value
+ * (for example marking a deferred sleep message). Only running chat turns can
+ * be completed; completed turns and attachment bytes are immutable here. */
+export function chatDraft(previous:CanonicalEnvelope):CanonicalEnvelope {
+  const {events,memories,actions,receipts,observations,...life}=previous.life;
+  const {chatTurns,attachments,...legacy}=previous.legacy;
+  const {canonicalActions,serviceActions,...humanity}=previous.humanity;
+  const copy=structuredClone({life,legacy,humanity});
+  const turns=chatTurns as Record<string,{status:string}>|undefined;
+  return {...previous,life:{...copy.life,events:events.slice(),memories:memories.slice(),
+    actions:actions.slice(),receipts:receipts.slice(),observations:observations.slice()},
+    legacy:{...copy.legacy,...(turns?{chatTurns:Object.fromEntries(Object.entries(turns).map(([id,turn])=>[id,turn.status==='running'?structuredClone(turn):turn]))}:{}),
+      ...(attachments!==undefined?{attachments}:{})},
+    humanity:{...copy.humanity,...(canonicalActions!==undefined?{canonicalActions}:{}),...(serviceActions!==undefined?{serviceActions}:{})}};
+}
+
 /** Domain functions supplied here must be pure: real effects belong to dispatch. */
 export class UnitOfWork {
   private readonly bodyBatches=new Map<string,BodyChange[]>();
-  private readonly listeners=new Set<(draft:CanonicalEnvelope)=>void>();
+  private readonly listeners=new Map<(draft:CanonicalEnvelope)=>void,boolean>();
   private bodyClock?:BodyClock;
   constructor(private readonly pool: Pool, private readonly gate: PetGate,private readonly archive?:ChatArchiveReader) {}
-  onCommit(listener:(draft:CanonicalEnvelope)=>void):()=>void {this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
+  onCommit(listener:(draft:CanonicalEnvelope)=>void,readOnly=false):()=>void {this.listeners.set(listener,readOnly);return ()=>this.listeners.delete(listener);}
   trackBodyClock(clock:BodyClock):void {this.bodyClock=clock;}
 
   async apply(petId: string, expectedVersion: number,
@@ -34,6 +50,10 @@ export class UnitOfWork {
   /** Mutate the latest locked state when no caller supplied a snapshot. */
   async applyCurrent(petId:string,change:(draft:CanonicalEnvelope)=>{intents?:OutboxIntent[]},writeChanges?:EnvelopeWriter):Promise<CanonicalEnvelope>{
     return this.gate.run(petId,()=>this.applyOwned(petId,undefined,change,writeChanges));
+  }
+
+  async applyChat(petId:string,change:(draft:CanonicalEnvelope)=>{intents?:OutboxIntent[]}):Promise<void>{
+    await this.gate.run(petId,()=>this.applyOwned(petId,undefined,change,undefined,true));
   }
 
   /** Commit the small body projection first. Full archive hydration for observers
@@ -107,14 +127,14 @@ export class UnitOfWork {
         if(this.listeners.size){
           const committed=this.archive?await this.archive.read(client,petId):
             (await client.query('SELECT payload FROM silicon_genesis.life_state WHERE pet_id=$1',[petId])).rows[0]?.payload;
-          if(committed)for(const listener of this.listeners)try{listener(structuredClone(committed));}catch{/* committed */}
+          if(committed)for(const [listener,readOnly] of this.listeners)try{listener(readOnly?committed:structuredClone(committed));}catch{/* committed */}
         }
       }finally{client.release();}
     });
   }
 
   private async applyOwned(petId: string, expectedVersion: number|undefined,
-    change: (draft: CanonicalEnvelope) => { intents?: OutboxIntent[] }, writeChanges?:EnvelopeWriter): Promise<CanonicalEnvelope> {
+    change: (draft: CanonicalEnvelope) => { intents?: OutboxIntent[] }, writeChanges?:EnvelopeWriter,chat=false): Promise<CanonicalEnvelope> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -127,7 +147,7 @@ export class UnitOfWork {
       }
       if(!previous||expectedVersion!==undefined&&expectedVersion!==previous.version)throw new Error('生命状态已变化');
       expectedVersion=previous.version;
-      const draft=structuredClone(previous);
+      const draft=chat?chatDraft(previous):structuredClone(previous);
       if(draft.petId!==petId||!Number.isSafeInteger(expectedVersion))throw new Error('生命状态信封不一致');
       advanceSpirit(draft.life);
       const at=Date.now();
@@ -139,7 +159,8 @@ export class UnitOfWork {
       if (Object.hasOwn(draft.life, 'body') || Object.hasOwn(draft.life, 'emotions')) throw new Error('身体状态只能由身体域保存');
       draft.version++;
       if(this.archive){
-        await (writeChanges??writeChatEnvelope)(client,previous,draft,this.archive);
+        if(chat){if(!await this.archive.write(client,previous.version,draft,true))throw Error('存档版本已变化');}
+        else await (writeChanges??writeChatEnvelope)(client,previous,draft,this.archive);
       }else{
         await client.query('UPDATE silicon_genesis.life_state SET version=$2,payload=$3::jsonb,updated_at=now() WHERE pet_id=$1', [petId,draft.version,JSON.stringify(draft)]);
       }
@@ -150,7 +171,7 @@ export class UnitOfWork {
           VALUES($1,$2,$3,$4::jsonb,'pending')`, [intent.id,petId,intent.type,JSON.stringify(intent.payload)]);
       }
       await client.query('COMMIT');
-      for(const listener of this.listeners)try{listener(structuredClone(draft));}catch{/* visual observers cannot undo a committed transaction */}
+      for(const [listener,readOnly] of this.listeners)try{listener(readOnly&&chat?draft:structuredClone(draft));}catch{/* visual observers cannot undo a committed transaction */}
       return draft;
     } catch (error) { await client.query('ROLLBACK'); throw error; }
     finally { client.release(); }
@@ -161,6 +182,7 @@ export class UnitOfWork {
  * exclusive process/database ownership lease before starting any dispatcher. */
 export interface PetGate { readonly signal: AbortSignal; stopWriting?(reason:Error):void; run<T>(petId: string, operation: () => Promise<T>): Promise<T>; waitOutside?<T>(operation:()=>Promise<T>):Promise<T> }
 export interface ActionLifecycle {
+  makeDraft?(previous:CanonicalEnvelope,intent:OutboxIntent):CanonicalEnvelope;
   /** Pure validation against the latest canonical state; may mark dispatched. */
   prepare(draft: CanonicalEnvelope, intent: OutboxIntent): {allowed: boolean; reason?: string};
   /** Pure projection of a trusted executor receipt into the same envelope. */
@@ -186,9 +208,9 @@ export class OutboxDispatcher {
   }
   private readonly active = new Map<string,{controller:AbortController;policy:string;done:Promise<void>;priority:boolean}>();
   private readonly priorityWaiting = new Map<string,Set<Promise<void>>>();
-  private readonly listeners=new Set<(draft:CanonicalEnvelope)=>void>();
-  onCommit(listener:(draft:CanonicalEnvelope)=>void):()=>void {this.listeners.add(listener);return ()=>this.listeners.delete(listener);}
-  private notify(draft:CanonicalEnvelope):void {for(const listener of this.listeners)try{listener(structuredClone(draft));}catch{/* feedback cannot undo a committed transaction */}}
+  private readonly listeners=new Map<(draft:CanonicalEnvelope)=>void,boolean>();
+  onCommit(listener:(draft:CanonicalEnvelope)=>void,readOnly=false):()=>void {this.listeners.set(listener,readOnly);return ()=>this.listeners.delete(listener);}
+  private notify(draft:CanonicalEnvelope):void {for(const [listener,readOnly] of this.listeners)try{listener(readOnly?draft:structuredClone(draft));}catch{/* feedback cannot undo a committed transaction */}}
   constructor(private readonly pool: Pool,
     private readonly executors: ReadonlyMap<string, (petId: string, intent: OutboxIntent, signal: AbortSignal) => Promise<ExecutionReceipt>>,
     private readonly gate: PetGate, private readonly lifecycle: ActionLifecycle,
@@ -251,15 +273,18 @@ export class OutboxDispatcher {
       try {
         await client.query('BEGIN');
         const previous=await this.readForDispatch(client,row.pet_id,this.archive);
-        const action = await client.query('SELECT action_id,action_type,payload,state FROM silicon_genesis.outbox WHERE action_id=$1 AND pet_id=$2 FOR UPDATE', [row.action_id,row.pet_id]);
+        const action = await client.query('SELECT action_id,action_type,payload,state,receipt FROM silicon_genesis.outbox WHERE action_id=$1 AND pet_id=$2 FOR UPDATE', [row.action_id,row.pet_id]);
         if (!action.rows.length || action.rows[0].state !== 'dispatched') { await client.query('ROLLBACK'); return; }
         const draft=structuredClone(previous);
         const intent = {id:action.rows[0].action_id,type:action.rows[0].action_type,payload:action.rows[0].payload};
-        const receipt: ExecutionReceipt = {status:'unknown',evidence:{reason:'进程退出时执行结果未确认，须先对账'}};
+        const ack=action.rows[0].receipt;
+        const verified=intent.type==='qq.send'&&ack?.status==='completed'&&ack.evidence?.kind==='qq.send'&&
+          ack.evidence.actionId===intent.id&&typeof ack.evidence.messageId==='string'&&ack.evidence.messageId.length>0;
+        const receipt: ExecutionReceipt = verified?ack:{status:'unknown',evidence:{reason:'进程退出时执行结果未确认，须先对账'}};
         this.lifecycle.complete(draft,intent,receipt);
         draft.version++;
         await this.writeDispatch(client,previous,draft,this.archive);
-        await client.query("UPDATE silicon_genesis.outbox SET state='unknown',receipt=$2::jsonb,updated_at=now() WHERE action_id=$1", [row.action_id,JSON.stringify(receipt)]);
+        await client.query("UPDATE silicon_genesis.outbox SET state=$3,receipt=$2::jsonb,updated_at=now() WHERE action_id=$1", [row.action_id,JSON.stringify(receipt),receipt.status]);
         await client.query('COMMIT'); this.notify(draft); count++;
       } catch (error) { await client.query('ROLLBACK'); throw error; }
       finally { client.release(); }
@@ -269,19 +294,20 @@ export class OutboxDispatcher {
 
   async dispatch(actionId: string, archive=this.archive, yieldToCare?:(petId:string)=>boolean): Promise<ExecutionReceipt> {
     const lookup = await this.pool.connect();
-    let petId: string;
+    let petId: string, lane:string;
     try {
-      const result = await lookup.query('SELECT pet_id FROM silicon_genesis.outbox WHERE action_id=$1', [actionId]);
+      const result = await lookup.query('SELECT pet_id,action_type FROM silicon_genesis.outbox WHERE action_id=$1', [actionId]);
       if (result.rows.length !== 1) throw new Error('行动不存在');
       petId = result.rows[0].pet_id;
+      lane=result.rows[0].action_type==='qq.send'?'qq\0'+petId:petId;
     } finally { lookup.release(); }
-    if(!yieldToCare)return this.gate.run(petId,()=>this.dispatchOwned(petId,actionId,archive));
+    if(!yieldToCare)return this.gate.run(petId,()=>this.dispatchOwned(petId,lane,actionId,archive));
     const waiting=this.priorityWaiting.get(petId)??new Set<Promise<void>>();
     let finish!:()=>void;
     const done=new Promise<void>(resolve=>{finish=resolve;});
     waiting.add(done);
     this.priorityWaiting.set(petId,waiting);
-    try{return await this.gate.run(petId,()=>this.dispatchOwned(petId,actionId,archive,yieldToCare));}
+    try{return await this.gate.run(petId,()=>this.dispatchOwned(petId,lane,actionId,archive,yieldToCare));}
     finally{
       waiting.delete(done);
       if(!waiting.size)this.priorityWaiting.delete(petId);
@@ -307,10 +333,10 @@ export class OutboxDispatcher {
       [draft.petId,draft.version,JSON.stringify(draft)]);
   }
 
-  private async dispatchOwned(petId: string, actionId: string, archive?:ChatArchiveReader,yieldToCare?:(petId:string)=>boolean): Promise<ExecutionReceipt> {
+  private async dispatchOwned(petId: string,lane:string, actionId: string, archive?:ChatArchiveReader,yieldToCare?:(petId:string)=>boolean): Promise<ExecutionReceipt> {
     while(true) {
-      const running=this.active.get(petId);
-      const waiting=yieldToCare?undefined:this.priorityWaiting.get(petId)?.values().next().value;
+      const running=this.active.get(lane);
+      const waiting=yieldToCare||lane!==petId?undefined:this.priorityWaiting.get(petId)?.values().next().value;
       const completion=waiting??running?.done;
       if(!completion)break;
       if(yieldToCare&&running&&!running.priority&&!yieldToCare(petId))this.interrupt(petId);
@@ -319,7 +345,9 @@ export class OutboxDispatcher {
     }
     const persist=async(client:Client,previous:CanonicalEnvelope,draft:CanonicalEnvelope)=>{
       draft.version++;
-      await this.writeDispatch(client,previous,draft,archive);
+      if(archive&&intent.type==='qq.send'){
+        if(!await archive.write(client,previous.version,draft,true))throw Error('存档版本已变化');
+      }else await this.writeDispatch(client,previous,draft,archive);
     };
     const client = await this.pool.connect();
     let intent: OutboxIntent, policy='noninterruptible';
@@ -331,7 +359,7 @@ export class OutboxDispatcher {
       if (!row || row.pet_id !== petId || row.state !== 'pending') throw new Error('行动不处于待执行状态');
       if (!this.executors.has(row.action_type)) throw new Error('没有已注册的行动执行器');
       intent = {id:row.action_id,type:row.action_type,payload:row.payload};
-      const draft=structuredClone(previous);
+      const draft=this.lifecycle.makeDraft?.(previous,intent)??structuredClone(previous);
       const decision = this.lifecycle.prepare(draft, intent);
       policy=draft.life.actions.find(action=>action.id===actionId)?.interruptPolicy ?? 'noninterruptible';
       if (!decision.allowed) {
@@ -353,10 +381,18 @@ export class OutboxDispatcher {
     const cancel=()=>controller.abort(this.gate.signal.reason);
     this.gate.signal.addEventListener('abort',cancel,{once:true});
     let finish!:()=>void;const done=new Promise<void>(resolve=>{finish=resolve;});
-    this.active.set(petId,{controller,policy,done,priority:!!yieldToCare});
+    this.active.set(lane,{controller,policy,done,priority:!!yieldToCare});
     try {
       if (this.gate.signal.aborted) throw new Error('写入租约不可用');
-      const execute=()=>this.executors.get(intent.type)!(petId, intent, controller.signal);
+      const execute=async()=>{
+        const outcome=await this.executors.get(intent.type)!(petId,intent,controller.signal);
+        if(intent.type==='qq.send'&&outcome.status==='completed'&&outcome.evidence?.actionId===intent.id&&outcome.evidence.kind==='qq.send'&&outcome.evidence.messageId){
+          const journal=await this.pool.connect();
+          try{await journal.query("UPDATE silicon_genesis.outbox SET receipt=$2::jsonb WHERE action_id=$1 AND state='dispatched'",[intent.id,JSON.stringify(outcome)]);}
+          finally{journal.release();}
+        }
+        return outcome;
+      };
       // Let touch, care, chat and helper observations commit while the body is
       // moving. Reacquire the gate before projecting into the latest envelope.
       receipt = await (this.gate.waitOutside ? this.gate.waitOutside(execute) : execute());
@@ -364,7 +400,7 @@ export class OutboxDispatcher {
       if (!receipt || !['completed','failed','cancelled','unknown'].includes(receipt.status) || !receipt.evidence || typeof receipt.evidence !== 'object') throw new Error('执行回执无效');
     } catch {
       receipt = {status:'unknown', evidence:{reason:'执行结果无法确认，须先对账'}};
-    } finally {this.gate.signal.removeEventListener('abort',cancel);this.active.delete(petId);finish();}
+    } finally {this.gate.signal.removeEventListener('abort',cancel);this.active.delete(lane);finish();}
     // Once the ownership lease is lost, do not perform any more writes from
     // this process; the next owner will reconcile the durable dispatched row.
     if (this.gate.signal.aborted) throw new Error('写入租约已失去，行动结果须由新实例对账');
@@ -372,7 +408,7 @@ export class OutboxDispatcher {
     try {
       await doneClient.query('BEGIN');
       const previous=await this.readForDispatch(doneClient,petId,archive);
-      const draft=structuredClone(previous);
+      const draft=this.lifecycle.makeDraft?.(previous,intent)??structuredClone(previous);
       receipt = this.lifecycle.validateReceipt?.(draft,intent,receipt) ?? receipt;
       this.lifecycle.complete(draft, intent, receipt);
       await persist(doneClient,previous,draft);

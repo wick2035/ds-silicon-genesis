@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {CompanionStore} from '../vendor/pet-plugins/behavior/core.mjs';
+import {CanonicalQQ} from '../dist/host/qq-canonical.js';
+import {RecallDocumentIndex,recallDocuments,recalledMemory,lexicalRecall} from '../dist/host/memory-associations.js';
+import {appendDialogueCorrections,relevantCorrections,groundedDialogue} from '../dist/host/dialogue-evidence.js';
+import {sceneParticipants} from '../dist/kernel/speech-provenance.js';
+import {redactDadNames} from '../vendor/pet-plugins/behavior/memory-privacy.mjs';
 import {CanonicalChat} from '../dist/host/chat-service.js';
 import {isOwnerPrivateConversation} from '../dist/host/chat-identity.js';
 
@@ -15,30 +20,18 @@ function fixture(events,reply='好呀',extra={},search=async()=>[]) {
   const calls=[];
   const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream(options){calls.push(options);yield {type:'text',text:Array.isArray(reply)?reply[Math.min(calls.length-1,reply.length-1)]:reply};}}};
   const chat=new CanonicalChat(store,gate,uow,{runAs:async(_id,_kind,fn)=>fn()},model,search,undefined,async()=>({message:'ok'}));
-  return {chat,calls,model,state:()=>envelope};
+  return {chat,calls,model,gate,store,uow,state:()=>envelope};
 }
 function event(id,type,source,text,actorId,extra={}) {
   const now=new Date().toISOString();return {eventId:id,petId:'main',type,source,actorId,occurredAt:now,receivedAt:now,evidenceLevel:'observed',payload:{text,...extra}};
 }
 
-test('long group output is rewritten as a whole sentence rather than sliced',async()=>{
+test('group sends the complete first draft without a compression call',async()=>{
   const source=event('q1','social.message','qq','你好','qq-member:123',{scene:'group',groupId:'g1'});
-  const text='今天本鱼想和大家一起聊聊好吃的白米饭呀',f=fixture([source],[text,'本鱼想聊白米饭！']);
+  const text='今天本鱼想和大家一起聊聊好吃的白米饭呀',f=fixture([source],text);
   const reply=await f.chat.qqTurn({petId:'main',scene:'group',messages:[{eventId:'q1',text:'你好',isOwner:false}]},new AbortController().signal);
-  assert.equal(reply,'本鱼想聊白米饭！');
-  assert.equal(f.calls.length,2);
-  assert.match(f.calls[0].system,/从生成时/);
-  assert.match(f.calls[1].system,/重新组织/);
-  assert.equal(f.calls[1].embodied,undefined);
-  assert.equal(f.state().life.events.find(e=>e.type==='conversation.assistant').payload.text,reply);
-});
-
-test('repeatedly oversized group drafts stay silent after bounded rewrites',async()=>{
-  const source=event('q1','social.message','qq','你好','qq-member:123',{scene:'group',groupId:'g1'});
-  const f=fixture([source],'鱼'.repeat(20));
-  assert.equal(await f.chat.qqTurn({petId:'main',scene:'group',messages:[{eventId:'q1',text:'你好',isOwner:false}]},new AbortController().signal),null);
-  assert.equal(f.calls.length,3);
-  assert.equal(f.state().life.events.find(e=>e.type==='conversation.assistant').payload.text,'');
+  assert.equal(reply,text);assert.equal(f.calls.length,1);
+  assert.equal(f.state().life.events.find(e=>e.type==='conversation.assistant').payload.text,text);
 });
 
 test('a valid fifteen-grapheme reply including emoji is kept intact',async()=>{
@@ -62,7 +55,7 @@ test('owner private history includes desktop and QQ but excludes group',async()=
   await f.chat.turn({requestId:'private-test',petId:'main',channel:'desktop',actorId:'dad',text:'你好'},new AbortController().signal);
   const prompt=f.calls[0],messages=JSON.stringify(prompt.messages);
   assert.match(messages,/desktop-only/);assert.match(messages,/qq-private/);assert.doesNotMatch(messages,/group-secret/);
-  assert.match(prompt.system,/同一个爸爸/);
+  assert.match(prompt.system,/在场身份/);
   assert.equal(isOwnerPrivateConversation(events[1]),true);assert.equal(isOwnerPrivateConversation(events[2]),false);
 });
 
@@ -141,7 +134,7 @@ test('owner group commands stay executable and other members are rejected',async
   const f=fixture([event('owner','social.message','qq','/冰箱','dad',{scene:'group',groupId:'g1'}),event('friend','social.message','qq','/冰箱','qq-member:abcdef123456',{scene:'group',groupId:'g1'})]);
   const signal=new AbortController().signal;
   const owner=await f.chat.qqTurn({petId:'main',scene:'group',messages:[{eventId:'owner',isOwner:true,text:'/冰箱'}]},signal);
-  assert.equal(owner,'结果请查看面板。');
+  assert.equal(owner,'冰箱里可以取大白饭；发送 /冰箱 买一碗白饭。');
   await assert.rejects(f.chat.qqTurn({petId:'main',scene:'group',messages:[{eventId:'friend',isOwner:false,text:'/冰箱'}]},signal),/需要已认证爸爸/);
 });
 
@@ -162,7 +155,7 @@ test('private chat knows its own delivered group speech without turning group me
   assert.ok(answer.payload.sourceIds.includes('group-reply'));assert.ok(answer.payload.sourceIds.includes('delivery'));
 });
 
-for(const embodiedTools of [false,true])test(`group replies and rewrites share attributed private experience as internal memory (tools=${embodiedTools})`,async()=>{
+for(const embodiedTools of [false,true])test(`group replies can share attributed private experience (tools=${embodiedTools})`,async()=>{
   const earlier=new Date(Date.now()-5*60000).toISOString();
   const events=[{...event('private-dad','conversation.user','desktop','刚才的改动让工地提速了吗','dad'),occurredAt:earlier},
     {...event('private-fish','conversation.assistant','desktop','我先试一趟再告诉你'),causationId:'private-dad',occurredAt:earlier},
@@ -174,14 +167,14 @@ for(const embodiedTools of [false,true])test(`group replies and rewrites share a
   const f=fixture(events,['鱼'.repeat(20),'本鱼下回先开口。'],{invalidSources:{'deleted-private':'deleted'}});
   f.model.llm.embodiedTools=embodiedTools;
   const reply=await f.chat.qqTurn({petId:'main',scene:'group',messages:[{eventId:'q1',isOwner:true,text:'怎么今天没主动找我'},{eventId:'q2',isOwner:false,text:'我也想知道'}]},new AbortController().signal);
-  assert.equal(reply,'本鱼下回先开口。');assert.equal(f.calls.length,2);
+  assert.equal(reply,'鱼'.repeat(20));assert.equal(f.calls.length,1);
   for(const prompt of f.calls){
     assert.match(prompt.system,/收到过爸爸的私聊发言，距今约5分钟/);
-    assert.match(prompt.system,/收到爸爸的话和你主动找爸爸是两回事/);
+    assert.match(prompt.system,/收到对方的话和你主动找对方是两回事/);
     assert.match(prompt.system,/刚才的改动让工地提速了吗/);
     assert.match(prompt.system,/我先试一趟再告诉你/);
     assert.match(prompt.system,/晚点再聊提速/);
-    assert.match(prompt.system,/没有公开的私人细节、明确要求保密的事不要透露/);
+    assert.match(prompt.system,/主动讲起其他渠道的经历/);
     assert.doesNotMatch(JSON.stringify(prompt.messages),/提速|我先试一趟/);
     assert.doesNotMatch(prompt.system,/已删私聊不可见|过期私聊不可见|private-dad|private-fish|qq-private/);
   }
@@ -248,4 +241,72 @@ test('manual remarks are preferred in group replies after a platform rename and 
  await f.chat.qqTurn({petId:'main',scene:'group',messages:[{eventId:'renamed',isOwner:false,text:'还记得我吗'}]},new AbortController().signal);
  assert.match(f.calls[0].system,/"currentName":"小林"/);assert.match(f.calls[0].system,/"preferredName":"小林"/);assert.match(f.calls[0].system,/海盐/);
  assert.ok(f.state().life.events.find(e=>e.type==='conversation.assistant').payload.sourceIds.includes('remark'));
+});
+
+test('late QQ private and group inputs keep the person present at platform time',async()=>{
+  const start=Date.now()-60000,at=n=>new Date(start+n).toISOString();
+  const presence=(n,mode)=>({...event('mode'+n,'operator.presence','life-ui','','dad',{mode}),occurredAt:at(n)});
+  const f=fixture([presence(3000,'dad'),presence(1000,'gpt'),presence(5000,'gpt')]),auth={};
+  const state=f.state();state.legacy.operatorMode='gpt';
+  state.legacy.qq={identity:{appId:'bot',ownerOpenid:'private',groupOpenid:'room',groupOwnerOpenid:'owner',groupEnabled:true,groupMode:'all'},seen:{},outbound:{}};
+  const qq=new CanonicalQQ(f.store,f.uow,f.gate,()=>({}),auth);
+  for(const [scene,stamp,name] of [['c2c',4000,'爸爸'],['group',2000,'GPT'],['c2c',2000,'GPT']]){
+    const incoming=await qq.receive('main',{scene,messageId:scene+stamp,actorOpenid:scene==='c2c'?'private':'owner',groupOpenid:'room',
+      occurredAt:at(stamp),text:'看清楚我是谁哈哈哈哈',mentionsPet:true},auth);
+    const reply=await f.chat.qqTurn({petId:'main',scene,messages:[{eventId:incoming.eventId,text:'看清楚我是谁哈哈哈哈',isOwner:true}]},f.gate.signal);
+    assert.ok(reply.includes(name));assert.equal(f.state().life.events.at(-1).payload.text,reply);
+  }
+  assert.equal(f.calls.length,0);
+});
+
+test('a denial and a delivered amendment survive restart, and deleting evidence retires the judgment',()=>{
+  const g={groupId:'g',scene:'group'},actor='qq-member:a',base=Date.now()-86400000;
+  const life={events:[],actions:[],receipts:[],invalidSources:{},memories:[]};
+  const e=(id,type,src,text,who,n,p,cause)=>({...event(id,type,src,text,who,p),occurredAt:new Date(base+n*1000).toISOString(),receivedAt:new Date(base+n*1000).toISOString(),causationId:cause});
+  function exchange(i,question,answer,sent){
+    const raw=e('raw'+i,'social.message','qq',question,actor,i,g);
+    const request=e('u'+i,'conversation.user','qq-group',question,actor,i,{...g,focusEventId:raw.eventId},raw.eventId);
+    const response=e('a'+i,'conversation.assistant','qq-group',answer,undefined,i+1,g,request.eventId);
+    life.events.push(raw,request,response);
+    if(!sent)return;
+    const id='send'+i,r='receipt'+i;
+    life.actions.push({id,actionType:'qq.send',status:'COMPLETED',parameters:{scene:'group',content:answer},sourceIds:[raw.eventId],receiptId:r});
+    life.receipts.push({receiptId:r,actionId:id,status:'COMPLETED',details:{kind:'qq.send',messageId:'platform'+i}});
+    life.events.push(e('delivery'+i,'action.receipt','outbox','',undefined,i+2,{actionId:id},r));
+  }
+  exchange(1,'我干的？','你干的，尾巴还疼。',true);
+  exchange(4,'我连你尾巴都没碰过','不是你，本鱼记错了。',false);
+  assert.equal(appendDialogueCorrections(life),0);
+  exchange(8,'我没有碰尾巴','那次是我记错了。',true);
+  assert.equal(appendDialogueCorrections(life),1);
+  const reopened=JSON.parse(JSON.stringify(life));
+  assert.equal(appendDialogueCorrections(reopened),0);
+  const question=e('again','social.message','qq','上次为什么怪我',actor,86400,g);
+  assert.doesNotMatch(groundedDialogue('尾巴怎么了？','就是你弄伤的',[]),/就是你/);
+  assert.equal(groundedDialogue('你说过什么？','我说过“你干的”。',[]),'我说过“你干的”。');
+  const matches=relevantCorrections(reopened,question,question.payload.text);
+  assert.equal(matches.length,1);assert.doesNotMatch(groundedDialogue(question.payload.text,'本鱼没认错',matches),/没认错/);
+  assert.equal(relevantCorrections(reopened,{...question,actorId:'qq-member:b'},'认了就行').length,0);
+  assert.equal(relevantCorrections(reopened,question,'这次考试认了就行').length,0);
+  reopened.invalidSources.delivery8='deleted';
+  assert.deepEqual(relevantCorrections(reopened,question,question.payload.text),[]);
+});
+
+test('a shared private name, an unheard draft and a raw group message retain their distinct sources',async()=>{
+  const q=event('raw','social.message','qq','那把绿色雨伞是谁带来的？','qq-member:a',{scene:'group',groupId:'room'});
+  const text='记住：爸爸的名字是小溪，绿色雨伞是小溪带来的。';
+  const f=fixture([q],'绿色雨伞是小溪带来的。',{},async(_id,query,state)=>lexicalRecall(recallDocuments(state),query).map(recalledMemory));
+  await f.chat.turn({requestId:'private-story',channel:'desktop',petId:'main',actorId:'dad',text},f.gate.signal);
+  assert.equal(redactDadNames(text),text);assert.equal(redactDadNames('[爸爸姓名不记录]'),'[爸爸姓名不记录]');
+  const reply=await f.chat.qqTurn({petId:'main',scene:'group',messages:[{text:q.payload.text,eventId:q.eventId,isOwner:false}]},f.gate.signal);
+  assert.match(f.calls.at(-1).system,/绿色雨伞是小溪带来的/);assert.match(reply,/小溪/);
+  const index=new RecallDocumentIndex(),s=f.state().life;
+  const first=index.read({...s,version:1});
+  assert.ok(first.some(d=>d.channel==='qq-group:room'&&d.content.includes('绿色雨伞')));
+  assert.ok(first.filter(d=>d.channel==='qq-group:room').every(d=>!d.content.includes('大肥鱼：')));
+  const extra=event('heard-later','social.message','qq','伞放在桥边','qq-member:a',{scene:'group',groupId:'room'});
+  const next={...s,version:2,events:[...s.events,extra]};
+  assert.deepEqual(index.read(next).map(d=>d.id).sort(),recallDocuments(next).map(d=>d.id).sort());
+  const back=index.read({...s,version:1});assert.ok(!back.some(d=>d.id==='heard:heard-later'));
+  assert.deepEqual(sceneParticipants('（GPT把你扶起来）','爸爸','大肥鱼'),[{narrator:'爸爸',actor:'GPT',affected:'大肥鱼',clause:'GPT把你扶起来'}]);
 });

@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import type {CanonicalEnvelope,PostgresKernelStore} from '../storage/postgres.js';
 import type {WriterLease} from './writer-lease.js';
 import type {ImportedModelConfig} from './model-facade.js';
-import {recallDocuments,type RecallDocument} from './memory-associations.js';
+import {RecallDocumentIndex,type RecallDocument} from './memory-associations.js';
 
 const MODEL='qwen3.7-text-embedding-flash',DIMENSIONS=1024;
 export const contentHash=(text:string)=>createHash('sha256').update(text).digest('hex');
@@ -36,6 +36,7 @@ export function cosine(a:number[],b:number[]):number{
 }
 
 export class MemoryEmbedding {
+  private readonly documents=new RecallDocumentIndex();
   private readonly vectors=new Map<string,number[]>();
   private readonly provider?:{url:string;key:string};
   private pending?:CanonicalEnvelope;
@@ -91,7 +92,7 @@ export class MemoryEmbedding {
     this.running=true;const envelope=this.pending;this.pending=undefined;
     try{
       if(!this.provider)throw Error('embedding unavailable');
-      this.state='indexing';const docs=recallDocuments(this.store.projectEnvelope(envelope));this.total=docs.length;
+      this.state='indexing';const docs=this.documents.read(this.store.projectChatEnvelope?.(envelope)??this.store.projectEnvelope(envelope));this.total=docs.length;
       const existing=await this.lease.query('SELECT document_id,content_hash FROM silicon_genesis.memory_index_embedding WHERE pet_id=$1 AND model=$2',[envelope.petId,MODEL]);
       const known=new Map(existing.rows.map(row=>[String(row.document_id),String(row.content_hash)]));
       const missing=docs.filter(d=>known.get(d.id)!==contentHash(d.content));this.count=docs.length-missing.length;
@@ -100,7 +101,7 @@ export class MemoryEmbedding {
         const batch=missing.slice(start,start+10),vectors=await this.embed(batch.map(d=>d.content),'document',15000);
         await this.lease.run(envelope.petId,async()=>{
           const current=await this.store.loadEnvelope(envelope.petId);if(!current)return;
-          const valid=new Map(recallDocuments(this.store.projectEnvelope(current)).map(d=>[d.id,contentHash(d.content)]));
+          const valid=new Map(this.documents.read(this.store.projectChatEnvelope?.(current)??this.store.projectEnvelope(current)).map(d=>[d.id,contentHash(d.content)]));
           for(let i=0;i<batch.length;i++){
             const d=batch[i],hash=contentHash(d.content);if(valid.get(d.id)!==hash)continue;
             await this.lease.query(`INSERT INTO silicon_genesis.memory_index_embedding(pet_id,document_id,content_hash,model,embedding,buckets) VALUES($1,$2,$3,$4,$5::real[],$6::text[])
@@ -111,7 +112,7 @@ export class MemoryEmbedding {
       }
       await this.lease.run(envelope.petId,async()=>{
         const current=await this.store.loadEnvelope(envelope.petId);if(!current)return;
-        const ids=recallDocuments(this.store.projectEnvelope(current)).map(d=>d.id);
+        const ids=this.documents.read(this.store.projectChatEnvelope?.(current)??this.store.projectEnvelope(current)).map(d=>d.id);
         await this.lease.query('DELETE FROM silicon_genesis.memory_index_embedding WHERE pet_id=$1 AND NOT(document_id=ANY($2::text[]))',[envelope.petId,ids]);
       });
       this.state='ready';

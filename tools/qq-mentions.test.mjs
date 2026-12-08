@@ -146,12 +146,11 @@ test('raw markup from the model stays silent instead of becoming an outgoing men
  assert.equal(f.state().life.events.find(e=>e.type==='conversation.assistant').payload.silent,true);
 });
 
-test('markup is separate from the fifteen-grapheme body and sleeping local replies never select a target',async t=>{
- let target;const f=fixture(t,{reply:()=>`${'鱼'.repeat(15)}[qq-at:${target}]`});const member=await f.receive('member');target=member.actorId;
- const anchor=await f.receive('ask','owner');const result=await f.turn([anchor]);assert.equal(result.replies[0].text.length,15);assert.equal(f.calls.length,1);
+test('markup is separate from the full reply body and sleeping local replies never select a target',async t=>{
+ let target;const f=fixture(t,{reply:()=>`${'鱼'.repeat(22)}[qq-at:${target}]`});const member=await f.receive('member');target=member.actorId;
+ const anchor=await f.receive('ask','owner');const result=await f.turn([anchor]);assert.equal(result.replies[0].text.length,22);assert.equal(f.calls.length,1);
  const id=await f.enqueue(anchor,target,undefined,result.replies[0].text);f.state().life.actions.find(a=>a.id===id).status='DISPATCHED';
  await f.gateway.executor('main',f.intents.at(-1),f.signal);assert.match(f.posted[0].content,/^<qqbot-at-user/);
- await assert.rejects(f.enqueue(anchor,target,'too-long','鱼'.repeat(16)),/15 字/);
  f.state().humanity.sleeping=true;const sleeping=await f.receive('sleeping','other');
  const local=await f.turn([sleeping]);assert.equal(local.replies[0].text,'本鱼正在睡觉，晚点回');assert.equal(local.replies[0].mentionActorId,undefined);assert.equal(f.calls.length,1);
 });

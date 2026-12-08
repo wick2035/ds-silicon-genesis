@@ -1,7 +1,7 @@
 import type {Memory,LifeState,CognitiveWorkspace} from '../kernel/types.js';
 import type {Queryable} from '../storage/postgres.js';
 import {speechSources} from '../kernel/speech-provenance.js';
-import {lexicalRecall,matchingSelfNaming,recallDocuments,recalledMemory,recallTerms,type RecallDocument} from './memory-associations.js';
+import {lexicalRecall,matchingSelfNaming,RecallDocumentIndex,recalledMemory,recallTerms,type RecallDocument} from './memory-associations.js';
 import type {LocalReranker} from './local-reranker.js';
 import type {MemoryIndex} from './memory-index.js';
 import type {MemoryEmbedding} from './memory-embedding.js';
@@ -12,6 +12,7 @@ export type RecallOptions={signal?:AbortSignal;desktop?:boolean;diagnostics?:Cog
 /** The full pipeline requires an authoritative snapshot. Archive-only SQL has
  * a separate name and cannot be selected by accidentally omitting a parameter. */
 export class CanonicalMemoryRetrieval {
+  private readonly documents=new RecallDocumentIndex();
   constructor(private readonly db:Queryable,private readonly idle?:{snapshot():{seconds:number}|undefined},private readonly reranker?:LocalReranker,private readonly index?:MemoryIndex,private readonly embedding?:MemoryEmbedding,private readonly recallTimeoutMs=5000) {}
   async searchSnapshot(state:LifeState,query:string,limit=12,options:RecallOptions={}):Promise<Memory[]> {
     if(!state?.petId||!Array.isArray(state.events)||!Array.isArray(state.memories)||typeof query!=='string'||query.length>500||!Number.isInteger(limit)||limit<1||limit>30)throw Error('记忆查询需要当前状态');
@@ -25,7 +26,7 @@ export class CanonicalMemoryRetrieval {
     const deadline=performance.now()+timeoutMs;
     const controller=new AbortController(),signal=options.signal?AbortSignal.any([options.signal,controller.signal]):controller.signal;
     const timer=setTimeout(()=>controller.abort(new CognitiveError('recall_degraded','recall_timeout')),timeoutMs);
-    const docs=recallDocuments(state);
+    const docs=this.documents.read(state);
     let local:RecallDocument[]|undefined;
     const localResults=()=>local??=lexicalRecall(docs,query,24);
     const note=(mode:'hybrid'|'lexical',reason?:string)=>{if(options.diagnostics){options.diagnostics.recall={mode,reason,queries:merged.length};if(mode==='lexical')options.diagnostics.warnings=[...new Set([...(options.diagnostics.warnings??[]),'recall_degraded' as const])];}};

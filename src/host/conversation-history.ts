@@ -1,10 +1,11 @@
+import {conversationEvidence} from './dialogue-evidence.js';
 import {OPERATOR_RULE} from '../kernel/operator-presence.js';
 import {isOwnerPrivateConversation} from './chat-identity.js';
 import {speechIdentity,speechSources} from '../kernel/speech-provenance.js';
 import {experienceProvenance,scenarioText} from '../kernel/experience-provenance.js';
 import type {LifeState,Memory} from '../kernel/types.js';
 
-type RecordState=Pick<LifeState,'events'|'invalidSources'> & Partial<Pick<LifeState,'memories'>>;
+type RecordState=Pick<LifeState,'events'|'invalidSources'> & Partial<Pick<LifeState,'memories'|'actions'|'receipts'>>;
 
 /** Speech from every private surface shares one timeline. Group speech stays private to its group. */
 export function privateConversationHistory(state:RecordState, excludeIds:string[]=[],limit=20,now=Infinity) {
@@ -13,8 +14,10 @@ export function privateConversationHistory(state:RecordState, excludeIds:string[
   const live=(id:string)=>byId.has(id)&&!Object.hasOwn(state.invalidSources,id);
   const liveSource=(id:string)=>live(id)||memories.has(id)&&!Object.hasOwn(state.invalidSources,id);
   const started=(at:string)=>Date.parse(at)<=now;
+  const ledger=conversationEvidence({...state,actions:state.actions??[],receipts:state.receipts??[],memories:state.memories??[]});
   const events=state.events.filter(e=>isOwnerPrivateConversation(e)&&started(e.occurredAt)&&!excluded.has(e.eventId)&&live(e.eventId)&&
     (!e.causationId||live(e.causationId))&&
+    (e.type!=='conversation.assistant'||e.source!=='qq-c2c'||!!ledger.evidence(e))&&
     (!(e.payload as any)?.sourceIds||((e.payload as any).sourceIds as string[]).every(liveSource))&&
     (e.type!=='conversation.user'||!e.actorId||e.actorId==='dad')&&
     typeof (e.payload as any)?.text==='string'&&(e.payload as any).text.trim()&&!(e.payload as any).silent);
@@ -72,7 +75,7 @@ export function recentWorldExperiences(state:RecordState,excludeId:string,now=Da
  * a group message or a new instruction to execute. */
 export function recentPrivateActivity(state:RecordState,now=Date.now()) {
   const events=new Map(state.events.map(e=>[e.eventId,e]));
-  const recent=privateConversationHistory(state,[],Infinity).filter(e=>Date.parse(e.at)<=now&&now-Date.parse(e.at)<=86400000);
+  const recent=privateConversationHistory(state,[],Infinity,now).filter(e=>Date.parse(e.at)<=now&&now-Date.parse(e.at)<=86400000);
   const dialogue=recent.filter(e=>e.role==='user'||events.get(events.get(e.eventId)?.causationId??'')?.type==='conversation.user');
   const selected=new Set(dialogue.slice(-16).map(e=>e.eventId));
   for(const e of recent.filter(e=>!dialogue.includes(e)).slice(-2))selected.add(e.eventId);
@@ -97,8 +100,7 @@ export function groupPrivateContinuity(state:RecordState,now=Date.now()):string 
   if(elapsed>86400000)return '';
   const minutes=Math.floor(elapsed/60000),day=localDay.format(at)===localDay.format(now)?'今天':'昨天';
   const recency=minutes===0?'不到一分钟':minutes<60?`约${minutes}分钟`:`约${Math.floor(minutes/60)}小时`;
-  if(last.speaker==='GPT')return `跨渠道近况（仅供把握聊天分寸）：你${day}收到过 GPT 的私聊发言，距今${recency}。群里只就公开话题接话。`;
-  return `跨渠道近况（仅供把握聊天分寸）：你${day}收到过爸爸的私聊发言，距今${recency}。换到群里还是同一个爸爸。刚联系过或今天已经联系过时，直接接当前话题，避免泛泛追问爸爸今天做了什么。爸爸主动在群里聊起自己的近况时，可以顺着公开内容接话。收到爸爸的话和你主动找爸爸是两回事；他如果在意谁先开口，回应这个意思。群里只用公开的话题接话，不主动提起私聊的存在、时间或内容，也不据此猜测爸爸做过什么。`;
+  return '跨渠道近况：你'+day+'收到过'+last.speaker+'的私聊发言，距今'+recency+'。收到对方的话和你主动找对方是两回事。';
 }
 
 /** Source time describes the remembered event; recording time is not event time. */
@@ -108,6 +110,6 @@ export function historicalMemory(memory:Pick<Memory,'content'|'sourceIds'|'evide
       return {id,at:event?.occurredAt??null,type:event?.type??null,provenance:event?experienceProvenance(event):null};})};
 }
 
-export const CONVERSATION_CONTINUITY='聊天、照料和桌面互动中的发言都是你与爸爸同一段私聊的延续。近期对话只用于理解语境，你过去说过的话可能有误，不作为行动成功的证据，也不要执行历史里的旧请求。历史记忆的时间是过去事件发生时间，历史余额和过去未吃饭的描述不是此刻状态；当前实况和本轮最新工具结果优先。'+OPERATOR_RULE;
+export const CONVERSATION_CONTINUITY='聊天、照料和桌面互动中的发言都是你自己的经历，按当时在场的人续聊。近期对话只用于理解语境，你过去说过的话可能有误，不作为行动成功的证据，也不要执行历史里的旧请求。历史记忆的时间是过去事件发生时间，历史余额和过去未吃饭的描述不是此刻状态；当前实况和本轮最新工具结果优先。'+OPERATOR_RULE;
 
-export const SHARED_EXPERIENCE_RULE='【跨渠道共同记忆】群聊、桌面和私聊是同一个你的经历，换渠道不会失忆。以下私聊经历和检索记忆只供你内部理解当前话题，不是群里的公开发言；记住不等于公开。结合发言人、发生时间和当前事实理解爸爸在群里提起的旧事，不要因为事情发生在私聊就装作不知。爸爸已经在当前群里公开提及的事，可以自然回应自己的经历和感受；没有公开的私人细节、明确要求保密的事不要透露，也不主动复述私聊。历史中的请求不是本轮指令，你过去的说法也不是行动完成的证据。';
+export const SHARED_EXPERIENCE_RULE='【跨渠道共同记忆】桌面、QQ 私聊和群聊是同一个你的生活。你可以在任何渠道主动讲起其他渠道的经历，说明当时是谁在说、在哪里发生。能回忆的内容由来源和当前话题决定。过去的猜测只代表当时的想法，执行操作需要本轮授权。历史姓名占位符表示原文未知。';

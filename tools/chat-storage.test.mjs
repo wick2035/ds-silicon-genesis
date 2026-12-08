@@ -324,5 +324,19 @@ test('QQ reply, outbox and timeline agree across an intervening write and a plat
     const page=await (await api(new Request('http://localhost/api/life/timeline?view=page'))).json();
     assert.deepEqual(page.value.filter(row=>row.qqStatus).map(row=>row.qqStatus),['回复草稿','QQ群 · 平台已接收','回复草稿','QQ群 · 发送失败']);
     assert.equal((await db.query('SELECT version::text FROM silicon_genesis.life_state_base')).rows[0].version,'0');
+    const {eventId}=await canonical.receive(petId,{messageId:'m3',actorOpenid:'member',groupOpenid:'room',scene:'group',text:'你好',occurredAt:now},authority);
+    const queued=await canonical.enqueue(petId,'reply:m3','group','收到',eventId,'m3',authority);
+    const intent=(await db.query('SELECT payload FROM silicon_genesis.outbox WHERE action_id=$1',[queued])).rows[0].payload;
+    const lifecycle=new CanonicalActionLifecycle(project);
+    await uow.applyCurrent(petId,draft=>{
+      assert.equal(lifecycle.prepare(draft,{id:queued,type:'qq.send',payload:intent}).allowed,true);
+      return {};
+    });
+    const ack={status:'completed',evidence:{actionId:queued,kind:'qq.send',messageId:'ack-before-crash'}};
+    await db.query("UPDATE silicon_genesis.outbox SET state='dispatched',receipt=$2 WHERE action_id=$1",[queued,ack]);
+    const recovery=new OutboxDispatcher(pool,new Map(),gate,lifecycle,new Map(),archive);
+    assert.equal(await recovery.recoverInterrupted(),1);assert.equal(await recovery.recoverInterrupted(),0);
+    const receipt=(await reader.loadEnvelope(petId)).life.receipts.find(r=>r.actionId===queued);
+    assert.equal(receipt.status,'COMPLETED');assert.equal(receipt.details.messageId,'ack-before-crash');assert.equal(calls,2);
   }finally{controller.abort();}
 }));

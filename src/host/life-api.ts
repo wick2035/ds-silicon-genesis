@@ -1,3 +1,4 @@
+import {conversationEvidence} from './dialogue-evidence.js';
 import {setGoalPlanStatus} from '../kernel/goal-lifecycle.js';
 import { randomUUID } from 'node:crypto';
 import { advanceSpirit } from '../kernel/spirit.js';
@@ -161,7 +162,8 @@ function eventPayload(event:LifeEvent):Record<string,unknown> {
 }
 
 function chatHistory(state:PageState) {
-  return state.events.filter(e=>isOwnerPrivateConversation(e)&&!Object.hasOwn(state.invalidSources,e.eventId)&&typeof eventPayload(e).text==='string')
+  const ledger=conversationEvidence(state);
+  return state.events.filter(e=>isOwnerPrivateConversation(e)&&(e.type!=='conversation.assistant'||e.source!=='qq-c2c'||!!ledger.evidence(e))&&!Object.hasOwn(state.invalidSources,e.eventId)&&typeof eventPayload(e).text==='string')
     .slice(-100).map(e=>{
       const {text,tokenUsage:usage,meme}=eventPayload(e);
       return {id:e.eventId,role:e.type==='conversation.user'?'user':'assistant',text,at:e.occurredAt,usage,meme};

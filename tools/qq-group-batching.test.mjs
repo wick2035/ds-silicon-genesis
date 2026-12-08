@@ -68,7 +68,7 @@ test('generation overlaps cooldown while actual group sends remain ten seconds a
 test('a message received during cooldown cannot discard the queued reply',async t=>{
   const f=fixture(t);await f.receive();await f.tick(1000);
   await f.receive();await f.tick(1000);assert.equal(f.turns.length,2);
-  await f.receive();await f.tick(1000);assert.equal(f.turns.length,2);
+  await f.receive();await f.tick(1000);assert.equal(f.turns.length,3);
   await f.tick(8000);
   assert.deepEqual(f.sent.map(args=>args[5]),['m1','m2']);
   await f.tick(1000);await f.tick(9000);

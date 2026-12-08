@@ -1,3 +1,5 @@
+import {chatDraft} from '../storage/uow.js';
+import {admitted,appendDialogueCorrections} from './dialogue-evidence.js';
 import {explorationAbility} from './exploration-budget.js';
 import {isAutonomousWork,validateAutonomousWork} from './autonomous-work.js';
 import {validateSeedOrder,farmActionTarget,farmFacts,farmVisit,type FarmAction} from './farm.js';
@@ -41,6 +43,16 @@ function updateQQ(draft: CanonicalEnvelope, intent: OutboxIntent, status: Action
   match[0].state = status === 'COMPLETED' ? 'sent' : status === 'UNKNOWN' ? 'unknown' : status.toLowerCase();
   if (status === 'COMPLETED') match[0].messageId = evidence.messageId;
   settleGroupOpener(draft,match[0],status,new Date().toISOString());
+}
+function recordSpokenCorrection(draft:CanonicalEnvelope,action:LifeAction):void {
+  if(action.actionType!=='qq.send'||action.status!=='COMPLETED'||!admitted.test(String(action.parameters.content)))return;
+  for(let i=draft.life.events.length-1;i>=0;i--){
+    const event=draft.life.events[i],payload=event.payload as {text?:string;sourceIds?:string[]};
+    if(event.type==='conversation.assistant'&&payload.text===action.parameters.content&&payload.sourceIds?.some(id=>action.sourceIds.includes(id))){
+      appendDialogueCorrections(draft.life,event.eventId);
+      return;
+    }
+  }
 }
 function settleExploration(draft: CanonicalEnvelope, intent: OutboxIntent, status: ActionReceipt['status']): void {
   if (!['learning.observe','image.observe'].includes(intent.type) || status === 'UNKNOWN') return;
@@ -89,6 +101,13 @@ function requestedOperator(draft:CanonicalEnvelope,action:LifeAction): Pick<Life
 
 export class CanonicalActionLifecycle implements ActionLifecycle {
   constructor(private readonly projectBody: BodyProjection, private readonly clock: () => Date = () => new Date()) {}
+
+  makeDraft(previous:CanonicalEnvelope,intent:OutboxIntent):CanonicalEnvelope {
+    if(intent.type!=='qq.send')return structuredClone(previous);
+    const draft=chatDraft(previous);
+    draft.life.actions=draft.life.actions.map(a=>a.id===intent.id?structuredClone(a):a);
+    return draft;
+  }
 
   private now(): string {
     const value = this.clock();
@@ -241,9 +260,10 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
     advancePlan(draft, action.id, outcome,eventId,receipt.evidence.reason);
     draft.life.receipts.push(result); draft.life.events.push(event);
     learnOutcome(draft,action,outcome,eventId);
-    rebuildOutcomeDevelopment(draft.life as LifeState);
+    if(action.actionType==='labor.step'||action.actionType==='learning.observe')rebuildOutcomeDevelopment(draft.life as LifeState);
     if(outcome==='COMPLETED')completeReceiptGoals({...draft.life,petId:draft.petId,version:draft.version} as LifeState,action.id,eventId,now);
     action.status = outcome; action.receiptId = receiptId; action.updatedAt = now;
+    recordSpokenCorrection(draft,action);
     if(outcome==='COMPLETED'&&action.goalId&&action.actionType==='learning.observe')growResearchInterest(draft.life as LifeState,action.goalId);
   }
 
@@ -295,9 +315,10 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
       payload:{actionId:action.id, actionType:action.actionType, status:confirmed.status, previousReceiptId:unknownId,...(feedback?{feedback}:{})},
       evidenceLevel:confirmed.evidenceLevel});
     if(confirmed.details.resolution!=='discarded')learnOutcome(draft,action,confirmed.status,eventId);
-    rebuildOutcomeDevelopment(draft.life as LifeState);
+    if(action.actionType==='labor.step'||action.actionType==='learning.observe')rebuildOutcomeDevelopment(draft.life as LifeState);
     if(confirmed.status==='COMPLETED')completeReceiptGoals({...draft.life,petId:draft.petId,version:draft.version} as LifeState,action.id,eventId,receivedAt);
     action.status = confirmed.status; action.receiptId = confirmed.receiptId; action.updatedAt = receivedAt;
+    recordSpokenCorrection(draft,action);
     if(confirmed.status==='COMPLETED'&&action.goalId&&action.actionType==='learning.observe')growResearchInterest(draft.life as LifeState,action.goalId);
   }
 

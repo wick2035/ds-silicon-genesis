@@ -10,7 +10,7 @@ for(const prioritizesCare of [false,true])test(prioritizesCare?'手动照顾让�
   let state={petId:'main',version:0,life:{actions:ids.map(id=>({id,interruptPolicy:id==='care'?'noninterruptible':'safe-point'}))}};
   const rows=new Map(ids.map(id=>[id,{action_id:id,pet_id:'main',action_type:id,payload:{},state:'pending'}]));
   const pool={connect:async()=>({release(){},async query(sql,params=[]){
-    if(sql.startsWith('SELECT pet_id FROM'))return {rows:[{pet_id:'main'}],rowCount:1};
+    if(sql.startsWith('SELECT pet_id,action_type FROM'))return {rows:[{pet_id:'main'}],rowCount:1};
     if(sql.startsWith('SELECT version::text,payload'))return {rows:[{version:String(state.version),payload:structuredClone(state)}],rowCount:1};
     if(sql.startsWith('SELECT action_id,pet_id'))return {rows:[{...rows.get(params[0])}],rowCount:1};
     if(sql.startsWith('UPDATE silicon_genesis.life_state')){state=JSON.parse(params[2]);return {rows:[],rowCount:1};}

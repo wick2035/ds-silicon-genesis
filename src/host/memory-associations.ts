@@ -1,3 +1,4 @@
+import {conversationEvidence} from './dialogue-evidence.js';
 import type {LifeState,Memory} from '../kernel/types.js';
 import {isOwnerPrivateConversation} from './chat-identity.js';
 import {speechIdentity} from '../kernel/speech-provenance.js';
@@ -20,8 +21,9 @@ export function recallTerms(text:string):string[]{
   }
   return out;
 }
-export function recallDocuments(state:LifeState):RecallDocument[]{
-  const bySource=new Map(state.events.map(e=>[e.eventId,e]));
+type Selection={events:Set<string>;memories:Set<string>};
+export function recallDocuments(state:LifeState,only?:Selection):RecallDocument[]{
+  const ledger=conversationEvidence(state),bySource=ledger.byId;
   const evidenceTerms=(ids:string[])=>{
     const seen=new Set<string>(),queue=ids.map(id=>({id,depth:0})),terms:string[]=[];
     for(let i=0;i<queue.length&&i<40;i++){
@@ -32,10 +34,10 @@ export function recallDocuments(state:LifeState):RecallDocument[]{
     }
     return [...new Set(terms)];
   };
-  const docs:RecallDocument[]=state.memories.filter(m=>m.valid&&live(state,m.id)&&m.sourceIds.every(id=>live(state,id))&&m.content.trim())
+  const docs:RecallDocument[]=state.memories.filter(m=>(!only||only.memories.has(m.id))&&m.valid&&live(state,m.id)&&m.sourceIds.every(id=>live(state,id))&&m.content.trim())
     .map(m=>{const linkedTerms=evidenceTerms(m.sourceIds);return {id:'memory:'+m.id,content:m.content,sourceIds:m.sourceIds,createdAt:m.createdAt,kind:'memory',memory:m,linkedTerms,terms:[...recallTerms(m.content),...linkedTerms]};});
-  for(const m of forcedWorkEpisodes(state))docs.push({id:'memory:'+m.id,content:m.content,sourceIds:m.sourceIds,createdAt:m.createdAt,kind:'memory',memory:m,terms:recallTerms(m.content)});
-  for(const post of recordedMoments(state)){
+  for(const m of only?[]:forcedWorkEpisodes(state))docs.push({id:'memory:'+m.id,content:m.content,sourceIds:m.sourceIds,createdAt:m.createdAt,kind:'memory',memory:m,terms:recallTerms(m.content)});
+  for(const post of only?[]:recordedMoments(state)){
     const content='大肥鱼发布的说说：'+post.text;
     const memory:Memory={id:post.id,kind:'autobiographical',content,sourceIds:post.sourceIds,evidenceLevel:'observed',valid:true,createdAt:post.at};
     docs.push({id:post.id,kind:'memory',channel:'moment',content,sourceIds:post.sourceIds,createdAt:post.at,memory,terms:recallTerms(post.text),chosenName:selfNaming(post.text)});
@@ -49,13 +51,10 @@ export function recallDocuments(state:LifeState):RecallDocument[]{
   const valid=events.filter(eligible),repliesByUser=new Map<string,typeof events[number]>();
   for(const e of valid)if(e.type==='conversation.assistant'&&e.causationId&&!repliesByUser.has(e.causationId))repliesByUser.set(e.causationId,e);
   for(const e of valid){
-    if(e.type!=='conversation.user'||e.source!=='qq-group'&&e.eventId.startsWith('chat-user:')&&!repliesByUser.has(e.eventId))continue;
+    if(only&&!only.events.has(e.eventId)||e.type!=='conversation.user'||e.source!=='qq-group'&&e.eventId.startsWith('chat-user:')&&!repliesByUser.has(e.eventId))continue;
     let reply=repliesByUser.get(e.eventId);const isGroup=e.source==='qq-group';let deliveryId:string|undefined;
-    if(isGroup&&reply){
-      const incoming=Array.isArray((e.payload as any).sourceIds)?(e.payload as any).sourceIds:[];
-      const action=state.actions.find(a=>a.actionType==='qq.send'&&a.status==='COMPLETED'&&a.parameters.scene==='group'&&a.parameters.content===(reply!.payload as any).text&&a.sourceIds.some(id=>incoming.includes(id)));
-      const receipt=state.receipts.find(r=>r.actionId===action?.id&&r.receiptId===action?.receiptId&&r.status==='COMPLETED'&&r.details?.kind==='qq.send'&&typeof r.details.messageId==='string'&&live(state,r.receiptId));
-      const delivery=receipt?events.find(x=>x.type==='action.receipt'&&x.causationId===receipt.receiptId&&(x.payload as any)?.actionId===action?.id&&live(state,x.eventId)):undefined;
+    if(reply&&(isGroup||e.source==='qq-c2c')){
+      const delivery=ledger.evidence(reply)?.receipt;
       if(!delivery)reply=undefined;else deliveryId=delivery.eventId;
     }
     const items=reply?[e,reply]:[e];
@@ -67,7 +66,7 @@ export function recallDocuments(state:LifeState):RecallDocument[]{
       const quoted=!isGroup&&splitMomentReply(text);
       return [`${speechIdentity(x).speaker}：${(quoted?'（回应说说）'+quoted.comment:text).slice(0,600)}`];
     }).join('\n');
-    const incomingIds=isGroup&&Array.isArray((e.payload as any).sourceIds)?(e.payload as any).sourceIds as string[]:[];
+    const incomingIds=Array.isArray((e.payload as any).sourceIds)?(e.payload as any).sourceIds as string[]:[];
     const sourceIds=[...new Set([...items.map(x=>x.eventId),...incomingIds,...(deliveryId?[deliveryId]:[])])];
     docs.push({id:'conversation:'+e.eventId,kind:'conversation',channel:isGroup?'qq-group:'+String((e.payload as any).groupId):e.source,content,sourceIds,createdAt:e.occurredAt,terms:recallTerms(content)});
     const replyText=(reply?.payload as {text?:string}|undefined)?.text?.slice(0,600);
@@ -78,7 +77,53 @@ export function recallDocuments(state:LifeState):RecallDocument[]{
       docs.push({id:memory.id,kind:'memory',content,sourceIds,createdAt:memory.createdAt,memory,terms:recallTerms(replyText),chosenName});
     }
   }
+  const heard=new Set(docs.filter(d=>d.kind==='conversation').flatMap(d=>d.sourceIds));
+  for(const event of events){
+    const p=event.payload as {scene?:string;groupId?:string;text?:string};
+    if(only&&!only.events.has(event.eventId)||event.type!=='social.message'||event.source!=='qq'||!event.actorId||!p?.text||!live(state,event.eventId)||heard.has(event.eventId))continue;
+    const content=speechIdentity(event).speaker+'：'+p.text;
+    docs.push({id:'heard:'+event.eventId,kind:'conversation',channel:p.scene==='group'?'qq-group:'+p.groupId:'qq-c2c',content,sourceIds:[event.eventId],createdAt:event.occurredAt,terms:recallTerms(content)});
+  }
   return docs;
+}
+
+/** Reuse documents across append-only snapshots. Edits, invalidation, a
+ * different archive or a backwards replay rebuild from the supplied snapshot. */
+export class RecallDocumentIndex {
+  private previous?:{state:LifeState;invalid:string;docs:Map<string,RecallDocument>};
+  read(state:LifeState):RecallDocument[]{
+    const old=this.previous,prior=old?.state;
+    const prefix=<T>(before:T[],after:T[])=>before.length<=after.length&&before.every((v,i)=>v===after[i]);
+    const invalid=JSON.stringify(state.invalidSources);
+    let docs:Map<string,RecallDocument>|undefined;
+    if(prior&&old&&prior!==state&&prior.petId===state.petId&&prior.version<=state.version&&
+      prefix(prior.events,state.events)&&prefix(prior.memories,state.memories)&&
+      prefix(prior.receipts??[],state.receipts??[])&&old.invalid===invalid){
+      const added=state.events.slice(prior.events.length),memories=state.memories.slice(prior.memories.length);
+      if(!added.some(e=>['self.moment','body.forced-labor','interaction.worksite','operator.presence'].includes(e.type))&&
+        !memories.some(m=>m.sourceIds.some(id=>state.events.some(e=>e.eventId===id&&e.type==='body.forced-labor')))){
+        const affected=new Set(added.map(e=>e.eventId));
+        for(const e of added)if(e.causationId)affected.add(e.causationId);
+        const actions=state.actions??[],before=prior.actions??[];
+        const changed=[...actions.filter((a,i)=>a!==before[i]),...before.filter((a,i)=>a!==actions[i])].filter(a=>a.actionType==='qq.send');
+        for(const action of changed)for(const id of action.sourceIds??[])affected.add(id);
+        for(const d of old.docs.values())if(d.kind==='conversation'&&d.sourceIds.some(id=>affected.has(id)))for(const id of d.sourceIds)affected.add(id);
+        for(const e of state.events){
+          if(e.type!=='conversation.user')continue;
+          const sources=(e.payload as {sourceIds?:string[]})?.sourceIds??[];
+          if(affected.has(e.eventId)||sources.some(id=>affected.has(id))){
+            affected.add(e.eventId);for(const id of sources)affected.add(id);
+          }
+        }
+        docs=new Map(old.docs);
+        for(const [key,d] of docs)if((d.kind==='conversation'||d.id.startsWith('self-naming:'))&&d.sourceIds.some(id=>affected.has(id)))docs.delete(key);
+        for(const d of recallDocuments(state,{events:affected,memories:new Set(memories.map(m=>m.id))}))docs.set(d.id,d);
+      }
+    }
+    docs??=new Map(recallDocuments(state).map(d=>[d.id,d]));
+    this.previous={state,docs,invalid};
+    return [...docs.values()];
+  }
 }
 
 function selfNaming(text:string):string|undefined {

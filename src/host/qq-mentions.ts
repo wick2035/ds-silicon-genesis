@@ -75,7 +75,7 @@ export function groupMentionCandidates(draft:CanonicalEnvelope,groupId:unknown,a
   });
 }
 
-export const GROUP_MENTION_RULE=`【单人点名】只有明确叫人、需要本人回答或重要追问才 @；普通接话不用。每句最多点名一位候选中的人物，available 为 false 时不能点名。同一人未再次发言前，10分钟内不重复提醒。称呼同名且目标不明确时先问清楚，不猜身份。“叫醒”只表示发出一次提醒，不能声称对方已经醒来、看到或答应；不用连续催促，不点名全体。候选的 name 优先使用备注，aliases 是历史称呼。若决定点名，在正文末尾追加且仅追加一次 [qq-at:人物编号]；不点名就只输出正文。正文最多15字素，控制标记不计入；不输出任何原始QQ标签、@everyone或原始账号，也不要用普通“@昵称”冒充通知。点名时直接向该人说话，不向别人宣称“已经提醒成功”。无法点名时用普通称呼回答或说明暂时无法点名。`;
+export const GROUP_MENTION_RULE=`【单人点名】只有明确叫人、需要本人回答或重要追问才 @；普通接话不用。每句最多点名一位候选中的人物，available 为 false 时不能点名。同一人未再次发言前，10分钟内不重复提醒。称呼同名且目标不明确时先问清楚，不猜身份。“叫醒”只表示发出一次提醒，不能声称对方已经醒来、看到或答应；不用连续催促，不点名全体。候选的 name 优先使用备注，aliases 是历史称呼。若决定点名，在正文末尾追加且仅追加一次 [qq-at:人物编号]；不点名就只输出正文。点名标记独立于正文；不输出任何原始QQ标签、@everyone或原始账号，也不要用普通“@昵称”冒充通知。点名时直接向该人说话，不向别人宣称“已经提醒成功”。无法点名时用普通称呼回答或说明暂时无法点名。`;
 
 export function parseGroupMention(text:string):{text:string;mentionActorId?:string;invalid?:boolean} {
   const match=/\s*\[qq-at:(dad|qq-member:[a-f0-9]{24})\]\s*$/u.exec(text);
