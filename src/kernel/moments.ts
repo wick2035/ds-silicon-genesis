@@ -6,6 +6,7 @@ type MomentHistory = Pick<LifeState, 'events' | 'invalidSources'>;
 
 const hour = 3_600_000;
 const reboundGap = 2_000;
+const momentCooldown = 2 * 60_000;
 const collisionEdges: Record<string, string> = {left:'屏幕左边',right:'屏幕右边',ceiling:'屏幕上沿',floor:'屏幕底边'};
 const hongKongDay = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Hong_Kong', dateStyle:'short'});
 const byTime = (a: LifeEvent, b: LifeEvent) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt);
@@ -208,8 +209,15 @@ export function selectMomentEvents(history: MomentHistory, sources: ReadonlyMap<
   return ordered.filter(event => selected.has(event));
 }
 
+export function momentCooldownReason(history: MomentHistory, now: number): string | null {
+  const withinCooldown = history.events.some(event => event.type === momentEventType &&
+    now - Date.parse(event.occurredAt) < momentCooldown);
+  return withinCooldown ? '距离上一条说说还不足两分钟，稍后可以继续分享' : null;
+}
+
 export function momentSources(history: MomentHistory, now: number): Map<string, string> {
   const sources = new Map<string, string>();
+  if (momentCooldownReason(history, now)) return sources;
   const events = new Map(history.events.map(event => [event.eventId, event]));
   const published = history.events.filter(event => event.type === momentEventType);
   const presence = presenceTimeline(history);

@@ -71,16 +71,20 @@ function fixture(archive){
  return {get state(){return state;},gate,reader,uow,actions,dispatcher,coordinator,executors,dispatched,accept};
 }
 
-test('自主决定买齐缺种并播种，同时把照料写成当天第四条说说',async()=>{
- const f=fixture(),now=Date.now(),at=new Date(now).toISOString();
+test('自主决定买齐缺种并播种，同时把照料写成当天第四条说说',async t=>{
+ const now=Date.parse('2026-12-08T12:00:00+08:00'),at=new Date(now).toISOString();
+ t.mock.timers.enable({apis:['Date'],now});
+ const f=fixture();
  f.state.life.constraints.capabilities.push({name:'farm.tend',enabled:true,physical:true});
  f.state.legacy.farmSeedBundles=3;
  advanceFarm(f.state,now);changeFarmWeather(f.state,'sunny',now);
  const weather=farmFacts(f.state,now).weatherEventId;
  const care={petId:'main',type:'social.care',source:'executor',occurredAt:at,receivedAt:at,evidenceLevel:'observed'};
- for(const action of ['pet','play','soothe']){
-   f.state.life.events.push({...care,eventId:action,payload:{action}},
-     {...care,eventId:'post:'+action,type:'self.moment',source:'model',evidenceLevel:'inferred',
+ for(const [index,action] of ['pet','play','soothe'].entries()){
+   const postedAt=new Date(now-(3-index)*120_000).toISOString();
+   const earlierCare={...care,occurredAt:postedAt,receivedAt:postedAt};
+   f.state.life.events.push({...earlierCare,eventId:action,payload:{action}},
+     {...earlierCare,eventId:'post:'+action,type:'self.moment',source:'model',evidenceLevel:'inferred',
        payload:{text:'本鱼记下了当时的经历。',context:action,sourceIds:[action]}});
  }
  f.state.life.events.push({...care,eventId:'drink',payload:{action:'water'}});

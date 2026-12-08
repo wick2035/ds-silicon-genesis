@@ -141,8 +141,9 @@ test('当天说说感受保留不同情绪，并排除前一日、未来和失�
   assert.deepEqual(recentMomentFeelings(history, now), readings);
 });
 
-test('同一天可以连续发布四条基于不同经历的说说', () => {
-  const now = Date.parse('2026-11-19T15:59:00Z');
+test('同一天可发第四条说说，发布间隔跨香港午夜继续计算', () => {
+  const now = Date.parse('2026-11-19T23:53:00+08:00');
+  const interval = 120_000;
   const life = createInitialState('main', new Date(now).toISOString());
   const experiences = [
     event('rain', 'farm.weather', now, {weather:'light-rain'}),
@@ -150,15 +151,22 @@ test('同一天可以连续发布四条基于不同经历的说说', () => {
     event('water', 'social.care', now, {action:'water'}),
     event('plant', 'farm.tended', now, {operation:'plant'}),
   ];
-  life.events.push(...experiences);
+  life.events.push(...experiences, event('pat', 'social.care', now, {action:'pet'}));
   for (const [index, source] of experiences.entries()) {
-    const at = now + index * 1000;
+    const at = now + index * interval;
     assert.ok(momentPublication(life, at).sources.some(item => item.sourceId === source.eventId));
     const result = appendMoment(life, 'main', {text:`本鱼记下了一件事：${source.eventId}。`, sourceId:source.eventId}, `post-${index}`, at);
     assert.equal(result.status, 'COMPLETED');
   }
   assert.equal(life.events.filter(item => item.type === momentEventType).length, 4);
-  assert.equal(momentSources(life, now + 4000).size, 0);
+
+  const midnight = Date.parse('2026-11-20T00:00:00+08:00');
+  const nextAt = midnight + 60_000;
+  const draft = {text:'本鱼被摸了摸头。', sourceId:'pat'};
+  assert.match(momentPublication(life, midnight).unavailableReason, /不足两分钟/);
+  assert.equal(momentSources(life, nextAt - 1).size, 0);
+  assert.throws(() => appendMoment(life, 'main', draft, 'post-pat', nextAt - 1), /不足两分钟/);
+  assert.equal(appendMoment(life, 'main', draft, 'post-pat', nextAt).status, 'COMPLETED');
 });
 
 test('说说沿用认知调用和成长接口，撤下来源失效的内容', async () => {

@@ -30,7 +30,8 @@ test('发布重试幂等，并校验正文、重复经历和失效来源',()=>{
   assert.equal(posted.status,'COMPLETED');
   assert.deepEqual(appendMoment(f.life,'main',post,id,f.now),posted);
   assert.throws(()=>appendMoment(f.life,'main',{...post,text:'另一条'},id,f.now),/不同或失效/);
-  assert.throws(()=>appendMoment(f.life,'main',post,speechMomentId('two'),f.now),/已分享/);
+  assert.throws(()=>appendMoment(f.life,'main',post,speechMomentId('two'),f.now),/不足两分钟/);
+  assert.throws(()=>appendMoment(f.life,'main',post,speechMomentId('two'),f.now+120_000),/已分享/);
   assert.equal(f.life.events.filter(e=>e.type==='self.moment').length,1);
   f.life.invalidSources.meal='已撤下';
   assert.throws(()=>appendMoment(f.life,'main',post,id,f.now),/不同或失效/);
@@ -53,8 +54,14 @@ test('聊天在本轮真实发布，读到保存回执后才回复；不使用�
       assert.ok(live.sources.some(source=>source.sourceId==='meal')||live.recent.some(moment=>moment.text===post.text));
       assert.ok(options.system.includes(MOMENT_WRITING_RULE));
       assert.equal(live.emotions.sadness,63);
-      assert.deepEqual(live.momentFeelings,[{eventId:'mixed',at,text:'想再坐一会儿',feeling}]);
-      assert.ok(live.sources.some(source=>source.sourceId==='mixed'));
+      if(live.recent.length){
+        assert.match(live.unavailableReason,/不足两分钟/);
+        assert.deepEqual(live.sources,[]);
+      }else{
+        assert.equal(live.unavailableReason,null);
+        assert.deepEqual(live.momentFeelings,[{eventId:'mixed',at,text:'想再坐一会儿',feeling}]);
+        assert.ok(live.sources.some(source=>source.sourceId==='mixed'));
+      }
       yield {type:'text',text:'还没有落地的草稿'};yield call();
     }else{
       const receipt=JSON.parse(options.messages.at(-1).content).result;
@@ -90,18 +97,21 @@ test('没有来源、已暂停和群聊不能发布；失败回执交回模型',
   }
 });
 
-test('并发分享同一经历只保存一条，并返回去重原因',async()=>{
+test('并发分享不同经历时只保存一条，并返回发布间隔提示',async()=>{
   const f=fixture(),receipts=[];
-  const run=async requestId=>{
+  const secondPost={text:'喝完水，舒服多了。',sourceId:'water'};
+  f.life.events.push({...f.life.events.find(event=>event.eventId==='meal'),
+    eventId:'water',type:'social.care',payload:{action:'water'}});
+  const run=async(requestId,draft)=>{
     let round=0;const model={async *stream(options){
-      if(++round===1)yield call();else{receipts.push(JSON.parse(options.messages.at(-1).content).result);yield {type:'text',text:'收到结果。'};}
+      if(++round===1)yield call(draft);else{receipts.push(JSON.parse(options.messages.at(-1).content).result);yield {type:'text',text:'收到结果。'};}
     }};
     await collect(f.speech.wrap(model).stream({...f.options,embodied:{...f.options.embodied,requestId}}));
   };
-  await Promise.all([run('one'),run('two')]);
+  await Promise.all([run('one',post),run('two',secondPost)]);
   assert.equal(f.get().life.events.filter(e=>e.type==='self.moment').length,1);
   assert.equal(receipts.filter(r=>r.status==='COMPLETED').length,1);
-  assert.match(receipts.find(r=>r.status==='failed').reason,/已分享/);
+  assert.match(receipts.find(r=>r.status==='failed').reason,/不足两分钟/);
 });
 
 test('有可分享经历就有认知需求，身体动作不获准仍保留说说',async()=>{

@@ -188,7 +188,7 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
         '解释已发生的农活时，以完成回执为准；已有水稻时，不能再次播种。对方只问状态时，就按实况回答。'+
         (enterFarm?'想先进稻田看看或等爸爸教时，调用 enter_farm。inside 为 true 就已经在田边。':'')+
         '只想先买几束时用 farm.buy-seeds，传当前 seeds.stock、unitCharge=seeds.charge 和本次 count，最多买当前能负担的一季缺口。分次购买可一直存到播种。决定立刻播种、浇水、施肥或收割时才调用 act 的 farm.tend，operation 用实况给出的值；播种缺种子时须决定是否接受 seedPurchase 报价，接受时原样传入。根据进场确认和农活回执说实际结果。':'';
-      const momentContext=canPublishMoment?'\n说说实况：'+JSON.stringify({...momentPublication(decision.envelope.life),emotions:decision.envelope.humanity.emotions??null})+'\n'+MOMENT_WRITING_RULE+'\n爸爸让你现在写或发说说、且你决定分享时，在本轮调用 publish_moment，写入成功后再告诉他结果，不用口头承诺代替。只讨论说说时可以不发布。没有可分享的经历时如实说明。':'';
+      const momentContext=canPublishMoment?'\n说说实况：'+JSON.stringify({...momentPublication(decision.envelope.life),emotions:decision.envelope.humanity.emotions??null})+'\n'+MOMENT_WRITING_RULE+'\n爸爸让你现在写或发说说、且你决定分享时，在本轮调用 publish_moment，写入成功后再告诉他结果，不用口头承诺代替。只讨论说说时可以不发布。没有可分享的经历或发布间隔未满时如实说明。':'';
       const liveSystem=system+'\n此刻实况：'+promptData(currentContext,1600)+'\n近期真实经历：'+promptData(recentExperiences,800)+timeFor(decision.envelope)+liveWorkFor(decision.envelope)+updatesFor(decision.envelope)+liveFarm+momentContext+'\n当前身体与食物（优先于旧对话和历史摘要）：'+JSON.stringify(liveFoodFor(decision.envelope));
       const directPrefix='[直答]';
       const replyProtocol=options.desktopStream?'\n可以直接回答时，正文以 [直答] 开头，随后直接说给爸爸听。这个前缀表示你的话可以立即显示。本轮还需要感知或行动时先调用工具，不要加前缀或提前声称结果。':'';
