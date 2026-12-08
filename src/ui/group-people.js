@@ -4,7 +4,6 @@ const clock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',month:'sh
 export function renderGroupPeople(people=[]){
   return `<section class="card full group-people" aria-labelledby="group-people-title">
     <div class="group-people-heading"><h2 id="group-people-title">QQ 群友</h2><span>${people.length} 位已认识</span></div>
-    <p class="group-people-intro">记住的是同一个人，改昵称也不会忘。备注姓名会成为她优先使用的称呼。</p>
     ${people.length?`<div class="group-people-list">${people.map((p,i)=>{
       const nameId=`group-person-${i}`,fieldId=`group-remark-${i}`,hintId=`group-hint-${i}`;
       const history=p.history.filter(name=>name!==p.nickname);
@@ -17,12 +16,12 @@ export function renderGroupPeople(people=[]){
           <div class="group-remark-actions"><button type="submit" class="primary">保存备注</button><button type="button" class="secondary" data-clear-remark ${p.remark?'':'hidden'}>清除备注</button></div>
           <p class="group-remark-feedback" id="${hintId}" role="status"></p>
         </form>
-        <details class="group-person-detail"><summary>身份编号 · ${esc(p.actorId.slice(-12))}${history.length?' / 曾用称呼':''}</summary>
+        <details class="group-person-detail" data-disclosure="person-${esc(p.actorId)}"><summary>身份编号 · ${esc(p.actorId.slice(-12))}${history.length?' / 曾用称呼':''}</summary>
           <p>固定身份：<code>${esc(p.actorId)}</code></p>${history.length?`<p>曾用称呼：${history.map(esc).join('、')}</p>`:''}
         </details>
       </article>`;
     }).join('')}</div>`:'<div class="empty">她还没有认识群友。绑定群中有人发言后，会显示在这里。</div>'}
-    <p class="group-people-note">昵称随收到的 QQ 消息自动更新；平台未提供时，可直接填写备注。同名账号分别记录。</p>
+    <p class="group-people-note">备注姓名会优先用于称呼。同名账号分别记录。</p>
   </section>`;
 }
 
