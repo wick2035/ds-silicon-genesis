@@ -24,6 +24,9 @@ app.whenReady().then(async()=>{
   const load=rel=>import(pathToFileURL(path.join(root,rel)).href);
   const {createFarmScene,checkFarmReceipt}=await load('dist/host/farm-scene.js');
   const {createWorksite}=await load('dist/host/worksite.js');
+  const {createSceneTravel}=await load('dist/host/scene-travel.js');
+  const {createHelperChannel}=await load('dist/host/helper-channel.js');
+  const {createDesktopCommandChannel}=await load('dist/host/desktop-command-channel.js');
   const {farmFacts,farmVisit}=await load('dist/host/farm.js');
   const {projectOutcome}=await load('dist/host/outcome-projector.js');
   let state={petId:'main',version:0,legacy:{events:[],labor:{contracts:[]},world:{},wallet:{balance:100},config:{costs:{}}},
@@ -35,11 +38,16 @@ app.whenReady().then(async()=>{
   let clockOffset=0;
   const farmNow=()=>Date.now()+clockOffset;
   const farm=createFarmScene(store,gate,uow,farmNow);
-  const epoch='a'.repeat(32);farm.opened(epoch);
+  const commands=createDesktopCommandChannel(store,{});
+  const channel=createHelperChannel({},commands.bridge,['main'],{},{},commands,undefined,undefined,undefined,undefined,
+    (id,action,current)=>action==='snapshot'?worksite.snapshot(id):worksite.act(id,action,undefined,current),undefined,undefined,farm);
+  const travel=createSceneTravel({snapshot:worksite.snapshot,enterFarm:farm.requestEntry,enterWorksite:channel.requestWorksiteEntry,
+    leaveFarm:farm.requestLeave,leaveWorksite:id=>worksite.act(id,'leave-voluntary'),cancelWorksiteEntry:id=>worksite.act(id,'cancel-entry')});
+  const epoch='a'.repeat(32);channel.opened(epoch);
   const request=async(_method,url,body)=>{
     const input=JSON.parse(body);
     try {
-      const value=url.endsWith('/farm')?await farm.helper(input.petId,epoch,input):input.action==='snapshot'?{...await worksite.snapshot(input.petId),farmPending:farm.pending(input.petId)}:await worksite.act(input.petId,input.action);
+      const value=url.endsWith('/farm')?await channel.farm(epoch,input):await channel.worksite(epoch,input);
       return {status:200,body:JSON.stringify(value)};
     } catch(error) {return {status:409,body:JSON.stringify({message:error.message})};}
   };
@@ -52,9 +60,9 @@ app.whenReady().then(async()=>{
     focus(){}
   }
   const desktop=new HiddenWindow({show:false}),windows=new Map([['main',desktop]]);
-  const farmWindows=[];
+  const farmWindows=[];let worksiteWindow;
   class TrackingWindow extends HiddenWindow {
-    constructor(options){super(options);if(options.title.includes('稻田'))farmWindows.push(this);}
+    constructor(options){super(options);if(options.title.includes('稻田'))farmWindows.push(this);else if(options.title.includes('工地'))worksiteWindow=this;}
   }
   require('../vendor/dsh-pet/runtime/electron-helper/main/worksite.js').register({ipcMain,petWindows:{state:{windows}},hostRequest:request,BrowserWindow:TrackingWindow,screen,app});
   const expectOpen=farm.requestOpen('main');
@@ -78,8 +86,15 @@ app.whenReady().then(async()=>{
   await until(()=>render('!document.getElementById("farmer").hidden && document.getElementById("visit").textContent === "接她回来"'));
   assert.equal(farmFacts(state).stage,'empty');
   assert.equal(state.legacy.wallet.balance,100);
-  await render('document.getElementById("visit").click()');
+  assert.equal((await travel('main',{to:'worksite'},gate.signal)).location,'worksite');
+  await until(()=>worksiteWindow?.isVisible() && state.legacy.worksite.inside && !farmVisit(state) && !desktop.isVisible());
+  assert.equal((await travel('main',{to:'farm'},gate.signal)).location,'farm');
+  await until(()=>farmVisit(state) && !state.legacy.worksite.inside && !desktop.isVisible());
+  assert.equal((await travel('main',{to:'desktop',from:'farm'},gate.signal)).location,'desktop');
   await until(()=>!farmVisit(state) && desktop.isVisible());
+  assert.equal((await travel('main',{to:'worksite'},gate.signal)).location,'worksite');
+  worksiteWindow.close();
+  await until(()=>worksiteWindow.isDestroyed() && !state.legacy.worksite.inside && desktop.isVisible());
 
   const plant={id:'electron-sow',type:'farm.tend',payload:{parameters:{operation:'plant',seedPurchase:farmFacts(state).seedPurchase}}};
   const animate=farm.execute('main',plant,gate.signal);
@@ -154,5 +169,5 @@ app.whenReady().then(async()=>{
   assert.equal((await interrupting).status,'cancelled');
   assert.equal(farmFacts(state,farmNow()).careCompleted,beforeClose);
   await until(()=>win.isDestroyed() && !farmVisit(state) && desktop.isVisible());
-  console.log('PASS: farm Electron open, confirmed entry, shared body, GIF receipt, weather, narrow layout, reduced motion and close');
+  console.log('PASS: Electron farm/worksite travel both ways, desktop return, shared body, GIF receipt, weather and close');
 }).then(()=>{clearTimeout(deadline);app.exit(0);}).catch(error=>{console.error(error);clearTimeout(deadline);app.exit(1);});

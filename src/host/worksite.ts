@@ -9,11 +9,12 @@ import {recordWorkChoice,type WorkChoice,type WorkContext} from './work-experien
 import {hasForcedWork} from './forced-labor.js';
 import {uncertainLabor} from './labor-pending.js';
 import {projectLabor} from './legacy-snapshot.js';
+import {checkSceneMovement} from './scene-travel.js';
 import {isUnconscious,workHealthBlock} from './body-health.js';
 
 type Reader={loadEnvelope(id:string):Promise<CanonicalEnvelope|null>;
   loadWorksite?(id:string):Promise<{legacy:CanonicalEnvelope['legacy'];life:Pick<CanonicalEnvelope['life'],'actions'|'invalidSources'>}|null>};
-type Action='enter-forced'|'enter-voluntary'|'release'|'leave-voluntary'|'touch'|'drag'|'force-work'|'request-entry'|'stop-work'|'resume-work'|'retry-unconfirmed';
+type Action='enter-forced'|'enter-voluntary'|'release'|'leave-voluntary'|'touch'|'drag'|'force-work'|'request-entry'|'cancel-entry'|'stop-work'|'resume-work'|'retry-unconfirmed';
 
 /** The helper is the sole caller. A location is committed before either body
  * changes visibility; the forced-entry lock survives window and host restarts. */
@@ -26,7 +27,7 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
     return {farmInside:!!farmVisit(state),location:pet.worksite||{inside:false,forced:false},forcedWork,waitingForReceipt:uncertainLabor(state).length>0,labor,world:{command:view(id)??null}};
   };
   return {snapshot,async act(id:string,action:Action,expected?:{sessionId:string;contractId:string;learning?:{context:WorkContext;recommended:WorkChoice;sourceIds:string[]};recovered?:boolean},windowEntry?:()=>boolean,origin:'user'|'scheduler'='user'){
-    if(!['enter-forced','enter-voluntary','release','leave-voluntary','touch','drag','force-work','request-entry','stop-work','resume-work','retry-unconfirmed'].includes(action))throw Error('工地操作无效');
+    if(!['enter-forced','enter-voluntary','release','leave-voluntary','touch','drag','force-work','request-entry','cancel-entry','stop-work','resume-work','retry-unconfirmed'].includes(action))throw Error('工地操作无效');
 
     await gate.run(id,async()=>{
       const state=await store.loadEnvelope(id);if(!state)throw Error('生命状态不可用');
@@ -58,6 +59,12 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
           if(site.inside||site.requested)throw Error('她已经在工地里或正在前往');
           if(draft.life.constraints.paused)throw Error('自主活动已暂停');
           site.requested=true;site.suppressUntilDecision=false;text='我决定去工地看看。';
+        }else if(action==='cancel-entry'){
+          if(site.inside)throw Error('她已经进了工地');
+          if(!site.requested)return {};
+          site.requested=false;site.suppressUntilDecision=true;
+          for(const contract of pet.labor?.contracts??[])if(contract.status==='working'&&!contract.forced){contract.workPermit=false;contract.batchRemaining=0;}
+          return {};
         }else if(action==='stop-work'){
           if(!site.inside)throw Error('她不在工地里');
           if(hasForcedWork(draft))throw Error('强制干活正在进行，普通停工不能中断');
@@ -115,8 +122,13 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
           human.emotions.fear=clamp(human.emotions.fear+18);human.emotions.anger=clamp(human.emotions.anger+8);
           text=(contract.wageUnspecified===true?'爸爸强制让我进工地先搬一趟，尚未商量工钱。':'爸爸强行按下，要我按现有任务继续搬砖；这不代表我自愿答应。')+'这次被强迫使我紧张、害怕，安全感下降。实际搬运造成的疼痛和消耗另按身体回执记录。';
         }else if(action==='enter-forced'||action==='enter-voluntary'){
+          if(windowEntry){
+            if(!windowEntry())throw Error('工地进场请求已失效');
+            if(site.inside)return {};
+            checkSceneMovement(draft,Date.now());
+          }
           if(site.inside)throw Error('她已经在工地里');
-          if(action==='enter-voluntary' && (!site.requested || draft.life.constraints.paused))throw Error('她没有决定进入工地');
+          if(action==='enter-voluntary' && !windowEntry && (!site.requested || draft.life.constraints.paused))throw Error('她没有决定进入工地');
           delete site.speech;
           site.inside=true;site.forced=action==='enter-forced';site.requested=false;
           site.workState='running';site.sessionId=randomUUID();site.completedInSession=0;site.reviewedThrough=0;delete site.stopReason;

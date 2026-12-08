@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import type {CanonicalEnvelope,FarmSceneState} from '../storage/postgres.js';
 import type {ExecutionReceipt, OutboxIntent, PetGate, UnitOfWork} from '../storage/uow.js';
 import {advanceFarm, changeFarmWeather, checkFarmWeatherForEntry, farmActionTarget, farmFacts, farmVisit, farmWeather, needsFarmAdvance, setFarmVisit, type FarmAction, type FarmWeather} from './farm.js';
+import {checkSceneMovement} from './scene-travel.js';
 
 const CLIP_MS = 1600;
 type Reader = {loadEnvelope(id:string):Promise<CanonicalEnvelope|null>;refreshEnvelope?(snapshot:CanonicalEnvelope):Promise<CanonicalEnvelope|null>;loadFarmScene?(id:string):Promise<FarmSceneState|null>};
@@ -20,10 +21,17 @@ export function checkFarmBody(state:FarmSceneState, now:number, autonomous:boole
   const blocked=workHealthBlock(state.humanity);
   if(blocked)throw Error(blocked);
   checkFarmWeatherForEntry(state);
-  const pet = state.legacy as Record<string,any>, human = state.humanity;
+  const pet = state.legacy as Record<string,any>;
   if (pet.worksite?.inside || pet.worksite?.requested || pet.labor?.contracts?.some((c:any)=>c.status==='working' && c.workPermit)) throw Error('她现在在工地或正在忙搬砖');
-  if (human.helperReady !== true || human.restrained !== false || human.sleeping || (typeof human.restingUntil === 'number' && human.restingUntil > now)) throw Error('她正在休息或身体暂时无法移动');
-  if (autonomous && (state.life.constraints.paused || pet.config?.autonomousPaused || pet.growth?.stopAt || (state.life.spirit && state.life.spirit.mode !== 'awake'))) throw Error('她的自主活动暂时不可用');
+  checkSceneMovement(state,now,autonomous);
+}
+
+function recordVisit(draft:CanonicalEnvelope,action:'enter'|'leave',now:number) {
+  const visit=farmVisit(draft)!;
+  const at=new Date(now).toISOString();
+  draft.life.events.push({eventId:`farm-visit:${visit.id}:${action}`,petId:draft.petId,type:'interaction.farm',
+    occurredAt:at,receivedAt:at,source:action==='enter'?'helper':'host',evidenceLevel:'observed',
+    payload:{action,description:action==='enter'?'我进入了稻田。':'我离开稻田回到了桌面。'}});
 }
 
 export function checkFarmReceipt(state:CanonicalEnvelope, intent:OutboxIntent, receipt:ExecutionReceipt, now:number):ExecutionReceipt {
@@ -115,7 +123,7 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
     let finish!:OpenRequest['finish'];
     const aborted = () => finish(Error('进田已取消'));
     const promise = new Promise<void>((resolve,reject)=>{
-      const timer = setTimeout(()=>finish(Error('稻田窗口暂未响应，请稍后重试')),8000);
+      const timer = setTimeout(()=>finish(Error('稻田窗口暂未响应，请稍后重试')),15000);
       finish = error => {
         clearTimeout(timer);
         signal?.removeEventListener('abort',aborted);
@@ -139,6 +147,15 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
     async requestEntry(id:string, signal:AbortSignal) {
       await requestWindow(id,signal);
       return {status:'COMPLETED',inside:true};
+    },
+    async requestLeave(id:string) {
+      const opening=openings.get(id);
+      if(opening?.signal)opening.finish(Error('进田已取消'));
+      cancel(id,'她已离开稻田');
+      await uow.applyCurrent(id,draft=>{
+        if(farmVisit(draft)){recordVisit(draft,'leave',clock());setFarmVisit(draft);}
+        return {};
+      });
     },
     async weather(id:string, value:unknown) {
       if (typeof value !== 'string' || !Object.hasOwn(farmWeather,value)) throw Error('请选择有效的天气');
@@ -183,7 +200,10 @@ export function createFarmScene(store:Reader, gate:PetGate, uow:UnitOfWork, cloc
             await uow.applyCurrent(id,draft=>{
               if (epoch !== owner || openings.get(id) !== opening || opening.signal?.aborted) throw Error('进田请求已失效');
               checkFarmBody(draft,clock(),true);
-              if (farmVisit(draft)?.epoch !== owner) setFarmVisit(draft,{id:randomUUID(),epoch:owner});
+              if (farmVisit(draft)?.epoch !== owner) {
+                setFarmVisit(draft,{id:randomUUID(),epoch:owner});
+                recordVisit(draft,'enter',clock());
+              }
               return {};
             });
           } catch (error) {

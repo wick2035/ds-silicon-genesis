@@ -29,6 +29,7 @@ import {groupSleeping,trustedGroupMessages,recordSleepingReply,deferSleepingMess
 import {projectBody} from './body-projection.js';
 import {bodyHealthPrompt,isUnconscious} from './body-health.js';
 import {blocksNewLabor} from './labor-pending.js';
+import {parseSceneMove,sceneLabel,type SceneMove} from './scene-travel.js';
 import type { LifeState, Memory } from '../kernel/types.js';
 import type { CanonicalEnvelope } from '../storage/postgres.js';
 import {writeChatEnvelope} from '../storage/chat-write.js';
@@ -82,7 +83,8 @@ export class CanonicalChat {
     private readonly wakeWorksite?:(petId:string)=>void,
     private readonly grounding?:ReturnType<typeof createSemanticGrounding>,
     private readonly waitForWorksiteStep?:(petId:string,signal:AbortSignal)=>Promise<void>,
-    private readonly resumeWorkAfterChat?:(petId:string)=>void) {}
+    private readonly resumeWorkAfterChat?:(petId:string)=>void,
+    private readonly moveScene?:(petId:string,move:SceneMove,signal:AbortSignal,ownerRelease:boolean)=>Promise<unknown>) {}
   private async edit<T>(petId:string,fn:(draft:CanonicalEnvelope)=>T,incremental=false):Promise<T> {
     return this.gate.run(petId,async()=>{
       if(this.gate.signal.aborted)throw new Error('生命状态不可用');
@@ -92,6 +94,18 @@ export class CanonicalChat {
       return result;
     });
   }
+  private async finishCommand(input:Turn,id:string,reply:string):Promise<string>{
+    await this.edit(input.petId,draft=>{
+      if(isUnconscious(draft.humanity))throw Error(unconsciousReply);
+      const turn=(draft.legacy as Record<string,any>).chatTurns?.[id];
+      if(!turn||turn.status!=='running')throw Error('对话状态已变化');
+      turn.status='completed';turn.reply=reply;turn.sources=['chat-user:'+id];
+      const at=new Date().toISOString();
+      draft.life.events.push({eventId:'chat-assistant:'+id,petId:input.petId,type:'conversation.assistant',source:input.channel,
+        occurredAt:at,receivedAt:at,evidenceLevel:'inferred',causationId:'chat-user:'+id,payload:{text:reply,channel:input.channel,sourceIds:turn.sources}});
+    });
+    return reply;
+  }
   async turn(input:Turn,signal:AbortSignal):Promise<string> {
     if(!input||!safeId(input.requestId)||!safeId(input.petId)||!safeId(input.actorId)||!['desktop','qq-c2c','qq-group'].includes(input.channel)||typeof input.text!=='string'||!input.text.trim()||input.text.length>6000||!Array.isArray(input.sourceEventIds??[])||(input.sourceEventIds??[]).some(id=>!safeId(id))) throw new Error('对话请求无效');
     if(signal.aborted||this.gate.signal.aborted)throw new Error('对话已取消');
@@ -99,6 +113,7 @@ export class CanonicalChat {
     const traceTiming=process.env.SILICON_CHAT_TIMING==='1';
     const startedAt=performance.now(),timing=(stage:string)=>{if(traceTiming)console.info('[chat-timing]',stage,Math.round(performance.now()-startedAt));};timing('start');
     const text=redactDadNames(input.text.trim()), id=digest(input.requestId), fingerprint=digest(JSON.stringify({...input,text}));
+    const sceneMove=this.moveScene&&input.channel==='desktop'&&input.actorId==='dad'&&!input.attachments?.length?parseSceneMove(text):undefined;
     let turnSnapshot:CanonicalEnvelope|undefined,modelTicket:object|undefined,spoofedDad=false;
     const reservationAbort=new AbortController();
     let snapshotReady!:(value:{reply:string|null})=>void;
@@ -107,7 +122,7 @@ export class CanonicalChat {
       const legacy=draft.legacy as Record<string,any>; legacy.chatTurns ||= {};
       const prior=legacy.chatTurns[id];
       if(prior){if(prior.fingerprint!==fingerprint)throw new Error('对话标识冲突'); if(prior.status==='completed'){if(Array.isArray(prior.sources) && prior.sources.some((source:string)=>Object.hasOwn(draft.life.invalidSources,source)))throw new Error('对话来源已失效');if(typeof prior.meme==='string')input.onMeme?.(prior.meme);if(input.channel==='qq-group'&&typeof prior.mentionActorId==='string')input.onGroupMention?.(prior.mentionActorId);return {reply:String(prior.reply)};} throw new Error(prior.status==='running'?'对话正在处理':'对话未完成，请使用新请求标识');}
-      if(!isUnconscious(draft.humanity)&&!/^\/(?:休息|打盹|醒来|甜食)$/u.test(text))checkSimulatedSpending(draft,'chat');
+      if(!isUnconscious(draft.humanity)&&!sceneMove&&!/^\/(?:休息|打盹|醒来|甜食)$/u.test(text))checkSimulatedSpending(draft,'chat');
       for(const attachment of input.attachments??[]) {const event=draft.life.events.find(e=>e.eventId===attachment.sourceEventId);if(!event||event.type!=='attachment.shared'||(event.payload as any)?.attachmentId!==attachment.id||Object.hasOwn(draft.life.invalidSources,attachment.sourceEventId))throw Error('图片附件来源无效');}
       for(const source of input.sourceEventIds??[]) if(!draft.life.events.some(e=>e.eventId===source)||Object.hasOwn(draft.life.invalidSources,source))throw new Error('对话来源不可用');
       // Recheck under the write gate, before reserving any model budget.
@@ -150,7 +165,7 @@ export class CanonicalChat {
         legacy.chatTurns[id]={fingerprint,status:'completed',reply,at:Date.now(),sources:[userId]};
         return {reply};
       }
-      if(!spoofedDad&&!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft,'chat');legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
+      if(!spoofedDad&&!sceneMove&&!text.startsWith('/')&&!/^(?:确认|确认开工|我确认|就这么定了)[。！!]?$/u.test(text))modelTicket=this.budget.reserveInteractive?.(draft,'chat');legacy.chatTurns[id]={fingerprint,status:'running',at:Date.now(),wakeRequested:actor==='dad'&&input.channel!=='qq-group'};if(this.reader.projectEnvelope){turnSnapshot=this.reader.projectChatEnvelope?{...draft,version:draft.version+1}:structuredClone({...draft,version:draft.version+1});snapshotReady({reply:null});}return {reply:null};
     },true);
     void initialCommit.catch(()=>reservationAbort.abort());
     const initial=await Promise.race([initialCommit,prepared]);
@@ -164,6 +179,18 @@ export class CanonicalChat {
     let mentionActorId:string|undefined;
     let phase:'prepare'|'generate'|'publish'='prepare';
     try {
+      if(sceneMove && this.moveScene){
+        await initialCommit;
+        let reply:string;
+        try{
+          await this.moveScene(input.petId,sceneMove,combined,true);
+          reply=sceneMove.to==='desktop'?'我回到桌面了。':`我到${sceneLabel[sceneMove.to]}了。`;
+        }catch(error){
+          if(combined.aborted)throw error;
+          reply=`${error instanceof Error?error.message:'移动未完成'}。`;
+        }
+        return await this.finishCommand(input,id,reply);
+      }
       if(/^\/(?:冰箱|吃|手机|休息|打盹|醒来|甜食)(?:\s|$)/u.test(text)) {
         const snapshot=await this.reader.loadEnvelope(input.petId),actor=input.channel==='desktop'?'dad':snapshot?.life.events.find(e=>e.eventId===anchorId)?.actorId;
         if(actor!=='dad'||!this.service)throw Error('生活服务需要已认证爸爸');
@@ -171,7 +198,7 @@ export class CanonicalChat {
         if(text==='/冰箱')reply='冰箱里可以取大白饭；发送 /冰箱 买一碗白饭。';
         else {const result=await this.service(input.petId,{key:'chat-service:'+id.slice(0,32),command:text},'user',userEventId) as {message?:unknown;status?:unknown};reply=typeof result?.message==='string'?result.message:'服务结果待确认。';}
         if(input.channel==='qq-group' && [...new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(reply)].length>15)reply='结果请查看面板。';
-        await this.edit(input.petId,draft=>{if(isUnconscious(draft.humanity))throw Error(unconsciousReply);const turn=(draft.legacy as Record<string,any>).chatTurns?.[id];if(!turn||turn.status!=='running')throw Error('对话状态已变化');turn.status='completed';turn.reply=reply;turn.sources=['chat-user:'+id];const at=new Date().toISOString();draft.life.events.push({eventId:'chat-assistant:'+id,petId:input.petId,type:'conversation.assistant',source:input.channel,occurredAt:at,receivedAt:at,evidenceLevel:'inferred',causationId:'chat-user:'+id,payload:{text:reply,channel:input.channel,sourceIds:turn.sources}});});return reply;
+        return await this.finishCommand(input,id,reply);
       }
       const beforeWake=turnSnapshot??await this.reader.loadEnvelope(input.petId);
       if(beforeWake&&isUnconscious(beforeWake.humanity))throw Error(unconsciousReply);

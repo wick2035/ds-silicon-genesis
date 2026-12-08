@@ -1,10 +1,9 @@
 'use strict';
 const path=require('node:path');
 
-// The native helper owns both windows and is the only source of worksite
-// transitions and animation receipts. Closing the page cannot release a pet.
+// The native helper owns both windows and confirms scene entry and animation receipts.
 function register({ipcMain,petWindows,hostRequest,BrowserWindow,screen,app}) {
-  const sites=new Map(), last=new Map(), locations=new Map(), busy=new Set(), queues=new Map();
+  const sites=new Map(), last=new Map(), locations=new Map(), busy=new Set(), queues=new Map(), entering=new WeakSet();
   let shuttingDown=false;app?.on('before-quit',()=>{shuttingDown=true;});
   const petFor=sender=>[...petWindows.state.windows].find(([,win])=>win.webContents===sender)?.[0];
   const siteFor=sender=>[...sites].find(([,win])=>!win.isDestroyed()&&win.webContents===sender)?.[0];
@@ -28,6 +27,11 @@ function register({ipcMain,petWindows,hostRequest,BrowserWindow,screen,app}) {
       }
       return body;
     });
+  }
+  async function confirmEntry(win,petId,action,requestId){
+    entering.add(win);
+    try{return await call(petId,action,requestId);}
+    finally{entering.delete(win);}
   }
   function showBody(petId, disconnected=false){const win=petWindows.state.windows.get(petId);if(!win||win.isDestroyed())return;const location=locations.get(petId);if(location?.work||(!disconnected&&location?.farm)){if(win.isVisible())win.hide();}else if(!win.isVisible())win.showInactive();}
   const farm=require('./farm.js').registerFarm({ipcMain,petWindows,BrowserWindow,app,showBody:id=>showBody(id,true),call:(id,action,requestId)=>enqueue(id,async()=>{
@@ -57,7 +61,23 @@ function register({ipcMain,petWindows,hostRequest,BrowserWindow,screen,app}) {
       webPreferences:{preload:path.join(__dirname,'..','worksite-preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:false,backgroundThrottling:false}});
     sites.set(petId,win);win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
     win.webContents.on('will-navigate',e=>e.preventDefault());
-    win.on('close',e=>{if(!shuttingDown&&last.get(petId)?.location?.inside){e.preventDefault();win.show();win.webContents.send('worksite:notice',last.get(petId)?.forcedWork?'强制搬砖中，全部搬完后可以接她出去。':'请先把大肥鱼接出去，再关闭工地。');}});
+    let leaving=false;
+    win.on('close',e=>{
+      const location=last.get(petId)?.location;
+      if(shuttingDown || (!location?.inside && !entering.has(win)))return;
+      e.preventDefault();
+      if(location?.forced){win.show();win.webContents.send('worksite:notice',last.get(petId)?.forcedWork?'强制搬砖中，全部搬完后可以接她出去。':'请先把大肥鱼接出去，再关闭工地。');return;}
+      if(leaving)return;
+      leaving=true;
+      void (async()=>{
+        // Use the state after any entry acknowledgment queued for this window.
+        if(entering.has(win))await call(petId,'snapshot');
+        if(last.get(petId)?.location?.inside)await call(petId,'leave-voluntary');
+        if(!win.isDestroyed())win.close();
+      })().catch(error=>{
+        if(!win.isDestroyed())win.webContents.send('worksite:notice',error.message||'离开工地未完成');
+      }).finally(()=>{leaving=false;});
+    });
     win.webContents.on('render-process-gone',()=>{if(!win.isDestroyed())win.destroy();});
     win.on('closed',()=>{if(sites.get(petId)===win)sites.delete(petId);});
     win.once('ready-to-show',()=>{if(!win.isDestroyed())win.show();});
@@ -90,13 +110,17 @@ function register({ipcMain,petWindows,hostRequest,BrowserWindow,screen,app}) {
     try{
       state=await call(id,'snapshot');
       if(state.openRequestId){
-        const win=open(id,true);
+        const win=open(id,!state.enterOnOpen);
         if(win.webContents.isLoading())await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('工地窗口加载超时')),6000);win.webContents.once('did-finish-load',()=>{clearTimeout(timer);resolve();});win.webContents.once('did-fail-load',()=>{clearTimeout(timer);reject(Error('工地窗口加载失败'));});});
-        if(win.isDestroyed())throw Error('工地窗口已关闭');win.show();win.focus();await call(id,'open-ack',state.openRequestId);
+        if(win.isDestroyed())throw Error('工地窗口已关闭');
+        if(state.enterOnOpen){if(!win.isVisible() || win.isMinimized())win.showInactive();}
+        else{win.show();win.focus();}
+        const acknowledged=state.enterOnOpen?await confirmEntry(win,id,'open-ack',state.openRequestId):await call(id,'open-ack',state.openRequestId);
+        if(acknowledged.location)state=acknowledged;
       }
       if(state.location?.requested&&!state.location?.inside){
         const win=open(id,false);
-        if(!win.webContents.isLoading()&&!win.isDestroyed()){state=await call(id,'enter-voluntary');}
+        if(!win.webContents.isLoading()&&!win.isDestroyed()){state=await confirmEntry(win,id,'enter-voluntary');}
       }
       if(state.location?.inside)open(id,false);
     }catch(e){/* Keep the last confirmed body location on a disconnected host. */}

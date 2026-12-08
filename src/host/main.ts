@@ -44,6 +44,7 @@ import {createHelperChannel} from './helper-channel.js';
 import {createFarmScene} from './farm-scene.js';
 import {createDailyInitiative} from './daily-initiative.js';
 import {createIdleDesktopActivity} from './idle-desktop-activity.js';
+import {createSceneTravel} from './scene-travel.js';
 import {createRiceCooker} from './rice-cooker.js';
 import {createWorksite} from './worksite.js';
 import {createDomainExecutors} from './domain-executors.js';
@@ -175,7 +176,10 @@ export async function main():Promise<void> {
       },
       async(id,requestId,detail)=>{const d=detail as any;if(!d||typeof d.id!=='string'||typeof d.key!=='string'||![d.fromX,d.toX].every((n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1))throw Error('搬砖拖动观察无效');await domain.laborAction(id,requestId,{action:'disturb',id:d.id,key:d.key,surface:'desktop',fromX:d.fromX,toX:d.toX},observerAuthority);const state=await store.loadEnvelope(id);if(!state)throw Error('状态不可用');return projectLegacySnapshot(state).labor;},
       (id,requestId,detail)=>{if(!semanticResponse)throw Error('互动服务尚未就绪');return semanticResponse(id,requestId,detail);},
-      (id,action)=>action==='snapshot'?worksite.snapshot(id):worksite.act(id,action as Parameters<typeof worksite.act>[1]),desktopIdle,id=>worksiteWake(id),farm,cooker,id=>wakeCognition(id),presence);
+      (id,action,windowEntry)=>action==='snapshot'?worksite.snapshot(id):worksite.act(id,action as Parameters<typeof worksite.act>[1],undefined,windowEntry),desktopIdle,id=>worksiteWake(id),farm,cooker,id=>wakeCognition(id),presence);
+    const moveScene=createSceneTravel({snapshot:worksite.snapshot,enterFarm:farm.requestEntry,enterWorksite:helper.requestWorksiteEntry,
+      leaveFarm:farm.requestLeave,leaveWorksite:(id,ownerRelease)=>worksite.act(id,ownerRelease?'release':'leave-voluntary'),
+      cancelWorksiteEntry:id=>worksite.act(id,'cancel-entry')});
     bili=createBiliReader(root);
     const executors=new Map(createDomainExecutors(commandChannel.bridge));
     executors.set('farm.tend',farm.execute);
@@ -205,7 +209,8 @@ export async function main():Promise<void> {
     const curiosity=createCuriosityPlanner(model,(id,generate)=>budget.runAs(id,'interactive',generate,'探索提问'));
     const service=createLegacyServiceActions(store,lease,unitOfWork,actions,dispatcher,curiosity,id=>commandChannel.yieldToCare(id));
     const speech=createEmbodiedSpeech({loadEnvelope:farm.settle},lease,unitOfWork,actions,dispatcher,async(id)=>worksite.act(id,'resume-work',undefined,undefined,'scheduler'),
-      id=>worksite.act(id,'leave-voluntary'),id=>worksite.act(id,'request-entry'),id=>worksite.act(id,'stop-work'),farm.requestEntry);
+      (id,signal)=>moveScene(id,{to:'desktop',from:'worksite'},signal),(id,signal)=>moveScene(id,{to:'worksite'},signal),id=>worksite.act(id,'stop-work'),
+      (id,signal)=>moveScene(id,{to:'farm'},signal),(id,signal)=>moveScene(id,{to:'desktop',from:'farm'},signal));
     for(const [type,execute] of createAutonomousWorkExecutors(store,{
       enter:id=>worksite.act(id,'request-entry'),
       cancelEntry:(id,requestId)=>lease.run(id,async()=>{
@@ -249,7 +254,7 @@ export async function main():Promise<void> {
     const initialIndexState=await store.loadEnvelope(petId);if(initialIndexState){scheduleMemory(initialIndexState);worksiteReviews.observe(initialIndexState);}
     const waitForWorksiteStep=createWorksiteChatWait(store,[unitOfWork,dispatcher]);
     const resumeWorkAfterChat=(id:string)=>{void store.loadEnvelope(id).then(current=>{const pet=current?.legacy as any;if(pet?.worksite?.inside&&(pet.worksite.workState!=='stopped'||pet.worksite.forced===true)&&pet.labor?.contracts?.some((c:any)=>['working','queued'].includes(c.status)&&c.done<c.trips))worksiteWake(id);}).catch(()=>{});};
-    const retrieval=new CanonicalMemoryRetrieval(lease,desktopIdle,reranker,memoryIndex,embedding), chat=new CanonicalChat(store,lease,unitOfWork,budget,model,(id,q,snapshot,signal,desktop,diagnostics)=>retrieval.searchSnapshot(snapshot,q,12,{signal,desktop,diagnostics}),(id,key,input)=>domain.laborAction(id,key,input),service,id=>worksiteWake(id),grounding,waitForWorksiteStep,resumeWorkAfterChat);
+    const retrieval=new CanonicalMemoryRetrieval(lease,desktopIdle,reranker,memoryIndex,embedding), chat=new CanonicalChat(store,lease,unitOfWork,budget,model,(id,q,snapshot,signal,desktop,diagnostics)=>retrieval.searchSnapshot(snapshot,q,12,{signal,desktop,diagnostics}),(id,key,input)=>domain.laborAction(id,key,input),service,id=>worksiteWake(id),grounding,waitForWorksiteStep,resumeWorkAfterChat,moveScene);
     observeCommits(state=>chat.observeBody(state));
     let requestShutdown=()=>{};
     let companionManagement:ReturnType<typeof createCompanionManagement>;

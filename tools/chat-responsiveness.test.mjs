@@ -2,6 +2,34 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CompanionStore} from '../vendor/pet-plugins/behavior/core.mjs';
 import {CanonicalChat} from '../dist/host/chat-service.js';
+import {parseSceneMove} from '../dist/host/scene-travel.js';
+
+test('明确的桌面进出命令等待场景确认，无需模型，也不会重复执行',async()=>{
+  let state={petId:'main',version:0,legacy:{},humanity:{},life:{events:[],invalidSources:{},relationships:[]}};
+  const store={loadEnvelope:async()=>structuredClone(state)};
+  const gate={signal:new AbortController().signal,run:async(_id,fn)=>fn()};
+  const uow={applyCurrent:async(_id,change)=>{const draft=structuredClone(state);change(draft);draft.version++;state=draft;}};
+  let finish,received;
+  const arrived=new Promise(resolve=>{finish=resolve;});
+  const unexpected=()=>{throw Error('场景命令不调用模型');};
+  const chat=new CanonicalChat(store,gate,uow,{reserveInteractive:unexpected},{agentDefaultModel:{currentSelection:unexpected}},unexpected,
+    undefined,undefined,undefined,undefined,undefined,undefined,async(id,move,signal,ownerRelease)=>{
+      received={id,move,ownerRelease};assert.equal(signal.aborted,false);await arrived;
+    });
+  const input={requestId:'go-farm',petId:'main',channel:'desktop',actorId:'dad',text:'自己进去稻田里，我教你种地'};
+  const turn=chat.turn(input,gate.signal);
+  await new Promise(setImmediate);
+  assert.deepEqual(received,{id:'main',move:{to:'farm'},ownerRelease:true});
+  assert.ok(!state.life.events.some(e=>e.type==='conversation.assistant'));
+  finish();
+  assert.equal(await turn,'我到稻田了。');
+  assert.equal(await chat.turn(input,gate.signal),'我到稻田了。');
+  assert.equal(state.life.events.filter(e=>e.type==='conversation.assistant').length,1);
+  assert.deepEqual(parseSceneMove('从稻田去工地'),{to:'worksite'});
+  assert.deepEqual(parseSceneMove('从工地里出来'),{to:'desktop',from:'worksite'});
+  assert.equal(parseSceneMove('你想去工地吗？'),undefined);
+  assert.equal(parseSceneMove('你去稻田播种吧'),undefined);
+});
 
 test('工作话题只生成普通回复，不提取提案或额外调用模型',async()=>{
   const old=Object.create(CompanionStore.prototype);old.data={version:2,pets:{}};old.loaded=true;old.clock=Date.now;old.save=()=>{};old.load=()=>{};

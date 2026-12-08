@@ -12,15 +12,15 @@ import type {createDesktopCommandChannel} from './desktop-command-channel.js';
  * to HTTP handlers. Observations travel on the spawned child's stdout bridge. */
 export function createHelperChannel(humanity:CanonicalHumanityAdapter, desktop:TrustedDesktopBridge,
   petIds:readonly string[], observerAuthority:object, sourceCapability:object,
-  commands:ReturnType<typeof createDesktopCommandChannel>, observeSpace?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, tokens?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, disturb?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, semantic?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, worksite?:(petId:string,action:string)=>Promise<unknown>, idle?:{update(seconds:number,observedAt:number):void;clear():void}, wakeWorksite?:(petId:string)=>void, farm?:ReturnType<typeof createFarmScene>,
+  commands:ReturnType<typeof createDesktopCommandChannel>, observeSpace?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, tokens?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, disturb?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, semantic?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, worksite?:(petId:string,action:string,windowEntry?:()=>boolean)=>Promise<unknown>, idle?:{update(seconds:number,observedAt:number):void;clear():void}, wakeWorksite?:(petId:string)=>void, farm?:ReturnType<typeof createFarmScene>,
   cooker?:ReturnType<typeof createRiceCooker>, wakeNeeds?:(petId:string)=>void, presence?:(petId:string,mode?:OperatorMode)=>Promise<OperatorMode>) {
   const allowed=new Set(petIds), observers=new Map<string,HelperObserver>();
   const epochs=new Map<string,string>();
-  const openRequests=new Map<string,{id:string;promise:Promise<void>;resolve:()=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>}>();
+  const openRequests=new Map<string,{id:string;signal?:AbortSignal;promise:Promise<void>;finish:(error?:Error)=>void}>();
   let epoch='', pending=Promise.resolve(),worksiteConnection=new AbortController();
   const disconnected=(old:string) => {
     worksiteConnection.abort();
-    for(const pending of openRequests.values()){clearTimeout(pending.timer);pending.reject(Error('桌面角色已断开，请重新启动后再试'));}openRequests.clear();
+    for(const request of openRequests.values())request.finish(Error('桌面角色已断开，请重新启动后再试'));
     idle?.clear();
     for(const id of allowed){commands.cancelPet(id,undefined,false);void farm?.disconnected(id,old).catch(()=>{});}
     for(const observer of observers.values())observer.close(sourceCapability);
@@ -33,20 +33,37 @@ export function createHelperChannel(humanity:CanonicalHumanityAdapter, desktop:T
     });
     return pending;
   };
+  async function openWorksite(petId:string,signal?:AbortSignal):Promise<void>{
+    if(!epoch||!allowed.has(petId))throw Error('桌面角色尚未连接，请重新启动后再试');
+    if(signal?.aborted)throw Error('进工地已取消');
+    const existing=openRequests.get(petId);
+    if(existing){
+      if(!signal)return existing.promise;
+      if(existing.signal)throw Error('进工地请求正在处理');
+      await existing.promise;
+      return openWorksite(petId,signal);
+    }
+    let finish!:(error?:Error)=>void;
+    const abort=()=>finish(Error('进工地已取消'));
+    const promise=new Promise<void>((resolve,reject)=>{
+      const timer=setTimeout(()=>finish(Error('工地窗口没有响应，请稍后重试')),15000);
+      finish=(error)=>{
+        clearTimeout(timer);signal?.removeEventListener('abort',abort);openRequests.delete(petId);
+        if(error)reject(error);else resolve();
+      };
+    });
+    openRequests.set(petId,{id:randomUUID(),signal,promise,finish});
+    signal?.addEventListener('abort',abort,{once:true});
+    return promise;
+  }
   return {
     async presence(sourceEpoch:string,input:{petId:string;mode?:OperatorMode}) {
       if(!sourceEpoch || sourceEpoch!==epoch || !allowed.has(input?.petId) || !presence ||
         (input.mode!==undefined && input.mode!=='dad' && input.mode!=='gpt'))throw Error('桌宠身份通道不可用');
       return {ok:true,mode:await presence(input.petId,input.mode)};
     },
-    requestWorksiteOpen(petId:string):Promise<void> {
-      if(!epoch||!allowed.has(petId))return Promise.reject(Error('桌面角色尚未连接，请重新启动后再试'));
-      const existing=openRequests.get(petId);if(existing)return existing.promise;
-      let resolve!:()=>void,reject!:(error:Error)=>void;
-      const promise=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
-      const timer=setTimeout(()=>{openRequests.delete(petId);reject(Error('工地窗口没有响应，请稍后重试'));},8000);
-      openRequests.set(petId,{id:randomUUID(),promise,resolve,reject,timer});return promise;
-    },
+    requestWorksiteOpen:(petId:string)=>openWorksite(petId),
+    requestWorksiteEntry:(petId:string,signal:AbortSignal)=>openWorksite(petId,signal),
     async worksite(sourceEpoch:string,input:{petId:string;action:string;requestId?:string;after?:number}) {
       if(!sourceEpoch || sourceEpoch!==epoch || !allowed.has(input?.petId) || !worksite || typeof input.action!=='string')throw Error('工地通道不可用');
       if(input.action==='watch'){
@@ -57,10 +74,22 @@ export function createHelperChannel(humanity:CanonicalHumanityAdapter, desktop:T
         if(sourceEpoch!==epoch)throw Error('工地通道已断开');
         return {revision};
       }
-      if(input.action==='open-ack'){const pending=openRequests.get(input.petId);if(pending&&pending.id===input.requestId){openRequests.delete(input.petId);clearTimeout(pending.timer);pending.resolve();}return {ok:true};}
+      if(input.action==='open-ack'){
+        const request=openRequests.get(input.petId);
+        if(!request || request.id!==input.requestId)return {ok:true};
+        const current=()=>sourceEpoch===epoch && openRequests.get(input.petId)===request && !request.signal?.aborted;
+        try{
+          const result=request.signal ? await worksite(input.petId,'enter-voluntary',current) : {ok:true};
+          if(current())request.finish();
+          return result;
+        }catch(error){
+          if(current())request.finish(error instanceof Error?error:Error('工地进场未完成'));
+          throw error;
+        }
+      }
       const result=await worksite(input.petId,input.action);
       const pending=openRequests.get(input.petId);
-      return input.action==='snapshot'&&(pending||farm)?{...(result as object),...(pending?{openRequestId:pending.id}:{}),...(farm?{farmPending:farm.pending(input.petId)}:{})}:result;
+      return input.action==='snapshot'&&(pending||farm)?{...(result as object),...(pending?{openRequestId:pending.id,enterOnOpen:!!pending.signal}:{}),...(farm?{farmPending:farm.pending(input.petId)}:{})}:result;
     },
     farm(sourceEpoch:string,input:{petId:string;action:string;requestId?:string}) {
       if(!sourceEpoch || sourceEpoch!==epoch || !farm || !allowed.has(input?.petId))throw Error('稻田通道不可用');

@@ -20,3 +20,27 @@ test('life page waits for the matching live desktop window acknowledgment',async
   assert.equal((await api(new Request('http://localhost/api/life/worksite'))).status,405);
   channel.closed(epoch);
 });
+
+test('worksite entry requires the matching live acknowledgment and the committed visit',async()=>{
+  let entered=false;
+  const channel=createHelperChannel({observeRestraint:async()=>{}},{},['main'],{},{},{cancelPet(){}},undefined,undefined,undefined,undefined,
+    async(_id,action,current)=>{
+      if(action==='enter-voluntary'){assert.equal(current(),true);entered=true;}
+      return {location:{inside:entered}};
+    });
+  const epoch='b'.repeat(32),controller=new AbortController();
+  channel.opened(epoch);
+  const abandoned=channel.requestWorksiteEntry('main',controller.signal);
+  const rejected=assert.rejects(abandoned,/已取消/);
+  const pending=(await channel.worksite(epoch,{petId:'main',action:'snapshot'})).openRequestId;
+  controller.abort();await rejected;
+  await channel.worksite(epoch,{petId:'main',action:'open-ack',requestId:pending});
+  assert.equal(entered,false);
+  const entry=channel.requestWorksiteEntry('main',new AbortController().signal);
+  const request=await channel.worksite(epoch,{petId:'main',action:'snapshot'});
+  assert.equal(request.enterOnOpen,true);assert.equal(entered,false);
+  const ack=await channel.worksite(epoch,{petId:'main',action:'open-ack',requestId:request.openRequestId});
+  await entry;
+  assert.equal(ack.location.inside,true);
+  channel.closed(epoch);
+});
