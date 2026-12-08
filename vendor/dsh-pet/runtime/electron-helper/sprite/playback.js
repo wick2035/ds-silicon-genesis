@@ -201,6 +201,7 @@ Object.assign(PetSprite.prototype, {
   setSleep(state) {
     if (!state) return;
     if (this.priorityCare) { this.deferredCareSleep = state; return; }
+    if (state.sleeping && (this.throwRef != null || this.sleepReportPending && !this.sleeping)) return;
     const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;
     if (!state.sleeping) {
       // 没在睡：醒来是幂等的空操作（重复叶子、老宿主，或叫醒一个本来醒着的宠物）
@@ -249,17 +250,28 @@ Object.assign(PetSprite.prototype, {
     const set=sets[0];this.setSleep({sleeping:true,start:set.start[0],loop:set.loop[0],end:set.end[0]});
   },
 
-  reportSleepPlayback(kind) {
+  wakeForThrow(origin) {
+    if (!this.sleeping) return;
+    this.sleeping = false;
+    this.sleepSet = null;
+    this.sleepPhase = null;
+    this.restAction = null;
+    this.pending = null;
+    this.reportSleepPlayback('wake', { reason: 'throw', origin });
+    if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
+  },
+
+  reportSleepPlayback(kind, detail = {}) {
     const action = this.restAction?.kind === kind ? this.restAction : null;
-    this.sleepReportPending = true;
-    const report = action
+    // A sleep receipt already in transit must land before the throw's wake report.
+    const report = Promise.resolve(this.sleepReportPending).then(() => action
       ? window.petBridge.reportActionReceipt({id:action.id,actionId:action.id,restKind:kind,index:0,surface:'desktop',status:'completed',played:true})
-      : window.petBridge.reportInteraction(kind,{});
-    void report.then(result => {
+      : window.petBridge.reportInteraction(kind,detail)).then(result => {
       if (!result?.ok) throw Error(result?.message || '桌宠休息状态未确认');
       if (this.restAction === action) this.restAction = null;
-    }).catch(error => console.warn('[大肥鱼] 休息状态未保存',error.message))
-      .finally(() => { this.sleepReportPending = false; });
+    }).catch(error => console.warn('[大肥鱼] 休息状态未保存',error.message));
+    this.sleepReportPending = report;
+    void report.finally(() => { if (this.sleepReportPending === report) this.sleepReportPending = null; });
   },
 
   // 动画链（纯逻辑在 shared）

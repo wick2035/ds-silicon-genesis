@@ -417,7 +417,7 @@ function applySleepLeaf(petId, leaf) {
     return; // 不认识的取值（老宿主 / 脏数据）：跳过这一拍
   }
   for (const s of sprites) {
-    if (s.pet.id === petId) { s.setSleep(state); if (state.sleeping) s.stopPainReaction(); }
+    if (s.pet.id === petId) s.setSleep(state);
   }
 }
 

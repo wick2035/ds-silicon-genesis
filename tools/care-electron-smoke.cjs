@@ -29,9 +29,14 @@ async function until(check) {
 }
 
 app.whenReady().then(async()=>{
-  const receipts=[];
+  const receipts=[],interactions=[];
+  let confirmWake;
   ipcMain.handle('pet:action-receipt',(_event,receipt)=>{receipts.push(receipt);return {ok:true};});
-  ipcMain.handle('pet:interaction',()=>({ok:true,state:{body:{phase:'guarded'},cryingUntil:Date.now()+8000}}));
+  ipcMain.handle('pet:interaction',(_event,input)=>{
+    interactions.push(input);
+    if(input.kind==='wake')return new Promise(resolve=>{confirmWake=()=>resolve({ok:true,state:{sleeping:false}});});
+    return {ok:true,state:{body:{phase:'guarded'},cryingUntil:Date.now()+8000}};
+  });
   const win=new BrowserWindow({show:false,webPreferences:{
     preload:path.join(helper,'preload.js'),backgroundThrottling:false,
   }});
@@ -44,10 +49,10 @@ app.whenReady().then(async()=>{
   await render(`
     const BASE=${JSON.stringify(pathToFileURL(profile).href)}, S={}, config={}, isOpenShortcut=()=>false, playClickSound=()=>{};
     const actions={eat:['吃白饭'],pet:['点击回应-挠痒咯咯笑']};
-    let full=false, command=null, requestId=null, finishRequest=null, message='';
+    let full=false, command=null, confirmedSleep, requestId=null, finishRequest=null, message='';
     const respond=(body,status=200)=>new Response(JSON.stringify(body),{status});
     window.fetch=async(url,options)=>{
-      if(url.includes('/companion/world'))return respond({ok:true,world:{command,actions,body:{phase:'curled'}}});
+      if(url.includes('/companion/world'))return respond({ok:true,world:{command,confirmedSleep,actions,body:{phase:'curled'}}});
       const {action,requestId:id}=JSON.parse(options.body);
       requestId=id;
       if(full)return respond({ok:false,message:'已经吃饱啦，留着下一顿'},400);
@@ -73,7 +78,7 @@ app.whenReady().then(async()=>{
     }
     void 0;
   `);
-  for(const name of ['playback.js','crying.js','input.js','rice-interaction.js','desktop-body.js']){
+  for(const name of ['playback.js','motion.js','crying.js','input.js','rice-interaction.js','desktop-body.js']){
     await render(fs.readFileSync(path.join(helper,'sprite',name),'utf8')+'\n;void 0;');
   }
   await win.webContents.insertCSS(fs.readFileSync(path.join(helper,'sprite/rice-interaction.css'),'utf8'));
@@ -140,6 +145,35 @@ app.whenReady().then(async()=>{
   assert.equal(receipts.at(-1).played,true);
   assert.equal(await render("sprite.painStage.classList.contains('is-crying')"),false);
   console.log('sleep animation played from the curled pose');
+
+  await render(`
+    const VIEW={w:400,h:400};
+    window.__dshPetDebug={};
+    S.pick=list=>list[0];S.throwSubsteps=()=>1;
+    let land=false;
+    S.throwStepRegion=state=>({...state,screen:0,atRest:land,hit:land?null:{edge:'left',speed:1450}});
+    Object.assign(sprite,{throwRef:null,throwToken:0,physics:{},halfW:120,halfH:120,
+      throwSpaceOf:()=>({bounds:[{maxY:350}]}),sendBounds(){}});
+    sprite.animations.idle=['待机呼吸休闲'];
+    command=null;confirmedSleep=true;
+  `);
+  assert.equal(await render(`
+    sprite.startThrow(0,0,-1450,0,'user-throw');
+    !sprite.sleeping&&sprite.sleepPhase===null&&sprite.anim==='待机呼吸休闲'&&sprite.throwRef!==null
+  `),true);
+  await until(()=>typeof confirmWake==='function');
+  assert.deepEqual(interactions.find(event=>event.kind==='wake').detail,{reason:'throw',origin:'user-throw'});
+  await render('void sprite.pollBody()');
+  await until(()=>render(`!sprite.sleeping&&sprite.painStage.dataset.impactStage==='rebound'&&getComputedStyle(sprite.painStage.querySelector('.pet-cry-portrait')).display==='block'`));
+  await render('land=true;');
+  await until(()=>render(`!sprite.sleeping&&sprite.throwRef===null&&sprite.painStage.dataset.impactStage==='settled'&&getComputedStyle(sprite.painStage.querySelector('.pet-pain-portrait')).display==='block'`));
+  await render('sprite.pollBody()');
+  assert.equal(await render('sprite.sleeping'),false);
+  confirmWake();
+  await render('confirmedSleep=false;');
+  await until(()=>render('!sprite.sleepReportPending'));
+  assert.equal(interactions.filter(event=>event.kind==='wake').length,1);
+  console.log('throw woke the sleeping sprite immediately and kept both impact poses while the host confirmed wake');
   win.destroy();
   clearTimeout(deadline);
   app.exit(0);

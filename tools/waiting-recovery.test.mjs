@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {createDesktopCommandChannel} from '../dist/host/desktop-command-channel.js';
 import {budgetView} from '../dist/host/budget-view.js';
 import {createDeterministicLife} from '../dist/host/deterministic-life.js';
+import {CanonicalHumanityAdapter} from '../dist/host/humanity-adapter.js';
 import {createInitialState,validateProposal} from '../dist/kernel/index.js';
 import {ensureSpirit,setSpiritRest} from '../dist/kernel/spirit.js';
 import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
@@ -60,6 +61,33 @@ test('exhausted pets retry interrupted sleep and wake with new idempotency keys'
   await run();
   assert.equal(calls[4].command,'/醒来');
   assert.notEqual(calls[3].key,calls[4].key);
+});
+
+test('a trusted throw wakes the saved body and lets crying finish before automatic sleep',async t=>{
+  const start=Date.parse('2026-12-08T01:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const signal=new AbortController().signal,observer={},gate={signal,run:async(_id,fn)=>fn()};
+  const life=createInitialState('main',new Date().toISOString());
+  life.constraints.paused=false;
+  ensureSpirit(life).value=0;
+  setSpiritRest(life,'sleep',start);
+  const state={petId:'main',life,humanity:{...createHumanity(start),sleeping:true,helperReady:true,restrained:false},legacy:{}};
+  const reader={loadEnvelope:async()=>structuredClone(state)};
+  const uow={applyBodyObservation:async(_id,edit,committed)=>{edit(state);committed();}};
+  const adapter=new CanonicalHumanityAdapter(reader,uow,gate,{},observer);
+  await adapter.react('main','wake',{reason:'throw',origin:'user-throw'},'throw-wake-test',observer);
+  assert.equal(state.humanity.sleeping,false);
+  assert.equal(state.life.spirit.mode,'awake');
+  await adapter.react('main','collision',{edge:'floor',speed:1400,origin:'user-throw'},'throw-hit-test',observer);
+  assert.ok(state.humanity.cryingUntil>Date.now());
+  const calls=[],deterministic=createDeterministicLife({get:async()=>state.humanity},reader,
+    async(_id,input)=>calls.push(input.command),gate,{}, {}, {},async()=>{});
+  const run=()=>deterministic.run('main',signal,{allowAutonomous:true});
+  await run();
+  assert.deepEqual(calls,[]);
+  t.mock.timers.tick(state.humanity.cryingUntil-start);
+  await run();
+  assert.deepEqual(calls,['/休息']);
 });
 
 test('80 daily calls preserves usage and reserves two calls for records',()=>{

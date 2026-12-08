@@ -435,7 +435,7 @@ export function reactHumanity(input, event, now = Date.now(), detail = '') {
     s.collision = { edge: detail.edge, speed: detail.speed, origin, at: now };
     rememberInjury(s, now, strength * 3.5);
   } else if (event === 'sleep') { s.sleeping = true; memory = '收起尾巴睡着了'; }
-  else if (event === 'wake') { s.sleeping = false; s.restingUntil = 0; s.awakeUntil = now + 30 * 60000; memory = '伸了伸尾巴，醒来了'; }
+  else if (event === 'wake') { s.sleeping = false; s.restingUntil = 0; s.awakeUntil = now + 30 * 60000; memory = detail?.reason === 'throw' ? '飞出去时惊醒了' : '伸了伸尾巴，醒来了'; }
   else return s;
   easeEmotions(s, beforeEmotions, now);
   if (anger) addAnger(e, anger);

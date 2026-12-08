@@ -68,7 +68,7 @@ export function createDeterministicLife(humanity:CanonicalHumanityAdapter,reader
     const conversation=hasActiveConversation(resting,now);
     const working=pet.labor?.contracts?.some((c:any)=>c.status==='working'&&c.workPermit);
     const shouldWake=human.sleeping&&(spirit.mode==='sleep'&&spirit.value>=100||spirit.mode==='nap'&&now-spirit.sleepStartedAt!>=1200000);
-    const shouldSleep=!human.sleeping&&!(human.restingUntil>now)&&spirit.value<=2&&!pet.worksite?.inside&&!working;
+    const shouldSleep=!human.sleeping&&!(human.restingUntil>now)&&!(human.cryingUntil>now)&&spirit.value<=2&&!pet.worksite?.inside&&!working;
     if((shouldWake||shouldSleep)&&!conversation){
       const restPending=resting.life.actions.some(a=>['body.sleep','body.wake'].includes(a.actionType)&&['PENDING','DISPATCHED'].includes(a.status));
       if(!restPending){

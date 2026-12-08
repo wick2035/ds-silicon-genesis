@@ -105,6 +105,7 @@ Object.assign(PetSprite.prototype, {
     if (this.priorityCare) return;
     this.stopDragFollow();
     this.stopMove();
+    this.wakeForThrow(origin);
     // 边界 = 工作区并集：空洞是墙，屏缝不是墙（跨屏弹跳照旧）。confineToScreen 开启时改为锁定
     // 松手这一刻所在的那块屏，飞行途中不重取；relayout 改了屏数时由 throwStepRegion 退回不锁定。
     const lockScreen = this.confineToScreen ? S.screenOfBox(this.throwSpaceOf(), px, py) : -1;

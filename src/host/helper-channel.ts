@@ -91,6 +91,7 @@ export function createHelperChannel(humanity:CanonicalHumanityAdapter, desktop:T
       if(sourceEpoch!==epoch || !event || !allowed.has(event.petId) || epochs.get(event.petId)!==event.epoch || !/^[a-zA-Z0-9-]{8,48}$/.test(event.eventId))throw Error('互动观察来源不可信');
       if(event.kind==='idle'){const d=event.detail as any;if(!idle || !d)throw Error('空闲观察不可用');idle.update(d.seconds,d.observedAt);return {ok:true};}
       if(event.kind==='pet')commands.cancelPet(event.petId,'爸爸摸了我');
+      if(event.kind==='wake' && (event.detail as {reason?:string}|null)?.reason==='throw')commands.cancelPet(event.petId,'抛掷打断了睡眠');
       if(['collision','impact','knock','utensil','sleep'].includes(event.kind))commands.cancelPet(event.petId,event.kind==='collision'?'身体发生了实际边界碰撞':event.kind==='impact'?'身体受到晃动':event.kind==='knock'?'爸爸连续敲了我的身体':event.kind==='utensil'?'身体被物体碰到':'进入睡眠');
       const id=`helper:${event.epoch}:${event.eventId}`;
       if(event.kind==='semantic'){if(!semantic)throw Error('互动回应未接入');return semantic(event.petId,id,event.detail);}
