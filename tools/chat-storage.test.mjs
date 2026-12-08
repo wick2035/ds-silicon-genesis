@@ -4,6 +4,9 @@ import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {writeChatEnvelope,ChatArchiveReader} from '../dist/storage/chat-write.js';
 import {PostgresKernelStore} from '../dist/storage/postgres.js';
+import {CanonicalHumanityAdapter} from '../dist/host/humanity-adapter.js';
+import {projectDesktopWorld,projectLegacySnapshot} from '../dist/host/legacy-snapshot.js';
+import {createHumanity} from '../vendor/dsh-pet/src/host/humanity.mjs';
 import {recoverBodyObservations} from '../dist/storage/impact-journal.js';
 
 import {OutboxDispatcher,UnitOfWork} from '../dist/storage/uow.js';
@@ -77,6 +80,38 @@ test('small projections see ancestor replacements and removals without a full ar
   assert.equal(await store.loadWorksiteCommand('main'),null);
   assert.deepEqual(await store.loadTokenScene('main'),{version:1,legacy:{tokens:null,wallet:{balance:23}}});
   assert.deepEqual(await store.loadLifeSettings('main'),{version:1,paused:true,permissions:[],groupChatBlocked:true});
+}));
+
+test('桌宠轮询读取最新修订，保留动画状态并跳过历史回执',{skip:!config},()=>withTempArchive(async db=>{
+  const now=Date.now();
+  const initial={petId:'main',version:0,humanity:{...createHumanity(now),canonicalActions:{old:'receipt'}},
+    legacy:{wallet:{balance:71},config:{costs:{feed:22},networkLearning:true,exploration:{dailyRuns:4}},
+      abilities:{search:{status:'granted'}},world:{questions:['q']},space:{surface:'desktop'},
+      chatTurns:{finished:{status:'completed',reply:'历史回复'}}},life:{constraints:{paused:false},events:[]}};
+  await db.query('INSERT INTO silicon_genesis.life_state(pet_id,version,payload) VALUES ($1,0,$2)',['main',initial]);
+  const archive=new ChatArchiveReader();
+  const store=new PostgresKernelStore(db,undefined,undefined,undefined,db,archive);
+  const adapter=new CanonicalHumanityAdapter(store,{}, {},{}, {},()=>now);
+  const next=structuredClone(initial);
+  next.version++;
+  next.humanity.sleeping=true;
+  next.legacy.wallet.balance=58;
+  next.legacy.chatTurns.active={status:'running',at:now};
+  next.life.constraints.paused=true;
+  await writeChatEnvelope(db,initial,next,archive);
+  await db.query('DROP VIEW silicon_genesis.life_state');
+  const scene=await store.loadDesktopWorld('main');
+  for(const time of [now,now+120000]){
+    assert.deepEqual(projectDesktopWorld(scene,time),projectLegacySnapshot(next,{},time).world);
+  }
+  assert.equal(projectDesktopWorld(scene,now).chatActive,true);
+  assert.equal(scene.legacy.chatTurns.finished,undefined);
+  assert.equal(scene.humanity.canonicalActions,undefined);
+  const full=await adapter.snapshot('main'), compact=await adapter.snapshot('main','desktop');
+  assert.deepEqual(full.canonicalActions,initial.humanity.canonicalActions);
+  for(const key of ['stats','body','sleeping','resting','crying','cryingUntil','collision']) assert.deepEqual(compact[key],full[key]);
+  assert.ok(!Object.hasOwn(compact,'canonicalActions'));
+  assert.equal(await store.loadDesktopWorld('missing'),null);
 }));
 
 test('farm snapshots read the latest archive revision without expanding the full view',{skip:!config},()=>withTempArchive(async db=>{

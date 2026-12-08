@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import type { CanonicalEnvelope } from '../storage/postgres.js';
+import type { PostgresKernelStore } from '../storage/postgres.js';
 import type { PetGate } from '../storage/uow.js';
 import type { LegacyDomain } from './legacy-domain.js';
 import type { CanonicalHumanityAdapter } from './humanity-adapter.js';
-import {projectLegacySnapshot} from './legacy-snapshot.js';
+import {projectDesktopWorld,projectLegacySnapshot} from './legacy-snapshot.js';
 
 type JsonResult = {kind:'json';status:number;obj:unknown;headers:Record<string,string>};
-type Reader = {loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>};
+type Reader = Pick<PostgresKernelStore,'loadEnvelope'> & Partial<Pick<PostgresKernelStore,'loadDesktopWorld'>>;
 type Options = {store:Reader;gate:PetGate;domain:LegacyDomain;humanity:CanonicalHumanityAdapter;providers?:Record<string,boolean>;view?:(petId:string)=>unknown;service?:(petId:string,input:Record<string,unknown>)=>Promise<unknown>;waitCareResponse?:(eventId:string)=>Promise<string|undefined>;tokenSnapshot?:(petId:string)=>Promise<unknown>;interrupt?:(petId:string)=>void;responses?:(id:string,kind:'help'|'say'|'sleep-refused',signal:AbortSignal)=>Promise<string>;development?:{task:(id:string,kind:'diary'|'reflection',signal:AbortSignal,manual?:boolean,date?:string)=>Promise<boolean>};
   /** Authenticate and resolve the pet for BOTH HTTP and helper-origin requests. */
   resolvePet:(url:URL)=>Promise<{petId:string;name:string}>|{petId:string;name:string}};
@@ -26,9 +26,16 @@ export function createLegacyRequestAdapter({store,gate,domain,humanity,resolvePe
       if(!petId)throw Error('未选择桌宠');
       const read=async()=>gate.run(petId,async()=>{const state=await store.loadEnvelope(petId);if(!state||state.petId!==petId)throw Error('生命状态不存在');return state;});
       if(method==='GET') {
-        if(path==='humanity/state')return json({ok:true,name:who.name,state:await humanity.snapshot(petId)});
+        if(path==='humanity/state'){
+          const bodyView=url.searchParams.get('view')==='desktop'?'desktop':'full';
+          return json({ok:true,name:who.name,state:await humanity.snapshot(petId,bodyView)});
+        }
         if(path==='humanity/companion/tokens'){if(!tokenSnapshot)return json({ok:false,message:'饭钱互动未接入'},503);return json({ok:true,tokens:await tokenSnapshot(petId)});}
-        if(path==='humanity/companion/world'){const state=await store.loadEnvelope(petId);if(!state||state.petId!==petId)throw Error('生命状态不存在');const world=projectLegacySnapshot(state,providers).world;const command=view?.(petId);return json({ok:true,world:{...world,command:command??null}});}
+        if(path==='humanity/companion/world'){
+          const state=store.loadDesktopWorld ? await store.loadDesktopWorld(petId) : await store.loadEnvelope(petId);
+          if(!state||state.petId!==petId)throw Error('生命状态不存在');
+          return json({ok:true,world:{...projectDesktopWorld(state),command:view?.(petId)??null}});
+        }
         const state=await read(), legacy=state.legacy as Record<string,any>;
         const projected=projectLegacySnapshot(state,providers);
         if(path==='humanity/companion/state')return json({ok:true,state:projected.state});

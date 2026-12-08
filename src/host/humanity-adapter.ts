@@ -2,12 +2,12 @@ import {operatorFields,operatorMode} from '../kernel/operator-presence.js';
 import {advanceSpirit,setSpiritRest} from '../kernel/spirit.js';
 import { rebuildRelationships } from '../kernel/index.js';
 import { advanceHumanity, describeHumanity, actHumanity, reactHumanity, adjustHumanity, humanityPrompt } from '../../vendor/dsh-pet/src/host/humanity.mjs';
-import type { CanonicalEnvelope } from '../storage/postgres.js';
+import type { CanonicalEnvelope, HumanityView, PostgresKernelStore } from '../storage/postgres.js';
 import type { BodyObservationDraft, PetGate, UnitOfWork } from '../storage/uow.js';
 import type {PrepareImpactReply} from './impact-reply.js';
 import {healthActionBlock,isUnconscious,recordBodyContact} from './body-health.js';
 
-interface Reader { loadEnvelope(petId: string): Promise<CanonicalEnvelope | null> }
+type Reader = Pick<PostgresKernelStore,'loadEnvelope'> & Partial<Pick<PostgresKernelStore,'loadHumanity'>>;
 type HumanState = Record<string, any>;
 type BodyEdit<D,T>=(human:HumanState,now:number,draft:D)=>{state:HumanState;result:T};
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
@@ -17,7 +17,7 @@ const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b
 
 export function describeHumanitySnapshot(human:HumanState|undefined,now=Date.now()):HumanState {
   if(!human?.stats||!human?.emotions||!Number.isFinite(human.updatedAt))throw Error('生命身体状态不存在或无效');
-  return describeHumanity(structuredClone(human),now);
+  return describeHumanity(human,now);
 }
 
 /** All mutation and receipts are committed to one envelope before this API resolves.
@@ -71,9 +71,12 @@ export class CanonicalHumanityAdapter {
   async get(petId: string): Promise<HumanState> {
     return this.apply(petId, (human, now) => { const state = advanceHumanity(human, now); return {state, result:state}; });
   }
-  async snapshot(petId: string): Promise<HumanState> {
-    const envelope=await this.reader.loadEnvelope(petId);
-    return describeHumanitySnapshot(envelope?.humanity,this.now());
+  async snapshot(petId: string,view:HumanityView='full'): Promise<HumanState> {
+    const human=this.reader.loadHumanity ? await this.reader.loadHumanity(petId,view) : (await this.reader.loadEnvelope(petId))?.humanity;
+    const state=describeHumanitySnapshot(human??undefined,this.now());
+    if (view==='full') return state;
+    const {stats,body,sleeping,resting,crying,cryingUntil,collision}=state;
+    return {stats,body,sleeping,resting,crying,cryingUntil,collision};
   }
   async prompt(petId: string): Promise<string> { const state = await this.get(petId); return humanityPrompt(state, this.now()); }
   async act(petId: string, action: string, requestId: string): Promise<HumanState> {

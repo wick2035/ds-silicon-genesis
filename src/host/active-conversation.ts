@@ -1,6 +1,6 @@
 import type {CanonicalEnvelope} from '../storage/postgres.js';
 /** All channels pause new work steps while a live chat is being answered. */
-export function hasRunningChat(state:CanonicalEnvelope,now=Date.now()):boolean {
+export function hasRunningChat(state:Pick<CanonicalEnvelope,'legacy'>,now=Date.now()):boolean {
   return Object.values((state.legacy as any).chatTurns??{}).some((turn:any)=>turn.status==='running'&&Number.isFinite(turn.at)&&now-turn.at<120000);
 }
 /** Running turns protect their tool continuations from automatic sleep/meal races. */

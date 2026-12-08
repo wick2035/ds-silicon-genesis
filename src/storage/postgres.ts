@@ -13,6 +13,15 @@ export interface CanonicalEnvelope {
   humanity: Record<string, unknown>;
   life: CognitiveState;
 }
+export type DesktopWorldState = Pick<CanonicalEnvelope,'petId'|'legacy'|'humanity'> & {
+  life:{constraints:Pick<CognitiveState['constraints'],'paused'>};
+};
+export type HumanityView = 'full'|'desktop';
+// These maps hold idempotency receipts. Body simulation and animation do not consume them.
+function desktopHumanity(humanity:CanonicalEnvelope['humanity']) {
+  const {canonicalActions,serviceActions,...body}=humanity;
+  return body;
+}
 export type FarmSceneState = Pick<CanonicalEnvelope,'legacy'|'humanity'> & {
   life:{invalidSources:CognitiveState['invalidSources'];constraints:Pick<CognitiveState['constraints'],'paused'>;spirit?:Pick<NonNullable<CognitiveState['spirit']>,'mode'>}
 };
@@ -31,6 +40,33 @@ export class PostgresKernelStore implements KernelStore {
 
   // These read-only projections are safe on a separate connection and avoid
   // transferring the archive on every scene refresh and animation receipt.
+  async loadHumanity(petId:string,view:HumanityView='full'):Promise<CanonicalEnvelope['humanity']|null> {
+    const select=(human:CanonicalEnvelope['humanity'])=>view==='desktop' ? desktopHumanity(human) : human;
+    if (this.archive) return this.archive.project(this.db,petId,at=>select(at('humanity')));
+    const state=await this.loadEnvelope(petId);
+    return state ? select(state.humanity) : null;
+  }
+
+  async loadDesktopWorld(petId:string):Promise<DesktopWorldState|null> {
+    if (!this.archive) return this.loadEnvelope(petId);
+    return this.archive.project(this.db,petId,at=>{
+      const turns:Record<string,{status:string}>=at('legacy','chatTurns')??{};
+      return {
+        petId:at('petId'), humanity:desktopHumanity(at('humanity')),
+        life:{constraints:{paused:at('life','constraints','paused')}},
+        legacy:{
+          world:at('legacy','world'), space:at('legacy','space'),
+          chatTurns:Object.fromEntries(Object.entries(turns).filter(([,turn])=>turn.status==='running')),
+          labor:at('legacy','labor'), services:at('legacy','services'),
+          wallet:{balance:at('legacy','wallet','balance'),frozen:at('legacy','wallet','frozen')},
+          config:{costs:{feed:at('legacy','config','costs','feed')},networkLearning:at('legacy','config','networkLearning'),
+            exploration:{dailyRuns:at('legacy','config','exploration','dailyRuns')}},
+          abilities:{search:{status:at('legacy','abilities','search','status')}}
+        }
+      };
+    });
+  }
+
   async loadTokenScene(petId:string):Promise<Pick<CanonicalEnvelope,'version'|'legacy'>|null> {
     if(this.archive)return this.archive.project(this.reads,petId,(at,version)=>({version,legacy:{
       tokens:at('legacy','tokens')??null,wallet:{balance:at('legacy','wallet','balance')??null}

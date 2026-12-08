@@ -496,7 +496,7 @@ function startLoops() {
       void sprite.reportSpace();
       void sprite.pollBody();
       try {
-        const response = await fetch(BASE + '/humanity/state?pet=' + encodeURIComponent(sprite.pet.id), { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+        const response = await fetch(BASE + '/humanity/state?view=desktop&pet=' + encodeURIComponent(sprite.pet.id), { cache: 'no-store', signal: AbortSignal.timeout(8000) });
         const data = await response.json();
         if (data.ok) { sprite.humanity = data.state; sprite.syncPainState(data.state); }
       } catch (error) { console.warn('[dsh-pet] 身心状态暂未同步', error.message); }
