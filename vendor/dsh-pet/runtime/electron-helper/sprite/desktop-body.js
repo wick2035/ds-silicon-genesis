@@ -171,10 +171,14 @@
     if(priorityCare){
       this.stopThrow();this.stopDragFollow();
       this.phoneUsing=false;this.painStage?.classList.remove('is-using-phone');
+    }
+    if(gentleCare){
+      this.bodyProtected=false;
+      this.painStage?.classList.remove('is-crying');
       this.painStage?.classList.add('is-playing-care');
       this.riceProp?.classList.add('is-playing-care');
+      this.paintSoft?.();
     }
-    if(gentleCare){this.bodyProtected=false;this.painStage?.classList.remove('is-crying');this.paintSoft?.();}
     this.stopMove();
     if(step.action==='beg')this.showRiceProp?.('bowl');
     const from={...this.pos};let cancelled=false,played=false,videoEnded=false,terminal,video,frame,timer,inputTimer,inputCheck=false,inputActive=true;
@@ -227,7 +231,7 @@
       this.ac.signal.removeEventListener('abort',abortPlayback);
       if(video){video.playbackRate=1;video.removeEventListener?.('ended',markEnded);}
       this.bodyExecuting=false;this.cancelBody=null;this.careVisual=false;this.priorityCare=false;
-      if(priorityCare){this.painStage?.classList.remove('is-playing-care');this.riceProp?.classList.remove('is-playing-care');}
+      if(gentleCare){this.painStage?.classList.remove('is-playing-care');this.riceProp?.classList.remove('is-playing-care');}
       if(!this.ac.signal.aborted){
         if(priorityCare&&this.affectWorld)this.syncPhoneBody(this.affectWorld);
         if(gentleCare&&this.humanity)this.syncPainState(this.humanity);

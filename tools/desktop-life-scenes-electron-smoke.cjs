@@ -62,6 +62,10 @@ const server = http.createServer((req, res) => {
   if (route === 'humanity/companion/world') return json(res, {ok: true, world});
   if (route === 'humanity/companion/tokens') return json(res, {ok: true, tokens: {coins, balance: 200, version: tokenVersion}});
   if (route === 'balance') return json(res, {ok: true, provider: 'fixture', shape: 'custom', custom: {percent: balancePercent, views: []}});
+  if (['humanity/begging.png', 'humanity/bowl.png'].includes(route)) {
+    res.writeHead(200, {'Content-Type': 'image/png'});
+    return res.end(fs.readFileSync(path.join(assets, 'rice-' + path.basename(route))));
+  }
   if (route.startsWith('thumb/main/')) {
     const clip = decodeURIComponent(route.slice('thumb/main/'.length));
     const file = path.join(assets, 'webm', clip);
@@ -237,13 +241,34 @@ app.whenReady().then(async () => {
   await finish();
   await playing('待机呼吸休闲');
 
-  world.command = {id: 'drink', actionId: 'drink', itemId: 'water', source: 'silicon-eat', priorityCare: true,
-    index: 0, status: 'queued', surface: 'desktop', expires: Date.now() + 30000, steps: [{action: 'drink'}]};
-  await playing('喝水');
-  await waitFor(() => receipts.some(receipt => receipt.id === 'drink' && receipt.status === 'playing'), '喝水开始回执');
-  await finish();
-  await waitFor(() => receipts.some(receipt => receipt.id === 'drink' && receipt.status === 'completed' && receipt.played), '喝水完成回执');
-  await playing('待机呼吸休闲');
+  for (const priorityCare of [true, false]) {
+    const id = priorityCare ? 'manual-drink' : 'self-drink';
+    const hasBowl = () => run("sprites[0].painStage.classList.contains('has-begging-art') && !sprites[0].riceProp?.hidden");
+    if (priorityCare) {
+      await run("sprites[0].showRiceProp('bowl')");
+      await waitFor(hasBowl, '喝水前已显示饭碗');
+    }
+    world.command = {id, actionId: id, itemId: 'water', source: 'silicon-eat', priorityCare,
+      index: 0, status: 'queued', surface: 'desktop', expires: Date.now() + 30000, steps: [{action: 'drink'}]};
+    await playing('喝水');
+    await waitFor(() => receipts.some(receipt => receipt.id === id && receipt.status === 'playing'), '喝水开始回执');
+    if (!priorityCare) {
+      await run("sprites[0].showInnerThought('想起了那碗白饭')");
+      await waitFor(hasBowl, '喝水时收到饭碗提示');
+    }
+    const ending = await run(`(() => {
+      const s = sprites[0], video = s.front === 0 ? s.videoA : s.videoB;
+      return new Promise(resolve => {
+        video.addEventListener('ended', () => resolve({anim: s.anim, seconds: video.currentTime,
+          video: getComputedStyle(video).opacity, bowl: getComputedStyle(s.riceProp).visibility}), {once:true});
+      });
+    })()`);
+    assert.deepEqual(ending, {anim: '喝水', seconds: 3.8, video: '1', bowl: 'hidden'}, `${id} 收尾帧应完整可见`);
+    await waitFor(() => receipts.some(receipt => receipt.id === id && receipt.status === 'completed' && receipt.played), '喝水完成回执');
+    await waitFor(() => run("getComputedStyle(sprites[0].riceProp).visibility === 'visible'"), '喝水后恢复饭碗');
+    await run('sprites[0].hideRiceProp()');
+    await playing('待机呼吸休闲');
+  }
 
   world.command = {id: 'pickup', actionId: 'pickup', coinId: coin.id, source: 'tokens', index: 1, status: 'queued',
     surface: 'desktop', expires: Date.now() + 30000, coin, steps: [{action: 'walk'}, {action: 'pickup'}]};
