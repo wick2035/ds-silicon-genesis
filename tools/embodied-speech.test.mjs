@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createEmbodiedSpeech} from '../dist/host/embodied-speech.js';
+import {createModelFacade} from '../dist/host/model-facade.js';
 import {changeFarmWeather,farmFacts} from '../dist/host/farm.js';
 import {ActionCoordinator} from '../dist/host/action-coordinator.js';
 import {CanonicalActionLifecycle} from '../dist/host/action-lifecycle.js';
@@ -23,6 +24,42 @@ function fixture(resultStatus='COMPLETED',enterFarm){
 }
 const call=(id,name,input)=>({type:'tool-call-delta',index:1,id,name,argumentsDelta:JSON.stringify(input)});
 async function collect(stream){let text='';for await(const p of stream)if(p.type==='text')text+=p.text;return text;}
+
+test('a 5 MB chat attachment reaches the model when live context would overflow the text budget',async t=>{
+  const f=fixture(),attachment={petId:'main',id:'image:test'},caption='这张图里有什么？';
+  f.get().life.memories=[];
+  for(let index=0;index<12;index++)f.get().life.events.push({eventId:`care-${index}`,type:'social.care',
+    source:'desktop',actorId:'dad',evidenceLevel:'observed',occurredAt:new Date(Date.now()-1000*(12-index)).toISOString(),
+    payload:{action:'feed',detail:'历史照料记录'.repeat(90)}});
+  const image=Buffer.alloc(5_000_000,42);
+  const model=createModelFacade({version:1,defaultSelection:{provider:'test',model:'vision'},
+    providers:{test:{api:'openai-completions',baseURL:'https://example.invalid/v1',apiKey:'test',models:['vision']}}},
+    {leaseSignal:f.options.signal,budget:{reserve:async()=>()=>{}},async resolveImage(ref){
+      assert.deepEqual(ref,attachment);return {mediaType:'image/png',data:image};
+    }});
+  t.after(()=>model.dispose());
+  const requests=[];
+  t.mock.method(globalThis,'fetch',async(_url,init)=>{
+    const request=JSON.parse(init.body);
+    requests.push(request);
+    const chunk={choices:[{index:0,delta:{content:'[直答]我看到图了。'},finish_reason:'stop'}]};
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,{headers:{'content-type':'text/event-stream'}});
+  });
+  const longSystem='角色规则\n'+'背景'.repeat(13000);
+  const messages=[{role:'user',content:[{type:'text',text:caption},{type:'image',attachment}]}];
+  const reply=await collect(f.speech.wrap(model.llm).stream({...f.options,provider:'test',model:'vision',
+    system:longSystem,messages,desktopStream:true,embodied:{...f.options.embodied,privateTime:true}}));
+  assert.equal(reply,'我看到图了。');
+  assert.equal(requests.length,1);
+  const [system,user]=requests[0].messages;
+  assert.ok(system.content.startsWith(longSystem));
+  assert.ok(system.content.length<=32768);
+  assert.match(system.content,/当前身体与食物/);
+  assert.equal(user.content[0].text,caption);
+  const dataUrl=user.content[1].image_url.url;
+  assert.ok(dataUrl.startsWith('data:image/png;base64,'));
+  assert.ok(Buffer.from(dataUrl.split(',')[1],'base64').equals(image));
+});
 
 test('desktop shows a declared direct answer before generation finishes and retracts a stale preview',async()=>{
   const f=fixture();let rounds=0,finish;

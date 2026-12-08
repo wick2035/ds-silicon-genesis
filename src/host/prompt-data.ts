@@ -1,3 +1,11 @@
+export const MODEL_INPUT_CHAR_LIMIT=32768;
+
+/** Admit complete prompt sections in priority order, reserving room for live facts. */
+export function appendPromptSections(system:string, sections:string[], limit=MODEL_INPUT_CHAR_LIMIT):string {
+  for(const section of sections)if(system.length+section.length<=limit)system+=section;
+  return system;
+}
+
 /** Bounded JSON for optional historical context; never cut serialized JSON. */
 export function promptData(value:unknown,limit:number,options:{arrayOrder?:'first'|'last';arrayLimit?:number}={}):string {
   let stringLimit=600,arrayLimit=options.arrayLimit??8;

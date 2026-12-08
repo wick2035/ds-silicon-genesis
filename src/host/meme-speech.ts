@@ -39,6 +39,13 @@ export function withMemeSpeech(model:{stream(input:any):AsyncIterable<any>},sour
     if(!options.embodied){yield* model.stream(options);return;}
     let pool=await source(options.embodied.petId,options.memeMode==='whisper'?'whisper':'chat');
     if(options.memeImage)pool=pool.filter(m=>m.name===options.memeImage);
+    let catalogChars=2;
+    pool=pool.filter(meme=>{
+      const chars=JSON.stringify(meme).length+1;
+      if(catalogChars+chars>2400)return false;
+      catalogChars+=chars;
+      return true;
+    });
     const system=options.system+memePrompt(pool,options.memeImage);
     let pending='',selected:string|undefined;
     for await(const part of model.stream({...options,system})){

@@ -1,5 +1,6 @@
 import {CognitiveError} from '../cognition/diagnostics.js';
 import { convertMessages, type ImageResolver } from './model-messages.js';
+import {MODEL_INPUT_CHAR_LIMIT} from './prompt-data.js';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 
@@ -15,7 +16,6 @@ type StreamOptions = {provider:string; model:string; system?:string; messages:un
 export interface ModelBudget { reserve(provider:string, model:string, signal:AbortSignal): Promise<(outcome?:'completed'|'failed'|'not-sent') => void | Promise<void>> }
 export interface ModelFacadeOptions { leaseSignal:AbortSignal; budget:ModelBudget; resolveImage?:ImageResolver; timeoutMs?:number; persist?:(config:ImportedModelConfig)=>Promise<void> }
 const quiet = {debug() {}, info() {}, warn() {}, error() {}};
-const limit = 32768;
 class ModelResultError extends Error {}
 function fail(message: string): never { throw new Error(message); }
 function validProvider(p: Provider): boolean {
@@ -45,7 +45,7 @@ export function createModelFacade(config: ImportedModelConfig, options: ModelFac
       if (o.signal && typeof o.signal.addEventListener !== 'function') return fail('取消信号无效');
       const system=o.system ?? '';
       if (typeof system !== 'string' || !Array.isArray(o.messages)) return fail('模型输入无效');
-      if(system.length>limit)throw new CognitiveError('context_overflow','模型输入超过限制');
+      if(system.length>MODEL_INPUT_CHAR_LIMIT)throw new CognitiveError('context_overflow','模型输入超过限制');
       if (o.maxTokens !== undefined && (!Number.isInteger(o.maxTokens) || o.maxTokens < 1 || o.maxTokens > 8192)) return fail('模型输出限制无效');
       if (o.temperature !== undefined && (!Number.isFinite(o.temperature) || o.temperature < 0 || o.temperature > 2)) return fail('模型温度无效');
       const timeoutMs=settings.timeoutMs, maxTokens=Math.min(o.maxTokens??settings.maxTokens,settings.maxTokens);

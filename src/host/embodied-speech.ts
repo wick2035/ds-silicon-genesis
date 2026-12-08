@@ -9,7 +9,7 @@ import {FARM_WEATHER_AWARENESS,farmFacts,farmVisit} from './farm.js';
 import {COMPANION_PERSONALITY,TIME_AWARENESS,riceMotivation} from './companion-personality.js';
 import {createHash} from 'node:crypto';
 import {selfModelContext,STABLE_PERSONALITY} from './self-model-context.js';
-import {promptData} from './prompt-data.js';
+import {appendPromptSections,MODEL_INPUT_CHAR_LIMIT,promptData} from './prompt-data.js';
 import {actionCatalog,validateActionParameters} from './action-parameters.js';
 import {conversationContext,worksiteFacts} from './conversation-context.js';
 import {recentOperationFeedback} from './operation-feedback.js';
@@ -167,12 +167,12 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
     const system=options.system+'\n'+personality+'\n'+EXPERIENCE_RULE+'\n每次开口前，结合自己的感受、目标、刚才爸爸的操作和真实结果，判断此刻需不需要工具；可以只说话或安静，不必为了使用工具而行动。需要吃饭、喝水、睡觉、走动、学习或搬砖时调用工具，不能用台词冒充行动。失败后自己决定换办法、休息或向爸爸商量；条件未变不要重复失败的动作。感受和判断属于你，操作归因只依据真实来源，不知道是谁造成的就不要认定。通过真实结果理解自己喜欢什么、身体能做什么，不宣称凭空获得意识。每次工具返回后，由你继续决定调用下一项工具还是回答；例如买饭成功只代表饭已入库，你可以根据新库存中 status=available 的 id 再决定吃饭；unconfirmed 是旧碗结果未明，不选择它，吃饭必须等待自己的实际回执。无需让爸爸再发一条消息推动下一步，也不强制你购买后一定吃。工具后的回复针对结果自然地说，未知结果不能说完成。需要工具时先调用，工具调用之前不要输出面向对方的回答。';
     const liveWorkFor=(envelope:CanonicalEnvelope)=>'\n当前工作账本（优先于旧发言和进出记录）：'+JSON.stringify(worksiteFacts(envelope))+'。taskCompleted=true 表示整份工作已经搬完；unpaid 仅表示等待结薪，不能说没搬完。completedTripsThisVisit=0 或 inside=false 只说明本次进场或此刻位置，不会抹掉 completedTotal。remainingPay 是尚欠工钱，不等于还要搬的趟数。inside 表示现在是否已经在工地；工作申请失败或未取得动作回执不等于没有进场。';
     // Event IDs are used by storage and invalidation, not by any speech tool.
-    const updatesFor=(envelope:CanonicalEnvelope)=>'\n已经实时发生的操作与结果（按发生时间排列，结果仅在确认后出现）：'+JSON.stringify(recentOperationFeedback(envelope).map(({eventId,...item})=>item));
+    const updatesFor=(envelope:CanonicalEnvelope)=>'\n已经实时发生的操作与结果（按发生时间排列，结果仅在确认后出现）：'+promptData(recentOperationFeedback(envelope).map(({eventId,...item})=>item),2400,{arrayLimit:12});
     const timeFor=(envelope:CanonicalEnvelope)=>{
-      if(speech.privateTime===false)return '';
+      if(speech.privateTime===false)return {clock:'',timeline:''};
       const time=temporalContext(envelope,Date.now(),speech.contextExcludeIds??speech.sourceIds);
-      return '\n'+TEMPORAL_RULES+'\n当前时间与睡眠时间：'+JSON.stringify({clock:time.clock,lastConfirmedWake:time.lastConfirmedWake,lastRestBeforeWake:time.lastRestBeforeWake,lastRestDurationSeconds:time.lastRestDurationSeconds})+
-        '\n近期行为时间线：'+promptData({actions:time.recentConfirmedActions,events:time.recentEvents},4000);
+      return {clock:'\n'+TEMPORAL_RULES+'\n当前时间与睡眠时间：'+JSON.stringify({clock:time.clock,lastConfirmedWake:time.lastConfirmedWake,lastRestBeforeWake:time.lastRestBeforeWake,lastRestDurationSeconds:time.lastRestDurationSeconds}),
+        timeline:'\n近期行为时间线：'+promptData({actions:time.recentConfirmedActions,events:time.recentEvents},4000)};
     };
     const seen=new Set<string>();let uncertainBody=false,staleRetries=0,firstDecision=true;
     for(let round=0;round<5;round++){
@@ -188,15 +188,22 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
         '解释已发生的农活时，以完成回执为准；已有水稻时，不能再次播种。对方只问状态时，就按实况回答。'+
         (enterFarm?'想先进稻田看看或等爸爸教时，调用 enter_farm。inside 为 true 就已经在田边。':'')+
         '只想先买几束时用 farm.buy-seeds，传当前 seeds.stock、unitCharge=seeds.charge 和本次 count，最多买当前能负担的一季缺口。分次购买可一直存到播种。决定立刻播种、浇水、施肥或收割时才调用 act 的 farm.tend，operation 用实况给出的值；播种缺种子时须决定是否接受 seedPurchase 报价，接受时原样传入。根据进场确认和农活回执说实际结果。':'';
-      const momentContext=canPublishMoment?'\n说说实况：'+JSON.stringify({...momentPublication(decision.envelope.life),emotions:decision.envelope.humanity.emotions??null})+'\n'+MOMENT_WRITING_RULE+'\n爸爸让你现在写或发说说、且你决定分享时，在本轮调用 publish_moment，写入成功后再告诉他结果，不用口头承诺代替。只讨论说说时可以不发布。没有可分享的经历或发布间隔未满时如实说明。':'';
-      const liveSystem=system+'\n此刻实况：'+promptData(currentContext,1600)+'\n近期真实经历：'+promptData(recentExperiences,800)+timeFor(decision.envelope)+liveWorkFor(decision.envelope)+updatesFor(decision.envelope)+liveFarm+momentContext+'\n当前身体与食物（优先于旧对话和历史摘要）：'+JSON.stringify(liveFoodFor(decision.envelope));
+      const momentContext=canPublishMoment?'\n说说实况：'+promptData({...momentPublication(decision.envelope.life),emotions:decision.envelope.humanity.emotions??null},3800)+'\n'+MOMENT_WRITING_RULE+'\n爸爸让你现在写或发说说、且你决定分享时，在本轮调用 publish_moment，写入成功后再告诉他结果，不用口头承诺代替。只讨论说说时可以不发布。没有可分享的经历或发布间隔未满时如实说明。':'';
       const directPrefix='[直答]';
       const replyProtocol=options.desktopStream?'\n可以直接回答时，正文以 [直答] 开头，随后直接说给爸爸听。这个前缀表示你的话可以立即显示。本轮还需要感知或行动时先调用工具，不要加前缀或提前声称结果。':'';
+      const time=timeFor(decision.envelope);
+      const liveBody='\n当前身体与食物（优先于旧对话和历史摘要）：'+JSON.stringify(liveFoodFor(decision.envelope));
+      const requiredSystem=system+time.clock+liveWorkFor(decision.envelope)+liveFarm;
+      const liveSystem=appendPromptSections(requiredSystem,[
+        '\n此刻实况：'+promptData(currentContext,1600),
+        updatesFor(decision.envelope),momentContext,time.timeline,
+        '\n近期真实经历：'+promptData(recentExperiences,800),
+      ],MODEL_INPUT_CHAR_LIMIT-liveBody.length-replyProtocol.length)+liveBody+replyProtocol;
       let text='',streamed=false;
       const calls=new Map<number,{id:string;name:string;arguments:string}>();
       const tools=ordinaryTools??toolsFor(allowed.filter(type=>!foodDecisionBlock(decision.envelope,type)))
         .filter(tool=>tool.name==='act'||tool.name==='sense_self');
-      for await(const part of model.stream({...options,embodied:undefined,embodiedSnapshot:undefined,signal,system:liveSystem+replyProtocol,messages,tools:round<4?tools:undefined})){
+      for await(const part of model.stream({...options,embodied:undefined,embodiedSnapshot:undefined,signal,system:liveSystem,messages,tools:round<4?tools:undefined})){
         if(part.type==='usage')yield part;
         if(part.type==='text'){
           const delta=part.text??'';
