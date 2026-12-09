@@ -90,8 +90,12 @@ test('long group history still reaches the model with valid JSON, live facts and
       const id=`group-${i}-${n}-`+'id'.repeat(50);ids.push(id);
       f.current.life.events.push({eventId:id,type:'social.message',source:'qq',actorId:'friend',occurredAt:at,payload:{scene:'group',groupId:'g',text:'群友讨论天气'.repeat(30)}});
     }
-    f.current.life.events.push({eventId:'request-'+i,type:'conversation.user',source:'qq-group',occurredAt:at,payload:{groupId:'g',sourceIds:ids}},
-      {eventId:'reply-'+i,type:'conversation.assistant',source:'qq-group',occurredAt:at,causationId:'request-'+i,payload:{groupId:'g',text:'今天天气不错'.repeat(40)}});
+    const answer='今天天气不错'.repeat(40),actionId='send-'+i,receiptId='receipt-'+i;
+    f.current.life.events.push({eventId:'request-'+i,type:'conversation.user',source:'qq-group',occurredAt:at,causationId:ids[0],payload:{groupId:'g',sourceIds:ids}},
+      {eventId:'reply-'+i,type:'conversation.assistant',source:'qq-group',occurredAt:at,causationId:'request-'+i,payload:{groupId:'g',text:answer}},
+      {eventId:'delivery-'+i,type:'action.receipt',source:'outbox',occurredAt:at,causationId:receiptId,payload:{actionId}});
+    f.current.life.actions.push({id:actionId,actionType:'qq.send',sourceIds:[ids[0]],status:'COMPLETED',receiptId,parameters:{scene:'group',content:answer}});
+    f.current.life.receipts.push({receiptId,actionId,status:'COMPLETED',details:{kind:'qq.send',messageId:'sent-'+i}});
   }
   assert.ok(JSON.stringify(conversationContext(f.current.life,f.current)).length>32768);
   const before=structuredClone(f.current.life.events);let calls=0;
@@ -103,7 +107,7 @@ test('long group history still reaches the model with valid JSON, live facts and
     assert.equal(input.task,'爸爸刚刚给你喝水');assert.equal(input.recentPhysical.at(-1).payload.action,'water');
     const group=input.currentLife.companion.groupActivity.at(-1);
     assert.equal(group.channel,'qq-group');assert.equal(group.heard.at(-1).actorId,'friend');
-    assert.equal(group.delivery,'发送尚未确认');assert.equal(group.sourceIds,undefined);
+    assert.equal(group.delivery,'已确认发送');assert.equal(group.sourceIds,undefined);
     yield {type:'text',text:'喝到啦，谢谢爸爸。'};
   }};
   const forbidden=async()=>{throw Error('unexpected action');};

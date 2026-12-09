@@ -256,7 +256,7 @@ export async function main():Promise<void> {
     const initialIndexState=await store.loadEnvelope(petId);if(initialIndexState){scheduleMemory(initialIndexState);worksiteReviews.observe(initialIndexState);}
     const waitForWorksiteStep=createWorksiteChatWait(store,[unitOfWork,dispatcher]);
     const resumeWorkAfterChat=(id:string)=>{void store.loadEnvelope(id).then(current=>{const pet=current?.legacy as any;if(pet?.worksite?.inside&&(pet.worksite.workState!=='stopped'||pet.worksite.forced===true)&&pet.labor?.contracts?.some((c:any)=>['working','queued'].includes(c.status)&&c.done<c.trips))worksiteWake(id);}).catch(()=>{});};
-    const retrieval=new CanonicalMemoryRetrieval(lease,desktopIdle,reranker,memoryIndex,embedding), chat=new CanonicalChat(store,lease,unitOfWork,budget,model,(id,q,snapshot,signal,desktop,diagnostics)=>retrieval.searchSnapshot(snapshot,q,12,{signal,desktop,diagnostics}),(id,key,input)=>domain.laborAction(id,key,input),service,id=>worksiteWake(id),grounding,waitForWorksiteStep,resumeWorkAfterChat,moveScene);
+    const retrieval=new CanonicalMemoryRetrieval(lease,desktopIdle,reranker,memoryIndex,embedding), chat=new CanonicalChat(store,lease,unitOfWork,budget,model,(id,q,snapshot,signal,desktop,diagnostics,options)=>retrieval.searchSnapshot(snapshot,q,12,{signal,desktop,diagnostics,...options}),(id,key,input)=>domain.laborAction(id,key,input),service,id=>worksiteWake(id),grounding,waitForWorksiteStep,resumeWorkAfterChat,moveScene);
     observeCommits(state=>chat.observeBody(state));
     let requestShutdown=()=>{};
     let companionManagement:ReturnType<typeof createCompanionManagement>;

@@ -4,6 +4,7 @@ import { createHash,randomUUID } from 'node:crypto';
 import {groupChatBlocked,groupMessageAllowed,assertGroupReplyAllowed} from './qq-group-access.js';
 import {groupSleeping,deferSleepingMessages,trustedGroupMessages,sleepReplyAnchor} from './qq-sleep.js';
 import {boundGroupId,groupProactiveState,assertGroupOpportunity,GROUP_OPENER_PRICE} from './qq-group-proactive-policy.js';
+import {groupOpenerHistory} from './group-conversation-context.js';
 import {groupActorId,rememberGroupMember,resolveGroupMember,mentionAvailable,rawMentionMarkup,type GroupMention} from './qq-mentions.js';
 import { redactDadNames } from '../../vendor/pet-plugins/behavior/memory-privacy.mjs';
 import { recordSocialMessage, validateProposal } from '../kernel/index.js';
@@ -269,8 +270,7 @@ export class CanonicalQQ {
       if(!groupProactiveState(draft,now).ready||!Number.isFinite((draft.legacy as Obj).wallet?.balance)||(draft.legacy as Obj).wallet.balance<GROUP_OPENER_PRICE)return {value:null};
       const id='group-opportunity:'+randomUUID(),at=new Date(now).toISOString();
       qq.groupProactive.lastAttemptAt=now;qq.groupProactive.lastAttemptId=id;
-      const contextSourceIds=draft.life.events.filter(e=>!Object.hasOwn(draft.life.invalidSources,e.eventId)&&(e.payload as Obj)?.groupId===groupId&&(e.type==='social.message'&&e.source==='qq'||e.type==='conversation.assistant'&&e.source==='qq-group')).slice(-8).map(e=>e.eventId);
-      contextSourceIds.push(...recentPrivateActivity(draft.life).map(e=>e.eventId));
+      const contextSourceIds=[...new Set([...groupOpenerHistory(draft.life,groupId,now),...recentPrivateActivity(draft.life,now)].flatMap(e=>e.sourceIds))];
       draft.life.events.push({eventId:id,petId,type:'social.group-opportunity',source:'qq-group',occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload:{groupId,price:GROUP_OPENER_PRICE,contextSourceIds}});
       return {value:structuredClone(draft)};
     });

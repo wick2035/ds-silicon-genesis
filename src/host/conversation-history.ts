@@ -14,7 +14,7 @@ export function privateConversationHistory(state:RecordState, excludeIds:string[
   const live=(id:string)=>byId.has(id)&&!Object.hasOwn(state.invalidSources,id);
   const liveSource=(id:string)=>live(id)||memories.has(id)&&!Object.hasOwn(state.invalidSources,id);
   const started=(at:string)=>Date.parse(at)<=now;
-  const ledger=conversationEvidence({...state,actions:state.actions??[],receipts:state.receipts??[],memories:state.memories??[]});
+  const ledger=conversationEvidence({...state,actions:state.actions??[],receipts:state.receipts??[]});
   const events=state.events.filter(e=>isOwnerPrivateConversation(e)&&started(e.occurredAt)&&!excluded.has(e.eventId)&&live(e.eventId)&&
     (!e.causationId||live(e.causationId))&&
     (e.type!=='conversation.assistant'||e.source!=='qq-c2c'||!!ledger.evidence(e))&&
@@ -28,22 +28,27 @@ export function privateConversationHistory(state:RecordState, excludeIds:string[
     .sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt)).slice(-limit)
     .map(e=>{
       const {speaker,provenance}=speechIdentity(e);
-      return {eventId:e.eventId,at:e.occurredAt,role:e.type==='conversation.user'?'user' as const:'assistant' as const,
+      const receipt=e.source==='qq-c2c'&&e.type==='conversation.assistant'?ledger.evidence(e)?.receipt:undefined;
+      const sourceIds=[e.eventId,...(receipt?[receipt.eventId]:[])];
+      return {eventId:e.eventId,sourceIds,at:e.occurredAt,role:e.type==='conversation.user'?'user' as const:'assistant' as const,
         source:e.source,causationId:e.causationId,speaker,provenance,content:String((e.payload as any).text).slice(0,600)};
     });
 }
 
 /** Select by user turn before interleaving its replies. Reactions get their own budget. */
-export function privateChatContext(state:RecordState,excludeIds:string[],now=Date.now()) {
+export function privateChatContext(state:RecordState,excludeIds:string[],now=Date.now(),speaker?:string) {
   const history=privateConversationHistory(state,excludeIds,Infinity,now);
   const users=history.filter(e=>e.role==='user');
   const userIds=new Set(state.events.filter(e=>e.type==='conversation.user').map(e=>e.eventId));
-  const selectedIds=new Set(users.slice(-8).map(e=>e.eventId));
+  const currentUsers=speaker?users.filter(e=>e.speaker===speaker):users;
+  const selectedIds=new Set(currentUsers.slice(-8).map(e=>e.eventId));
   const dialogue=history.filter(e=>selectedIds.has(e.eventId)||(e.role==='assistant'&&e.causationId&&selectedIds.has(e.causationId)));
   const reactions=history.filter(e=>e.role==='assistant'&&(!e.causationId||!userIds.has(e.causationId))).slice(-2);
   const repliedTo=new Set(dialogue.flatMap(e=>e.role==='assistant'&&e.causationId?[e.causationId]:[]));
-  const latestComplete=users.filter(e=>repliedTo.has(e.eventId)&&now-Date.parse(e.at)<=86400000).at(-1);
-  return {dialogue,reactions,latestComplete};
+  const lastUser=users.at(-1);
+  const speakerChanged=!!(speaker&&lastUser&&lastUser.speaker!==speaker);
+  const latestComplete=speakerChanged?undefined:currentUsers.filter(e=>repliedTo.has(e.eventId)&&now-Date.parse(e.at)<=86400000).at(-1);
+  return {dialogue,reactions,latestComplete,speakerChanged};
 }
 
 /** Remove the internal prefix emitted by some older replies, including during streaming. */

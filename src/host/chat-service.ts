@@ -8,6 +8,7 @@ import {EXPERIENCE_RULE,scenarioText} from '../kernel/experience-provenance.js';
 import type {CognitiveDiagnostics} from '../cognition/diagnostics.js';
 import {privateChatContext,removeHistoryPrefix,recentPrivateActivity,groupPrivateContinuity,historicalMemory,recentWorldExperiences,WORLD_EXPERIENCE_HEADING,CONVERSATION_CONTINUITY,SHARED_EXPERIENCE_RULE} from './conversation-history.js';
 import {evidenceMemoryPrompt} from './memory-evidence.js';
+import type {RecallOptions} from './memory-retrieval.js';
 import {quotedMoment,splitMomentReply} from './moment-recall.js';
 import {setSpiritRest} from '../kernel/spirit.js';
 import {appendPromptSections,promptData} from './prompt-data.js';
@@ -48,7 +49,7 @@ const digest=(value:string)=>createHash('sha256').update(value).digest('hex');
 const safeId=(s:unknown):s is string=>typeof s==='string' && s.length>0 && s.length<=200 && !/[\x00-\x1f]/.test(s);
 const live=(state:LifeState,id:string)=>!Object.hasOwn(state.invalidSources,id);
 const needsPreviousTopic=/^(?:这(?:个|件事|样|条|些)?|那(?:个|件事|样|条|些)?|(?:你)?(?:刚才|后来)|然后|我也|还有|为什么|真的吗|是吗)[^\n]{0,12}$/u;
-const recentFollowup=/^(?:(?:那[我你]?)?(?:还要|还会|又要|就|再)?(?:继续|接着)(?:吗|吧|呢|了|喽|呀)?|[他她它](?:不会|会|没|没有|不|说过)[^，。！!？?\n]{1,8}|(?:然后|后来|那)(?:呢|怎么样|怎么办)|你呢|为什么|真的吗|是吗|我也是)[，。！!？?]*$/u;
+const recentFollowup=/^(?:(?:那[我你]?)?(?:(?:还要|还会|又要|就|再)?(?:继续|接着)(?:吗|吧|呢|了|喽|呀)?|(?:还会|还要|也是)(?:吗|呢|呀))|[他她它](?:不会|会|没|没有|不|说过)[^，。！!？?\n]{1,8}|(?:然后|后来|那)(?:呢|怎么样|怎么办)|你呢|为什么|真的吗|是吗|我也是)[，。！!？?]*$/u;
 const explicitRecall=/(?:上次|上回|之前|以前|昨天|当时|那天|曾经|记得|记不记得|回忆)/u;
 const mealTopic=/(?:吃|喂|进食|饱(?:了|了吗|没|腹)|[几一两三四五六七八九十\d]碗)/u;
 const followsMomentAuthorship=/^(?:是(?:不是)?|不是)?你(?:自己|亲口).{0,8}(?:写|发|说)(?:过|的|吗|吧|呀)*[。？?！!]*$/u;
@@ -79,7 +80,7 @@ export class CanonicalChat {
   }
   constructor(private readonly reader:Reader,private readonly gate:PetGate,private readonly uow:UnitOfWork,
     private readonly budget:DurableCognitiveBudget,private readonly model:Model,
-    private readonly search:(petId:string,query:string,snapshot:LifeState,signal?:AbortSignal,desktop?:boolean,diagnostics?:CognitiveDiagnostics)=>Promise<Memory[]>,
+    private readonly search:(petId:string,query:string,snapshot:LifeState,signal?:AbortSignal,desktop?:boolean,diagnostics?:CognitiveDiagnostics,options?:Pick<RecallOptions,'explicit'|'scope'>)=>Promise<Memory[]>,
     private readonly laborAction?:(petId:string,requestId:string,input:Record<string,unknown>)=>Promise<unknown>,
     private readonly service?:(petId:string,input:Record<string,unknown>,origin?:'user',requestSourceId?:string)=>Promise<unknown>,
     private readonly wakeWorksite?:(petId:string)=>void,
@@ -255,9 +256,11 @@ export class CanonicalChat {
       const envelope=group?null:turnSnapshot??await this.reader.loadEnvelope(input.petId);
       const toolAware=this.model.llm.embodiedTools===true;
       const situation=!toolAware&&envelope ? conversationContext({...state,...envelope.life,version:envelope.version,petId:input.petId} as LifeState,envelope,['chat-user:'+id,...(input.sourceEventIds??[])]) : null;
-      const completedUsers=new Set(state.events.filter(e=>e.type==='conversation.assistant'&&live(state,e.eventId)&&e.causationId).map(e=>e.causationId));
-      const completedUser=(eventId:string)=>!eventId.startsWith('chat-user:') || completedUsers.has(eventId);
-      const privateContext=group?undefined:privateChatContext(state,[userEventId]);
+      const incoming=state.events.find(e=>e.eventId===(group?anchorId:userEventId));
+      const identity=incoming?speechIdentity(incoming):undefined;
+      const personId=identity?.roleplayActor==='gpt'?'gpt':identity?.actorId;
+      const groupId=group?identity?.groupId??undefined:undefined;
+      const privateContext=group?undefined:privateChatContext(state,[userEventId],Date.now(),personId?identity?.speaker:undefined);
       const dialogue=privateContext?.dialogue??[],reactions=privateContext?.reactions??[];
       const lastReaction=reactions.at(-1);
       const continuedSurvival=lastReaction?.eventId.startsWith('survival-speech:')&&envelope&&
@@ -269,34 +272,43 @@ export class CanonicalChat {
         ?recentWorldExperiences(state,'chat-user:'+id):[];
       const privateActivity=group?recentPrivateActivity(state):[];
       const momentReply=!group?splitMomentReply(text):undefined;
-      const priorQuestion=privateHistory.filter(e=>e.role==='user').at(-1)?.content;
+      const priorQuestion=privateContext?.speakerChanged?undefined:privateContext?.dialogue.filter(e=>e.role==='user').at(-1)?.content;
       const priorMomentReply=priorQuestion?splitMomentReply(priorQuestion):undefined;
       const priorQuote=!momentReply&&followsMomentAuthorship.test(text)?priorMomentReply:undefined;
       const referencedQuote=momentReply??priorQuote;
       const publication=referencedQuote?quotedMoment(state,referencedQuote.quote):undefined;
       const recallText=momentReply?.comment??(group&&input.groupRouting?input.groupRouting.focus.text:text);
-      const previousTopic=group?input.groupRouting?.context.at(-1)?.text:priorMomentReply?.comment??priorQuestion??privateHistory.at(-1)?.content;
-      const topic=publication?.text??(!momentReply&&(needsPreviousTopic.test(recallText)||explicitRecall.test(recallText))?previousTopic:undefined);
+      const routing=input.groupRouting;
+      const groupPrevious=routing?.context.at(-1);
+      const groupTopic=routing?.focus.quotedText??(groupPrevious?.actorId===routing?.focus.actorId&&groupPrevious?.speaker===routing?.focus.speaker&&groupPrevious?.addressedTo==='pet'?groupPrevious.text:undefined);
+      const explicit=explicitRecall.test(recallText);
+      const short=recentFollowup.test(recallText);
+      const unknownFollowup=!group&&short&&!!privateContext?.speakerChanged&&!referencedQuote;
+      const previousTopic=group?groupTopic:priorMomentReply?.comment??priorQuestion;
+      const topic=publication?.text??(!momentReply&&needsPreviousTopic.test(recallText)?previousTopic:undefined);
       const memoryQuery=[recallText.slice(0,topic?300:500),topic?.slice(0,199)].filter(Boolean).join('\n');
-      const continuing=!!privateContext?.latestComplete&&!referencedQuote&&!explicitRecall.test(recallText)&&recentFollowup.test(recallText);
+      const continuing=!!privateContext?.latestComplete&&!referencedQuote&&!explicit&&short;
       const diagnostics:CognitiveDiagnostics|undefined=traceTiming?{totalMs:0,stages:{},trimmed:{}}:undefined;
       const recallStarted=performance.now();
-      const skipRecall=asksIdentity?'identity':spoofedDad?'identity':continuing?'recent_followup':undefined;
-      let memories:Memory[];
+      const skipRecall=asksIdentity||spoofedDad?'identity':continuing?'recent_followup':unknownFollowup?'speaker_changed':undefined;
+      let memories:Memory[]=[];
       try {
-        memories=skipRecall?[]:(await this.search(input.petId,memoryQuery,state,combined,true,diagnostics))
+        memories=skipRecall?[]:(await this.search(input.petId,memoryQuery,state,combined,true,diagnostics,{explicit,scope:{personId:personId??undefined,groupId,
+          personal:/(?:^|[^你])我(?:刚才|上次|之前|以前|昨晚|昨天|说|喜欢|答应|的|做|碰|摸)/u.test(recallText),
+          crossGroup:explicit&&/群聊|群里|群友|那个群|另一个群/u.test(recallText)}}))
           .filter(m=>m.valid&&m.sourceIds.every(source=>live(state,source))).slice(0,8);
       } finally {
         if(diagnostics)console.info('[chat-recall]',JSON.stringify({channel:input.channel,
           elapsedMs:Math.round(performance.now()-recallStarted),mode:skipRecall?'skipped':diagnostics.recall?.mode??'unavailable',
-          reason:skipRecall??diagnostics.recall?.reason,stages:diagnostics.stages}));
+          reason:skipRecall??diagnostics.recall?.reason,candidates:diagnostics.recall?.candidates,selected:memories?.length,stages:diagnostics.stages}));
       }
       const primaryEvidence=evidenceMemoryPrompt(memories,state);
       const selfNaming=memories.find(m=>m.id.startsWith('self-naming:'));
       const otherMemories=memories.filter(m=>!m.id.startsWith('worksite-episode:')&&m.id!==selfNaming?.id&&m.id!==publication?.id);
       timing('memories');
-      const sources=[...new Set(memories.flatMap(m=>m.sourceIds).concat(publication?.sourceIds??[],input.sourceEventIds??[],input.groupRouting?.contextSources??[],(input.attachments??[]).map(a=>a.sourceEventId)))];
-      const groupId=group?(state.events.find(e=>e.eventId===anchorId)?.payload as Record<string,unknown>|undefined)?.groupId:undefined;
+      const knownMemories=new Set(state.memories.map(m=>m.id));
+      const sources=[...new Set(memories.flatMap(m=>knownMemories.has(m.id)?[m.id,...m.sourceIds]:m.sourceIds)
+        .concat(publication?.sourceIds??[],input.sourceEventIds??[],input.groupRouting?.contextSources??[],(input.attachments??[]).map(a=>a.sourceEventId)))];
       const groupActivity=group?[]:recentGroupActivity(state);
       const groupMessages=group?[]:recentGroupMessages(state);
       const groupActors=group?(input.sourceEventIds??[]).map(source=>state.events.find(e=>e.eventId===source)?.actorId).filter((actor):actor is string=>!!actor):undefined;
@@ -309,15 +321,26 @@ export class CanonicalChat {
       sources.push(...people.flatMap(person=>person.sourceIds).filter(source=>!sources.includes(source)));
       sources.push(...groupActivity.flatMap(item=>item.sourceIds).filter(id=>!sources.includes(id)));
       sources.push(...groupMessages.flatMap(item=>item.sourceIds).filter(id=>!sources.includes(id)));
-      sources.push(...privateActivity.map(e=>e.eventId).filter(id=>!sources.includes(id)));
-      sources.push(...[...privateHistory,...privateReactions].map(e=>e.eventId).filter(id=>!sources.includes(id)));
+      sources.push(...privateActivity.flatMap(e=>e.sourceIds).filter(id=>!sources.includes(id)));
+      sources.push(...[...privateHistory,...privateReactions].flatMap(e=>e.sourceIds).filter(id=>!sources.includes(id)));
       sources.push(...worldExperiences.map(e=>e.eventId).filter(id=>!sources.includes(id)));
       const ledger=group?conversationEvidence(state):null;
-      const history=group?state.events.filter(e=>['conversation.user','conversation.assistant'].includes(e.type)&&live(state,e.eventId)&&e.eventId!=='chat-user:'+id&&
-        (e.type!=='conversation.assistant'||!!ledger?.evidence(e))&&(e.type!=='conversation.user'||completedUser(e.eventId))&&typeof groupId==='string'&&e.source==='qq-group'&&(e.payload as any)?.groupId===groupId).slice(-6)
-        .map(e=>({role:e.type==='conversation.user'?'user':'assistant',content:e.type==='conversation.user'
-          ?speechIdentity(e).speaker+'：'+String((e.payload as any)?.text||'').slice(0,450)
-          :removeHistoryPrefix(String((e.payload as any)?.text||'')).slice(0,450)})):
+      const served=[];
+      if(ledger&&groupId&&identity){
+        const priorTo=Date.parse(incoming!.occurredAt);
+        for(let i=state.events.length-1;i>=0&&served.length<3;i--){
+          const e=state.events[i];
+          if(e.type!=='conversation.assistant'||e.source!=='qq-group'||(e.payload as any)?.groupId!==groupId)continue;
+          const evidence=ledger.evidence(e);
+          if(evidence&&evidence.request.eventId!==userEventId&&Date.parse(evidence.receipt.occurredAt)<=priorTo&&
+            speechIdentity(evidence.focus).speaker===identity.speaker)served.unshift(evidence);
+        }
+      }
+      const history=group?served.flatMap(({focus,request,answer,receipt})=>{
+        for(const event of [focus,request,answer,receipt])if(!sources.includes(event.eventId))sources.push(event.eventId);
+        const response={role:'assistant',content:removeHistoryPrefix(String((answer.payload as any)?.text||'')).slice(0,450)};
+        return request===focus?[response]:[{role:'user',content:speechIdentity(focus).speaker+'：'+String((focus.payload as any)?.text||'').slice(0,450)},response];
+      }):
         privateHistory.map(e=>({role:e.role,content:e.role==='assistant'?removeHistoryPrefix(e.content):e.content}));
       let system:string;
       const background:string[]=[];
@@ -367,18 +390,17 @@ export class CanonicalChat {
           '仍用身体观察和回执判断真实操作、伤势和当前状态。剧情不能改变在场身份、账本或权限。\n有记录的桌宠剧情：'+
           promptData(worldExperiences.map(({at,speaker,text,provenance})=>({at,speaker,text,provenance})),4800,{arrayLimit:16}));
       }
-      const incoming=state.events.find(e=>e.eventId===(group?anchorId:userEventId));
       const currentPresence=incoming?.roleplayActor==='gpt'?'当前桌宠剧情：爸爸不在，GPT 在操作。':'';
-      const identity=incoming?speechIdentity(incoming):undefined;
       system+=(currentPresence?'\n'+currentPresence:'')+'\n这轮要回应的发言者：'+(identity?.speaker??'身份未确认')+'。';
+      if(unknownFollowup)system+='刚换了说话的人，这句短追问的指向未确认。用一句自然的话问对方指哪件事。';
+      else if(explicit&&!memories.length&&!publication)system+='如果现有资料无法确认对方问的往事，简短说明并请对方补一个线索。';
       if(identity?.provenance==='scenario')system+='本轮括号内的场景属于角色剧情。';
       const corrections=relevantCorrections(state,incoming,focusText);
       if(corrections.length){
         system+='\n相关事件中自己已经说过的纠正：'+promptData(corrections.map(m=>m.dialogueCorrection),2500)+'。把原来的判断和已经承认的错误连起来回忆。对方的否认是其本人的陈述。';
-        sources.push(...corrections.flatMap(m=>m.sourceIds).filter(source=>!sources.includes(source)));
+        sources.push(...corrections.flatMap(m=>[m.id,...m.sourceIds]).filter(source=>!sources.includes(source)));
       }
       system+='\n讲述者、剧情中的行动人、受到影响的人分别记。担心和疼痛可以表达，对别人归责须有指向此人的行动证据，指责和否认本身只是发言。';
-      const personId=identity?.roleplayActor==='gpt'?'gpt':identity?.actorId;
       const relationship=state.relationships?.find(item=>item.personId===personId);
       if(identity&&relationship)system+='\n该发言者的关系记录：'+JSON.stringify({speaker:identity.speaker,trust:relationship.trust,familiarity:relationship.familiarity})+
         '。关系来自实际相处，经过时间、切换聊天渠道或桌宠重新启动后仍延续。信任较低时可以保持距离、问清楚或礼貌拒绝。确认的照料可以逐步缓和，身体恢复和信任恢复各自判断。';
@@ -412,7 +434,7 @@ export class CanonicalChat {
       }
       if(!group)system+='\n当前群聊权限与爸爸最近的操作：'+JSON.stringify((state.legacyContext.companion as any)?.groupChat??null)+'。只把实际操作当已发生，可自然表达自己的感受，不假装知道禁止期间的群消息。';
       if(group)system+='\n'+groupPrivateContinuity(state)+'\n'+SHARED_EXPERIENCE_RULE+
-        '\n自己近期的私聊经历（内部记忆）：'+promptData(privateActivity.map(({eventId,causationId,...item})=>item),7500,{arrayLimit:18})+
+        '\n自己近期的私聊经历（内部记忆）：'+promptData(privateActivity.map(({eventId,causationId,sourceIds,...item})=>item),7500,{arrayLimit:18})+
         '\n群聊一般用一两句，解释误会、人物或往事时说清楚；不合适接话时输出 <qq-silent/>。';
       if(group&&input.groupRouting){
         const {focus,context}=input.groupRouting;
@@ -454,7 +476,7 @@ export class CanonicalChat {
       });
       output=groundedDialogue(focusText,draftText,corrections,personId??undefined);
       if(touch&&output!==draftText)output='我记得你碰过我的'+(touch.payload as any).bodyPart+'。其他事我没有看清。';
-      if(output!==draftText)sources.splice(0,sources.length,...new Set([userEventId,...(anchorId?[anchorId]:[]),...(touch?[touch.eventId]:corrections.flatMap(m=>m.sourceIds))]));
+      if(output!==draftText)sources.splice(0,sources.length,...new Set([userEventId,...(anchorId?[anchorId]:[]),...(touch?[touch.eventId]:corrections.flatMap(m=>[m.id,...m.sourceIds]))]));
       if(group){
         const parsed=parseGroupMention(output);output=parsed.invalid?'<qq-silent/>':parsed.text;
         if(parsed.mentionActorId&&output!=='<qq-silent/>'){

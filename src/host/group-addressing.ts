@@ -60,6 +60,7 @@ export function groupAddressing(state:CanonicalEnvelope,batch:LifeEvent[]) {
     }
     const addressedTo:Audience=direct.has('pet')?'pet':direct.size?'others':quoteId&&!quoteActor?'unresolved-quote':'unspecified';
     return {eventId:event.eventId,speaker:groupSpeaker(event.actorId,event.roleplayActor),actorId:event.actorId,text,addressedTo,
+      ...(quoted?{quotedText:payload(quoted)?.text?.slice(0,160)}:{}),
       ...(address?.referencedActors?.length?{referencedActors:address.referencedActors}:{}),
       ...(direct.size?{recipients:[...direct].map(describe)}:{}),
       ...(quoteId?{quotedSpeaker:quoted&&groupSpeaker(quoted.actorId,quoted.roleplayActor)==='GPT'?'GPT':quoteActor?describe(quoteActor):'引用对象未确认'}:{})};
@@ -80,6 +81,6 @@ export function groupAddressing(state:CanonicalEnvelope,batch:LifeEvent[]) {
     const quoted=id?byMessageId.get(id):undefined;
     return quoted?[quoted.eventId]:[];
   });
-  return {lines,context:previous.map(({speaker,addressedTo,recipients,text})=>({speaker,addressedTo,recipients,text:text.slice(0,160)})),
+  return {lines,context:previous.map(({actorId,speaker,addressedTo,recipients,text})=>({actorId,speaker,addressedTo,recipients,text:text.slice(0,160)})),
     contextSources:[...new Set(recent.map(event=>event.eventId).concat(quotedSources))]};
 }

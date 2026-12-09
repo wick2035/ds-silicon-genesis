@@ -13,4 +13,8 @@
 
 `npm run build` 后，`node --test tools/memory-associations.test.mjs tools/memory-embedding.test.mjs tools/qq-chat-identity.test.mjs` 验证基本行为。`node tools/memory-benchmark.mjs` 使用合成中文样例调用真实百炼和本地重排（会产生少量费用），可比较词项和混合检索；不能把小样本结果等同于真实对话效果。
 
-同账号的爸爸和 GPT 按消息发生时的在场记录区分。聊天纠正关联原发言、对方的否认和自己的改口，QQ 发言需有成功回执。历史姓名占位保留为未知。离线执行 `node tools/migrate-dialogue-memory.mjs` 可核对待补纠正，附加 `--apply` 写入现库。
+同账号的爸爸和 GPT 按消息发生时的在场记录区分。桌面和 QQ 私聊的纠正可以延续同一个人的对话，群聊按原群和原发言者匹配。纠正引用原发言、否认、改口及 QQ 成功回执。群聊近况只展示已确认送达的回复，旁听消息独立归属于各发言者。历史姓名占位保留为未知。
+
+常规聊天为混合检索分配最多 200 毫秒，明确回忆分配最多 1.2 秒。重排未命中或不可用时，可回退到有直接词项匹配的本地候选。诊断只记录耗时、候选数和降级原因。
+
+执行 `node tools/migrate-dialogue-memory.mjs` 可只读核对待补纠正。附加 `--apply` 需取得写入租约，只有发现可补记录时才会在 `data/backups/` 写入备份并更新现库。

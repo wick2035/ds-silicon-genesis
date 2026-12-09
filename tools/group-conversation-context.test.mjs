@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {recentGroupActivity} from '../dist/host/group-conversation-context.js';
+import {recentGroupActivity,recentGroupMessages} from '../dist/host/group-conversation-context.js';
 import {companionContext} from '../dist/host/companion-personality.js';
 import {conversationEvidence} from '../dist/host/dialogue-evidence.js';
 
@@ -26,9 +26,12 @@ test('group experience retains the companion, group member, channel, and deliver
 });
 
 test('drafts and unknown sends cannot masquerade as delivered speech',()=>{
-  const {state,now}=fixture();state.actions[0].status='PENDING';state.receipts=[];
-  assert.equal(recentGroupActivity(state,now)[0].delivery,'发送尚未确认');
-  state.actions[0].status='FAILED';assert.equal(recentGroupActivity(state,now)[0].delivery,'未发送成功');
+  const {state,now}=fixture();
+  for(const status of ['PENDING','UNKNOWN','FAILED','CANCELLED']){
+    state.actions[0].status=status;
+    assert.deepEqual(recentGroupActivity(state,now),[]);
+    assert.equal(recentGroupMessages(state,now)[0].text,'我喜欢面条');
+  }
 });
 
 test('a merged send is one recalled message with both sources and a verified receipt',()=>{
@@ -53,10 +56,20 @@ test('a merged send is one recalled message with both sources and a verified rec
   assert.equal(ledger.evidence(ledger.byId.get('a')).receipt.eventId,'r-event');
   assert.equal(ledger.evidence(ledger.byId.get('a2')).receipt.eventId,'r-event');
   state.receipts=[];
-  assert.equal(recentGroupActivity(state,now)[0].delivery,'发送尚未确认');
+  assert.deepEqual(recentGroupActivity(state,now),[]);
   assert.equal(conversationEvidence(state).evidence(ledger.byId.get('a')),undefined);
   state.invalidSources.q='deleted';
-  assert.deepEqual(recentGroupActivity(state,now).map(item=>item.text),['也尝一下面条']);
+  assert.deepEqual(recentGroupActivity(state,now),[]);
+});
+
+test('a receipt for a conflicting scene cannot replace the correctly attributed send',()=>{
+  const {state,now}=fixture();
+  state.actions.push({...state.actions[0],id:'other',receiptId:'other-r',parameters:{scene:'c2c',content:'本鱼爱白饭'}});
+  state.receipts.push({receiptId:'other-r',actionId:'other',status:'COMPLETED',details:{kind:'qq.send',messageId:'another'}});
+  state.events.push({...state.events.at(-1),eventId:'other-event',causationId:'other-r',payload:{actionId:'other'}});
+  assert.ok(recentGroupActivity(state,now)[0].sourceIds.includes('r-event'));
+  state.events[0].payload.groupId='other-group';
+  assert.deepEqual(recentGroupActivity(state,now),[]);
 });
 
 test('deleted sources, silent turns, and expired experience are excluded',()=>{

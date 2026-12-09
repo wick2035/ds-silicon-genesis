@@ -39,6 +39,20 @@ test('低相关重排结果不会被当成可用记忆',async()=>{
   assert.deepEqual(await retrieval.searchSnapshot(state,'火星火山',8),[]);
 });
 
+test('精排全部淘汰后只回退到匹配本轮人物和群的关键词证据',async()=>{
+  const at='2026-01-01T00:00:00Z',state=createInitialState('main',at);
+  for(const [id,actorId,groupId,roleplayActor] of [['good','dad','one'],['other','qq-member:a','one'],['other-group','dad','two'],['gpt','dad','one','gpt']]){
+    state.events.push({eventId:id,actorId,roleplayActor,source:'qq',type:'social.message',occurredAt:at,payload:{groupId,scene:'group',text:id+' 的海蓝色鱼缸'}});
+    state.memories.push({id:'memory-'+id,kind:'semantic',content:'海蓝色鱼缸',sourceIds:[id],valid:true,evidenceLevel:'reported',createdAt:at});
+  }
+  const retrieval=new CanonicalMemoryRetrieval({},undefined,{score:async(_q,docs)=>docs.map(()=>.0001)},undefined,{candidates:async(_p,_q,docs)=>docs});
+  const diagnostics={stages:{},trimmed:{}};
+  const results=await retrieval.searchSnapshot(state,'海蓝色鱼缸',8,{diagnostics,scope:{personId:'dad',groupId:'one',personal:true}});
+  assert.deepEqual(results.map(m=>m.id),['memory-good']);
+  assert.equal(diagnostics.recall.mode,'lexical');
+  assert.equal(diagnostics.recall.reason,'rerank_no_match');
+});
+
 test('并行启动语义检索，并等待语义候选和重排结果',async()=>{
   const state=createInitialState('main','2026-01-01T00:00:00Z');
   state.memories.push({id:'a',kind:'semantic',content:'爸爸喜欢茉莉花茶',valid:true,sourceIds:[],evidenceLevel:'reported',createdAt:'2026-01-01T00:00:00Z'});

@@ -287,9 +287,39 @@ test('a denial and a delivered amendment survive restart, and deleting evidence 
   const matches=relevantCorrections(reopened,question,question.payload.text);
   assert.equal(matches.length,1);assert.doesNotMatch(groundedDialogue(question.payload.text,'本鱼没认错',matches),/没认错/);
   assert.equal(relevantCorrections(reopened,{...question,actorId:'qq-member:b'},'认了就行').length,0);
+  assert.equal(relevantCorrections(reopened,{...question,actorId:'qq-member:b'},'我没碰尾巴').length,0);
+  assert.equal(relevantCorrections(reopened,{...question,payload:{...g,groupId:'another'}},'我没碰尾巴').length,0);
+  reopened.memories.push({...matches[0],id:'different-incident'});
+  assert.equal(relevantCorrections(reopened,question,'我没碰尾巴').length,0);
+  reopened.memories.pop();
   assert.equal(relevantCorrections(reopened,question,'这次考试认了就行').length,0);
   reopened.invalidSources.delivery8='deleted';
   assert.deepEqual(relevantCorrections(reopened,question,question.payload.text),[]);
+});
+
+test('desktop blame and a confirmed amendment in QQ private form one correction',()=>{
+  const start=Date.now()-20000;
+  const e=(id,type,channel,text,actor,seconds,extra={},causationId)=>({
+    ...event(id,type,channel,text,actor,extra),occurredAt:new Date(start+seconds*1000).toISOString(),
+    receivedAt:new Date(start+seconds*1000).toISOString(),causationId});
+  const events=[e('first','conversation.user','desktop','鱼缸怎么了','dad',1),
+    e('blame','conversation.assistant','desktop','就是你碰了鱼缸。',undefined,2,{},'first'),
+    e('qq-in','social.message','qq','我没碰鱼缸','dad',3,{scene:'c2c',messageId:'incoming'}),
+    e('second','conversation.user','qq-c2c','我没碰鱼缸','dad',4,{sourceIds:['qq-in']},'qq-in'),
+    e('amend','conversation.assistant','qq-c2c','我记错了。',undefined,5,{},'second'),
+    e('delivery','action.receipt','outbox','',undefined,6,{actionId:'send'},'receipt')];
+  const action={id:'send',actionType:'qq.send',status:'UNKNOWN',parameters:{scene:'c2c',content:'我记错了。',replyTo:'incoming'},sourceIds:['qq-in'],receiptId:'receipt'};
+  const life={events,actions:[action],receipts:[{receiptId:'receipt',actionId:'send',status:'COMPLETED',details:{kind:'qq.send',messageId:'sent'}}],invalidSources:{},memories:[]};
+  assert.equal(appendDialogueCorrections(life),0);
+  action.status='COMPLETED';
+  assert.equal(appendDialogueCorrections(life),1);
+  const restarted=JSON.parse(JSON.stringify(life));
+  assert.equal(appendDialogueCorrections(restarted),0);
+  const current=e('followup','conversation.user','desktop','认了就行','dad',7);
+  assert.equal(relevantCorrections(restarted,current,current.payload.text).length,1);
+  assert.ok(restarted.memories[0].sourceIds.includes('delivery'));
+  restarted.invalidSources.blame='withdrawn';
+  assert.deepEqual(relevantCorrections(restarted,current,current.payload.text),[]);
 });
 
 test('a shared private name, an unheard draft and a raw group message retain their distinct sources',async()=>{
