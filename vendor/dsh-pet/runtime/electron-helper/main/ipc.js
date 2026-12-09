@@ -41,7 +41,7 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, hostReq
     const response=await hostRequest('POST','/__silicon/presence',JSON.stringify({petId,mode}));
     const body=JSON.parse(response.body||'{}');
     if(response.status!==200||body.ok!==true)throw Error(body.message||'身份状态未保存');
-    return body.mode;
+    return mode===undefined?body.mode:{mode:body.mode,reply:body.reply};
   });
   ipcMain.handle('pet:interaction', async(event,input) => {
     const sender=BrowserWindow.fromWebContents(event.sender);

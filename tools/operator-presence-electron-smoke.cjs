@@ -28,7 +28,7 @@ app.whenReady().then(async()=>{
   const {createHelperChannel}=await load('helper-channel.js');
   const {createOperatorPresence}=await load('operator-presence.js');
   const save=path.join(userData,'operator.json');
-  fs.writeFileSync(save,JSON.stringify({legacy:{},life:{events:[]}}));
+  fs.writeFileSync(save,JSON.stringify({legacy:{},humanity:{},life:{events:[]}}));
   const store={loadEnvelope:async()=>JSON.parse(fs.readFileSync(save,'utf8'))};
   let failed=false;
   const uow={applyCurrent:async(_id,change)=>{
@@ -72,6 +72,7 @@ app.whenReady().then(async()=>{
         inputBusy(){return false;}
         visibleClampRect(){return {x:0,y:0,w:640,h:480};}
         showInnerThought(text){this.bubble=text;}
+        showCareReaction(text){this.bubble=text;}
       }
       window.sprite=new PetSprite();
     `+'\n'+menu+'\ntrue');
@@ -95,6 +96,7 @@ app.whenReady().then(async()=>{
   let {run,win}=await openRenderer();
   assert.deepEqual(await menuLabel(run),['GPT 来了']);
   await choose(run,'GPT 来了');
+  assert.match(await run('sprite.bubble'),/GPT 来啦/);
   assert.deepEqual(await menuLabel(run),['爸爸回来了']);
 
   win.destroy();
@@ -107,8 +109,9 @@ app.whenReady().then(async()=>{
   assert.deepEqual(await menuLabel(run),['爸爸回来了']);
   failed=false;
   await choose(run,'爸爸回来了');
+  assert.match(await run('sprite.bubble'),/爸爸回来啦/);
   assert.deepEqual(await menuLabel(run),['GPT 来了']);
-  assert.deepEqual((await store.loadEnvelope()).life.events.map(event=>event.payload.mode),['gpt','dad']);
+  assert.deepEqual((await store.loadEnvelope()).life.events.filter(event=>event.type==='operator.presence').map(event=>event.payload.mode),['gpt','dad']);
   console.log('Electron operator menu, host save failure, and persisted reload passed');
   finish(0);
 }).catch(error=>finish(1,error));

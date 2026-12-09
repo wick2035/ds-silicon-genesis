@@ -112,7 +112,9 @@ Object.assign(PetSprite.prototype, {
     if (!leaf || typeof leaf !== 'object') return;
     if (leaf.action === 'operator-presence') {
       this.operatorMenuBusy=true;
-      void window.petBridge.operatorPresence(leaf.mode).catch(error=>{
+      void window.petBridge.operatorPresence(leaf.mode).then(result=>{
+        if(typeof result?.reply==='string'&&result.reply)this.showCareReaction(result.reply);
+      }).catch(error=>{
         this.showInnerThought(error.message||'身份状态未保存');
       }).finally(()=>{this.operatorMenuBusy=false;});
       return;

@@ -1,6 +1,7 @@
 import type {createFarmScene} from './farm-scene.js';
 import type {createRiceCooker} from './rice-cooker.js';
 import type {OperatorMode} from '../kernel/operator-presence.js';
+import type {OperatorPresenceResult} from './operator-presence.js';
 import {randomUUID} from 'node:crypto';
 import {HelperObserver, type HelperRestraintEvent} from './helper-observer.js';
 import type {CanonicalHumanityAdapter} from './humanity-adapter.js';
@@ -13,7 +14,7 @@ import type {createDesktopCommandChannel} from './desktop-command-channel.js';
 export function createHelperChannel(humanity:CanonicalHumanityAdapter, desktop:TrustedDesktopBridge,
   petIds:readonly string[], observerAuthority:object, sourceCapability:object,
   commands:ReturnType<typeof createDesktopCommandChannel>, observeSpace?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, tokens?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, disturb?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, semantic?:(petId:string,requestId:string,detail:unknown)=>Promise<unknown>, worksite?:(petId:string,action:string,windowEntry?:()=>boolean)=>Promise<unknown>, idle?:{update(seconds:number,observedAt:number):void;clear():void}, wakeWorksite?:(petId:string)=>void, farm?:ReturnType<typeof createFarmScene>,
-  cooker?:ReturnType<typeof createRiceCooker>, wakeNeeds?:(petId:string)=>void, presence?:(petId:string,mode?:OperatorMode)=>Promise<OperatorMode>) {
+  cooker?:ReturnType<typeof createRiceCooker>, wakeNeeds?:(petId:string)=>void, presence?:(petId:string,mode?:OperatorMode)=>Promise<OperatorPresenceResult>) {
   const allowed=new Set(petIds), observers=new Map<string,HelperObserver>();
   const epochs=new Map<string,string>();
   const openRequests=new Map<string,{id:string;signal?:AbortSignal;promise:Promise<void>;finish:(error?:Error)=>void}>();
@@ -60,7 +61,7 @@ export function createHelperChannel(humanity:CanonicalHumanityAdapter, desktop:T
     async presence(sourceEpoch:string,input:{petId:string;mode?:OperatorMode}) {
       if(!sourceEpoch || sourceEpoch!==epoch || !allowed.has(input?.petId) || !presence ||
         (input.mode!==undefined && input.mode!=='dad' && input.mode!=='gpt'))throw Error('桌宠身份通道不可用');
-      return {ok:true,mode:await presence(input.petId,input.mode)};
+      return {ok:true,...await presence(input.petId,input.mode)};
     },
     requestWorksiteOpen:(petId:string)=>openWorksite(petId),
     requestWorksiteEntry:(petId:string,signal:AbortSignal)=>openWorksite(petId,signal),

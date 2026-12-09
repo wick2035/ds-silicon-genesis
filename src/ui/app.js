@@ -531,9 +531,9 @@ operatorButton.addEventListener('click',async()=>{
   operatorButton.disabled=true;
   operatorButton.textContent='保存中…';
   try{
-    const {mode}=await window.lifeApi.setOperatorPresence(next);
+    const {mode,reply}=await window.lifeApi.setOperatorPresence(next);
     showOperatorMode(mode);
-    notice.textContent=mode==='gpt'?'爸爸不在，GPT 在操作。':'爸爸回来了。';
+    notice.textContent=reply??(mode==='gpt'?'爸爸不在，GPT 在操作。':'爸爸回来了。');
   }catch(error){
     showOperatorMode(operatorButton.dataset.mode);
     notice.textContent=error.message||'身份状态未保存，请刷新后重试。';
