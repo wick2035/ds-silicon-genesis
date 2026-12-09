@@ -26,7 +26,7 @@ export interface LifeApiHost {
   links?: {chat?:string;play?:string};
   shutdown?:()=>void;
   openWorksite?:(petId:string)=>Promise<void>;
-  operatorPresence?:(petId:string,mode?:OperatorMode)=>Promise<OperatorMode>;
+  operatorPresence?:(petId:string,mode?:OperatorMode)=>Promise<import('./operator-presence.js').OperatorPresenceResult>;
   farm?:{requestOpen(petId:string):Promise<void>;weather(petId:string,weather:unknown):Promise<unknown>};
   finance?: {read:(petId:string)=>Promise<unknown>; write:(petId:string,input:Record<string,unknown>)=>Promise<unknown>};
   companion?: {read:(petId:string,signal:AbortSignal)=>Promise<unknown>; write:(petId:string,input:Record<string,unknown>,signal:AbortSignal)=>Promise<unknown>};
@@ -257,7 +257,7 @@ export function createLifeApi(host:LifeApiHost) {
           if(input?.mode!=='dad'&&input?.mode!=='gpt')return response(400,{ok:false,error:'桌宠身份状态无效'});
           mode=input.mode;
         }
-        return response(200,{ok:true,value:{mode:await host.operatorPresence(id,mode)}});
+        return response(200,{ok:true,value:await host.operatorPresence(id,mode)});
       }
       if(endpoint==='worksite'){if(!host.openWorksite)return response(503,{ok:false,error:'工地入口暂不可用'});try{await host.openWorksite(id);return response(200,{ok:true,value:{opened:true}});}catch(error){return response(503,{ok:false,error:error instanceof Error?error.message:'工地窗口暂不可用'});}}
       if(endpoint==='farm'||endpoint==='farm-weather'){

@@ -6,7 +6,7 @@ export interface CognitiveDiagnostics {
   stages:Record<string,number>;
   trimmed:Record<string,number>;
   inputChars?:number;
-  recall?:{mode:'hybrid'|'lexical';reason?:string;queries:number};
+  recall?:{mode:'hybrid'|'lexical';reason?:string;queries:number;candidates?:number};
 }
 export class CognitiveError extends Error {
   constructor(readonly code:CognitiveFailure,message:string){super(message);this.name='CognitiveError';}

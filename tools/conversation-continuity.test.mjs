@@ -307,6 +307,19 @@ test('GPT identity is read from the turn and does not change with a typed speake
   assert.match(calls[1].system,/发言者：爸爸/);
 });
 
+test('a short follow-up after the operator changes leaves the other conversation out',async()=>{
+  const f=fixture(),at=new Date(Date.now()-5000).toISOString();
+  f.state.life.events.push(event('gpt-question','conversation.user','GPT 的鱼缸问题',0,{actorId:'dad',roleplayActor:'gpt',occurredAt:at}),
+    event('gpt-answer','conversation.assistant','鱼缸的回答',0,{causationId:'gpt-question',occurredAt:at}));
+  const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream({messages,system}){
+    assert.doesNotMatch(JSON.stringify(messages),/鱼缸/);
+    assert.match(system,/刚换了说话的人，这句短追问的指向未确认/);
+    yield {type:'text',text:'爸爸，你是说哪件事呀？'};
+  }}};
+  const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>assert.fail('指代不清不应检索旧话题'));
+  assert.equal(await chat.turn({requestId:'changed-speaker',petId:'main',actorId:'dad',channel:'desktop',text:'那还会吗？'},f.gate.signal),'爸爸，你是说哪件事呀？');
+});
+
 test('meal questions receive completed and cancelled counts backed by matching receipts',async()=>{
   for(const channel of ['desktop','qq-c2c']){
     const f=fixture(),at=Date.now()-1000;

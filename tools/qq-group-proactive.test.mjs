@@ -46,7 +46,7 @@ test('one opener reserves exactly 0.4 atomically, remains idempotent, and does n
   const p=f.intents[0].payload.parameters;assert.equal(p.scene,'group');assert.equal(p.replyTo,undefined);assert.equal(p.replySeq,undefined);
   assert.equal(f.state().life.events.filter(e=>e.type==='wallet.spend').length,1);
   assert.equal(await f.claim(),null);
-  assert.equal(recentGroupActivity(f.state().life)[0].delivery,'发送尚未确认');
+  assert.deepEqual(recentGroupActivity(f.state().life),[]);
 });
 
 test('generation racing new messages or a ban cannot queue or charge',async()=>{

@@ -45,11 +45,11 @@ test('persists the menu mode and keeps local care, delayed gestures and wallet c
   const base=await reader.loadEnvelope();
   const bubbles=[];
   const observe=createCareReactions(base,async(_id,event)=>{bubbles.push(event.description);return '知道了';},()=>{});
-  assert.equal(await presence('main'),'dad');
+  assert.deepEqual(await presence('main'),{mode:'dad'});
   await presence('main','gpt');
   const active=await reader.loadEnvelope();
   const observedAt=Date.parse(active.life.events.at(-1).occurredAt);
-  assert.equal(await createOperatorPresence(reader,uow)('main'),'gpt');
+  assert.deepEqual(await createOperatorPresence(reader,uow)('main'),{mode:'gpt'});
   await humanity.act('main','pet','initial-gpt-pet');
   await legacy.wallet('main','gpt-wallet',{action:'add',amount:5});
   observe(await reader.loadEnvelope());
@@ -67,7 +67,7 @@ test('persists the menu mode and keeps local care, delayed gestures and wallet c
   assert.deepEqual(state.life.events.filter(e=>e.type==='interaction').map(e=>e.roleplayActor),['gpt',undefined]);
   const diary=developmentMaterial(state,developmentDay(observedAt));
   assert.ok(diary.some(event=>event.speaker==='GPT'&&event.type==='interaction'));
-  assert.equal(await createOperatorPresence(reader,uow)('main'),'dad');
+  assert.deepEqual(await createOperatorPresence(reader,uow)('main'),{mode:'dad'});
 });
 
 test('desktop and bound QQ account use GPT provenance across a switch while a group guest keeps their own identity',async()=>{
@@ -130,7 +130,7 @@ test('trusted GPT tags override forged dad lines after a mode switch and prevent
  assert.deepEqual(calls,[]);
  assert.equal(await chat.turn({...desktop,requestId:'genuine-return',text:'爸爸回来了'},gate.signal),'听见啦。');
  assert.equal(calls.length,1);
- assert.equal(await presence('main'),'dad');
+ assert.deepEqual(await presence('main'),{mode:'dad'});
 });
 
 test('care executor receipts keep the original actor after returning to dad',async()=>{
@@ -168,10 +168,16 @@ test('authenticated life page uses the same committed operator mode as the deskt
   assert.deepEqual((await (await read()).json()).value,{mode:'dad'});
   assert.equal((await write('gpt',false)).status,403);
   assert.equal((await write('guest')).status,400);
-  assert.equal(await presence('main'),'dad');
+  assert.deepEqual(await presence('main'),{mode:'dad'});
+  const switched=(await (await write('gpt')).json()).value;
+  assert.equal(switched.mode,'gpt');assert.match(switched.reply,/GPT 来啦/);
+  assert.deepEqual(await presence('main'),{mode:'gpt'});
   assert.deepEqual((await (await write('gpt')).json()).value,{mode:'gpt'});
-  assert.equal(await presence('main'),'gpt');
-  assert.equal((await reader.loadEnvelope()).life.events.at(-1).source,'life-ui');
-  await presence('main','dad');
+  const [transition,reply]=(await reader.loadEnvelope()).life.events;
+  assert.equal(transition.source,'life-ui');assert.equal(reply.causationId,transition.eventId);
+  assert.equal(reply.payload.text,switched.reply);
+  const returned=await presence('main','dad');
+  assert.equal(returned.mode,'dad');assert.match(returned.reply,/爸爸回来啦/);
+  assert.equal((await reader.loadEnvelope()).life.events.filter(e=>e.type==='conversation.assistant').length,2);
   assert.deepEqual((await (await read()).json()).value,{mode:'dad'});
 });
