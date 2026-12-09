@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Cognition, type CognitiveResult } from '../cognition/index.js';
 import type { LifeKernel } from '../kernel/index.js';
 import type { CognitiveResultCoordinator } from '../host/cognitive-result.js';
+import { DESKTOP_IDLE_SECONDS, type DesktopIdleSample } from '../host/desktop-idle.js';
 
 const queueFor = (petId: string) => 'life-wakeup-' + createHash('sha256').update(petId).digest('hex').slice(0, 24);
 const JOB_SCHEMA = 'silicon_genesis_jobs';
@@ -33,7 +34,7 @@ export interface SchedulerOptions {
   reminders?: {run(petId:string,signal:AbortSignal):Promise<void>};
   whisper?: {settings():{automaticWhispers:boolean;whisperIntervalSec:number};run(petId:string,signal:AbortSignal):Promise<void>};
   cognitiveIntervalSeconds?: number;
-  idle?: {snapshot():{seconds:number;generation:number}|undefined};
+  idle?: {snapshot():DesktopIdleSample|undefined};
   /** Must establish exclusive ownership and disable old autonomous writers before start. */
   assertExclusive: () => Promise<void>;
   onResult?: (result: CognitiveResult) => void;
@@ -48,6 +49,7 @@ export class LifeScheduler {
   private stopping?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
   private pendingSend?: Promise<void>;
+  private lastIdleCheck?: {generation:number;retryAt:number};
   private bossStarted = false;
   private started = false;
   private stopped = false;
@@ -63,6 +65,38 @@ export class LifeScheduler {
   private nextInterval(now:number):number {
     const interval=this.options.intervalSeconds*1000;
     return Math.floor(now/interval)*interval+interval;
+  }
+  private idleDue():DesktopIdleSample|undefined {
+    const idle=this.options.idle?.snapshot();
+    if(!this.options.idleDesktopActivity || !idle || idle.seconds<DESKTOP_IDLE_SECONDS) return;
+    if(this.lastIdleCheck?.generation===idle.generation && Date.now()<this.lastIdleCheck.retryAt) return;
+    return idle;
+  }
+  async requestIdleWake():Promise<void> {
+    if(this.idleDue()) await this.requestWake(this.options.petId);
+  }
+  private async acceptResult(result:CognitiveResult,idleBefore:DesktopIdleSample|undefined):Promise<void> {
+    const {petId,idle,resultCoordinator}=this.options,signal=this.controller.signal;
+    if(result.status!=='proposed'||signal.aborted)return;
+    const idleAfter=idle?.snapshot();
+    const plannedWalk=result.candidates.plan.some(step=>step.actionType==='body.activity');
+    const wantsWalk=result.proposal?.actionType==='body.activity';
+    const stillIdle=idleBefore && idleAfter && idleBefore.seconds>=DESKTOP_IDLE_SECONDS &&
+      idleAfter.seconds>=DESKTOP_IDLE_SECONDS && idleBefore.generation===idleAfter.generation;
+    if(!plannedWalk && (!wantsWalk || stillIdle))await resultCoordinator.accept(petId,result,signal);
+    else if(result.candidates.thought||result.candidates.moment||result.candidates.goals.length||result.candidates.goalUpdates.length||result.candidates.goalReviews?.length){
+      await resultCoordinator.accept(petId,{...result,proposal:null,candidates:{...result.candidates,plan:[]}},signal);
+    }
+  }
+  private async runIdleActivity():Promise<boolean> {
+    const idle=this.idleDue();
+    if(!idle||this.controller.signal.aborted)return false;
+    this.lastIdleCheck={generation:idle.generation,retryAt:Date.now()+this.options.intervalSeconds*1000};
+    const result=await this.options.idleDesktopActivity?.(this.options.petId,this.controller.signal,idle.seconds);
+    if(!result)return false;
+    await this.acceptResult(result,idle);
+    this.report(result);
+    return true;
   }
   async start(): Promise<void> {
     if (this.started || this.starting || this.stopped) throw new Error('Scheduler cannot be started');
@@ -90,7 +124,11 @@ export class LifeScheduler {
           if (job.data.petId !== this.options.petId) throw new Error('Incorrect pet wakeup');
           const claimedAt=Date.now(),nextWake=new Date(this.nextInterval(claimedAt)).toISOString();
           const claim = await this.options.wakeCoordinator.claim(this.options.petId, new Date(claimedAt).toISOString());
-          if (!claim) continue;
+          if (!claim) {
+            // A desktop idle sample can arrive between regular life ticks.
+            await this.runIdleActivity();
+            continue;
+          }
           try {
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
             const before = await this.kernel.getState(this.options.petId);
@@ -120,27 +158,16 @@ export class LifeScheduler {
             if(!acuteCold&&!state.constraints.paused && this.options.development)await this.options.development.run(this.options.petId,this.controller.signal);
             // A due turn considers her whole life, including quiet days.
             // Hunger and desktop idleness are not prerequisites for initiative.
-            if (!resumed && !state.constraints.paused && await this.options.resultCoordinator.claimCognition(this.options.petId,this.options.cognitiveIntervalSeconds??1800,this.controller.signal)) {
+            const ranIdle=!resumed && !state.constraints.paused && !state.body.health?.cold?.sourceId && await this.runIdleActivity();
+            if (!ranIdle && !resumed && !state.constraints.paused && await this.options.resultCoordinator.claimCognition(this.options.petId,this.options.cognitiveIntervalSeconds??1800,this.controller.signal)) {
               const idleBefore=this.options.idle?.snapshot();
               const fresh=await this.kernel.getState(this.options.petId);
               const affectedByCold=!!fresh.body.health?.cold?.sourceId;
-              let result=!affectedByCold && idleBefore && idleBefore.seconds>=120
-                ? await this.options.idleDesktopActivity?.(this.options.petId,this.controller.signal,idleBefore.seconds) : null;
-              if(!affectedByCold)result??=await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
+              let result=affectedByCold ? null : await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
               if(!result){
                 result=await this.cognition.propose(fresh,this.controller.signal,()=>this.kernel.getState(this.options.petId));
               }
-              if (result.status === 'proposed' && !this.controller.signal.aborted) {
-                const idleAfter=this.options.idle?.snapshot();
-                const plannedWalk=result.candidates.plan.some(step=>step.actionType==='body.activity');
-                const wantsWalk=result.proposal?.actionType==='body.activity';
-                const stillIdle=idleBefore && idleAfter && idleBefore.seconds>=120 && idleAfter.seconds>=120 && idleBefore.generation===idleAfter.generation;
-                // The system input or a direct interaction may have changed while the model was thinking.
-                if(!plannedWalk && (!wantsWalk || stillIdle))await this.options.resultCoordinator.accept(this.options.petId,result,this.controller.signal);
-                else if(result.candidates.thought||result.candidates.moment||result.candidates.goals.length||result.candidates.goalUpdates.length||result.candidates.goalReviews?.length){
-                  await this.options.resultCoordinator.accept(this.options.petId,{...result,proposal:null,candidates:{...result.candidates,plan:[]}},this.controller.signal);
-                }
-              }
+              await this.acceptResult(result,idleBefore);
               this.report(result);
             }
             // An independent, rate-limited appeal never takes priority over

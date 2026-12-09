@@ -162,7 +162,7 @@ export async function main():Promise<void> {
     const worksite=createWorksite(store,lease,unitOfWork,id=>commandChannel.view(id),id=>commandChannel.cancelPet(id),id=>worksiteWake(id));
     let wakeTokenPickup:(id:string)=>void=()=>{};
     let semanticResponse:((id:string,requestId:string,detail:unknown)=>Promise<unknown>)|undefined;
-    const desktopIdle=new DesktopIdle();
+    const desktopIdle=new DesktopIdle(()=>{void scheduler?.requestIdleWake().catch(error=>console.error('[desktop idle] 唤醒暂不可用',error));});
     const presence=createOperatorPresence(store,unitOfWork);
     const helper=createHelperChannel(humanity,commandChannel.bridge,[petId],observerAuthority,helperAuthority,commandChannel,
       (id,requestId,detail)=>domain.observeSpace(id,requestId,detail,observerAuthority),

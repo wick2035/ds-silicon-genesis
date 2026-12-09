@@ -22,6 +22,7 @@ import {validateActionParameters} from '../dist/host/action-parameters.js';
 import {createDailyInitiative} from '../dist/host/daily-initiative.js';
 import {MOMENT_WRITING_RULE} from '../dist/host/moment-publishing.js';
 import {createIdleDesktopActivity} from '../dist/host/idle-desktop-activity.js';
+import {DesktopIdle} from '../dist/host/desktop-idle.js';
 import {advanceFarm,changeFarmWeather,farmDay,farmFacts,setFarmVisit} from '../dist/host/farm.js';
 import {createLegacyServiceActions} from '../dist/host/legacy-service-actions.js';
 import {createCuriosityPlanner} from '../dist/host/care-curiosity.js';
@@ -592,6 +593,40 @@ test('a due idle turn can schedule a real walk before farm and comprehensive dec
  }finally{await scheduler.stop();}
 });
 
+test('the two-minute idle sample wakes a local walk between life ticks with no model quota',async t=>{
+ let wake,sends=0,scheduler;
+ for(const [name,method] of Object.entries({start:async()=>{},stop:async()=>{},createQueue:async()=>{},getQueue:async()=>({policy:'exclusive'}),
+  work:async(_name,handler)=>{wake=handler;},send:async()=>{sends++;}}))t.mock.method(PgBoss.prototype,name,method);
+ const f=fixture(),now=Date.now();
+ f.state.legacy.space={mode:'outside'};
+ f.state.life.constraints.capabilities.push({name:'body.activity',enabled:true,physical:true});
+ f.state.life.constraints.remainingBudget=0;
+ f.state.life.nextCognitionAt=new Date(now+300_000).toISOString();
+ f.executors.set('body.activity',async(_id,intent)=>{
+  assert.deepEqual(intent.payload.parameters,{activity:'walk',target:'left'});
+  return {status:'completed',evidence:{actionId:intent.id,kind:intent.type,confirmed:true,played:true,surface:'desktop',activity:'walk',distance:100}};
+ });
+ const idle=new DesktopIdle(()=>{void scheduler.requestIdleWake();});
+ const activity=createIdleDesktopActivity(f.reader,{runAs:async()=>assert.fail('local walk should not call the model')},{},()=>now);
+ scheduler=new LifeScheduler({getState:f.reader.load},{propose:async()=>assert.fail('routine cognition is cooling down')},
+  {connectionString:'postgresql://localhost/unused',petId:'main',intervalSeconds:60,signal:f.gate.signal,assertExclusive:async()=>{},
+   idle,idleDesktopActivity:activity,wakeCoordinator:{claim:async()=>null},
+   deterministic:{run:async()=>assert.fail('regular tick is not due')},resultCoordinator:f.coordinator});
+ const cycle=()=>wake([{data:{petId:'main'}}]);
+ try{
+  await scheduler.start();
+  idle.update(119,now-1000);await cycle();
+  assert.equal(sends,1);assert.deepEqual(f.dispatched,[]);
+  idle.update(120,now);await cycle();
+  assert.equal(sends,2);assert.deepEqual(f.dispatched,['body.activity']);
+  assert.equal(f.state.life.receipts.at(-1).details.distance,100);
+  assert.equal(f.state.life.nextCognitionAt,new Date(now+300_000).toISOString());
+  await scheduler.requestIdleWake();await cycle();
+  assert.equal(sends,2);assert.deepEqual(f.dispatched,['body.activity']);
+  assert.equal(await activity('main',f.gate.signal,130),null);
+ }finally{await scheduler.stop();}
+});
+
 test('focused desktop movement checks space and health again after the model replies',async()=>{
  const f=fixture(),now=Date.now();
  f.state.life.constraints.capabilities.push({name:'body.activity',enabled:true,physical:true});
@@ -608,4 +643,8 @@ test('focused desktop movement checks space and health again after the model rep
  assert.equal(calls,0);
  assert.equal(await activity('main',f.gate.signal,150),null);
  assert.equal(calls,1);
+ f.state.life.constraints.remainingBudget=0;
+ assert.equal(await activity('main',f.gate.signal,150),null);
+ f.state.humanity.restrained=false;f.state.humanity.stats.energy=20;
+ assert.equal(await activity('main',f.gate.signal,150),null);
 });

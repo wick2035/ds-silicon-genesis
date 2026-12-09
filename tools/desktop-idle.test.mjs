@@ -134,6 +134,16 @@ test('空闲只采集时间；活动、断线和过期观察令旧决定失效',
   assert.throws(()=>idle.update(-1,110000,110000));assert.throws(()=>idle.update(2,1,110000));
 });
 
+test('恢复采样时即使仍超过两分钟，也会使中断前的空闲决定失效',()=>{
+  const idle=new DesktopIdle();
+  idle.update(120,100000,100000);
+  const first=idle.snapshot(100000);
+  idle.update(130,110000,110000);
+  assert.equal(idle.snapshot(110000).generation,first.generation);
+  idle.update(175,155000,155000);
+  assert.notEqual(idle.snapshot(155000).generation,first.generation);
+});
+
 test('模型方向经过白名单；真实位移和播放后才能提交走动回执',async()=>{
   assert.doesNotThrow(()=>validateActionParameters('body.activity',{activity:'walk',target:'left'}));
   assert.throws(()=>validateActionParameters('body.activity',{activity:'walk',target:'arbitrary'}));
