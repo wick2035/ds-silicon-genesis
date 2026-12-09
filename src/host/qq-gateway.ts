@@ -6,6 +6,7 @@ import { CanonicalQQ, createQQExecutor, QQPlatformRejection, QQ_REPLY_MAX_LENGTH
 import {qqMentionContent} from './qq-mentions.js';
 import type { OutboxIntent, ExecutionReceipt } from '../storage/uow.js';
 import {GROUP_SLEEP_REPLY,type QQTurnResult} from './qq-sleep.js';
+import {GroupRoutingError} from './group-addressing.js';
 import {platformNickname} from './group-people.js';
 
 interface QQConfig { enabled:boolean; appId:string; appSecret:string; petId?:string; sandbox?:boolean; ownerOpenid?:string; groupOpenid?:string; groupOwnerOpenid?:string; groupEnabled?:boolean; groupMode?:'owner'|'mentions'|'all'; pairingCode?:string; pairingExpiresAt?:number; groupPairingCode?:string; groupPairingExpiresAt?:number }
@@ -252,6 +253,10 @@ export class CanonicalQQGateway extends QQPetBridge {
       failed=true;
       this.statusSafe('message-failed');
       if(this.#closed||this.#options.signal.aborted || scene==='group'&&(this.#groupBlocked||epoch!==this.#groupEpoch))return;
+      if(scene==='group'&&error instanceof GroupRoutingError){
+        this.#diagnostic('turnFinished',{scene,disposition:'failed',durationMs:Date.now()-started,pendingMessages:this.#items.length});
+        return;
+      }
       const walletEmpty=error instanceof Error && error.message==='模拟饭钱已用完，请先添加饭钱';
       text=scene==='c2c'&&walletEmpty?'我的饭钱用完啦，请先加一点。':'我暂时没接上，请稍后再试。';
     }

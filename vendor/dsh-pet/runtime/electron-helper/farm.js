@@ -65,12 +65,13 @@ function showFeedback(text='') {
 
 function renderCare(field) {
   const growing = field.stage==='seedling'||field.stage==='heading';
+  const care=(field.operations??[field.operation]).map(operation=>careLabels[operation]).filter(Boolean);
   get('care-progress').textContent=growing?`${field.careProgress} / ${field.careTarget} 次`:'—';
   let detail='等待播种';
   if (growing && field.careProgress>=field.careTarget) detail='今日已达标';
   else if (field.weatherBlocked) detail='天气恶劣 · 暂停进田';
   else if (field.stage==='ripe') detail='三个达标日已完成';
-  else if (growing && careLabels[field.operation]) detail=`现在可以${careLabels[field.operation]}`;
+  else if (growing && care.length) detail=`现在可以${care.join('或')}`;
   else if (growing && field.nextCareAt>Date.now()) {
     const tomorrow=field.nextCareAt>=Date.parse(`${field.date}T00:00:00+08:00`)+86400000;
     detail=`${tomorrow?'明天 ':''}${clock.format(field.nextCareAt)} 后可继续`;

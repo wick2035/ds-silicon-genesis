@@ -524,7 +524,8 @@ view.addEventListener('submit',async event=>{
   try {
     const response=await window.lifeApi.setFarmWeather(weather);
     const field=response.field;
-    const detail=field.weatherBlocked?' · 暂停进田':field.operation==='fertilize'?' · 现在可以施肥':field.operation==='water'?' · 现在可以浇水':'';
+    const care=(field.operations??[field.operation]).map(operation=>({water:'浇水',fertilize:'施肥'})[operation]).filter(Boolean);
+    const detail=field.weatherBlocked?' · 暂停进田':care.length?` · 现在可以${care.join('或')}`:'';
     result.textContent=`稻田天气已改为${field.weatherLabel}${detail}`;
   } catch(error) {
     result.textContent=error.message||'天气暂时无法更新，请重试。';

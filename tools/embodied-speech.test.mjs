@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createInitialState} from '../dist/kernel/index.js';
+import {CanonicalChat} from '../dist/host/chat-service.js';
 import {createEmbodiedSpeech} from '../dist/host/embodied-speech.js';
 import {createModelFacade} from '../dist/host/model-facade.js';
 import {changeFarmWeather,farmFacts} from '../dist/host/farm.js';
@@ -20,10 +22,45 @@ function fixture(resultStatus='COMPLETED',enterFarm){
   const dispatcher={dispatch:async id=>{dispatches++;const a=state.life.actions.find(a=>a.id===id);a.status=resultStatus;state.life.receipts.push({actionId:id,status:resultStatus});}};
   const speech=createEmbodiedSpeech(reader,gate,uow,actions,dispatcher,async()=>({status:'PENDING'}),async()=>({status:'done'}),undefined,undefined,enterFarm);
   const options={embodied:{petId:'main',requestId:'speech-test',sourceIds:['user-1'],allowActions:true},system:'角色',messages:[{role:'user',content:'先吃饭'}],signal:gate.signal};
-  return {speech,options,actions,dispatcher,get:()=>state,dispatches:()=>dispatches,reads:()=>reads};
+  return {speech,options,actions,dispatcher,reader,gate,uow,get:()=>state,dispatches:()=>dispatches,reads:()=>reads};
 }
 const call=(id,name,input)=>({type:'tool-call-delta',index:1,id,name,argumentsDelta:JSON.stringify(input)});
 async function collect(stream){let text='';for await(const p of stream)if(p.type==='text')text+=p.text;return text;}
+
+test('a greeting can choose fridge rice while cooked rice is available, through the real queue',async()=>{
+  const f=fixture(),state=f.get();
+  state.life={...createInitialState('main',new Date().toISOString()),...state.life,
+    legacyContext:{personaDescription:'大肥鱼'},body:{},emotions:{}};
+  state.legacy.riceCooker={cooked:[{id:'cooked:test',name:'锅里的白饭',status:'available'}]};
+  state.humanity.stats.satiety=20;
+  f.reader.load=async()=>structuredClone(state.life);
+  const queue=new ActionCoordinator(undefined,projectBody),lifecycle=new CanonicalActionLifecycle(projectBody);
+  let intent,calls=0;
+  f.actions.queue=async(_petId,id)=>{[intent]=queue.queueDraft(state,id).intents;};
+  f.dispatcher.dispatch=async(id)=>{
+    assert.equal(id,intent.id);
+    assert.deepEqual(lifecycle.prepare(state,intent),{allowed:true});
+    lifecycle.complete(state,intent,{status:'completed',evidence:{actionId:id,kind:'service.eat-rice',
+      itemId:'rice-1',confirmed:true,played:true}});
+  };
+  const raw={async *stream(options){
+    if(options.messages.at(-1).role==='tool'){
+      assert.match(options.messages.at(-1).content,/"status":"COMPLETED"/);
+      yield {type:'text',text:'冰箱那碗真香。'};
+      return;
+    }
+    calls++;
+    assert.match(options.system,/"itemIds":\["cooked:test","rice-1"\]/);
+    assert.ok(options.tools.some(tool=>tool.name==='act'));
+    yield call('eat-fridge','act',{actionType:'service.eat-rice',parameters:{itemId:'rice-1'}});
+  }};
+  const chat=new CanonicalChat(f.reader,f.gate,f.uow,{runAs:(_petId,_kind,fn)=>fn()},
+    {agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{...f.speech.wrap(raw),embodiedTools:true}},async()=>[]);
+  assert.equal(await chat.turn({requestId:'hello',petId:'main',channel:'desktop',actorId:'dad',text:'你好，今天过得开心吗？'},f.gate.signal),'冰箱那碗真香。');
+  assert.equal(calls,1);
+  assert.equal(state.legacy.services.inventory[0].status,'eaten');
+  assert.equal(state.legacy.riceCooker.cooked[0].status,'available');
+});
 
 test('a 5 MB chat attachment reaches the model when live context would overflow the text budget',async t=>{
   const f=fixture(),attachment={petId:'main',id:'image:test'},caption='这张图里有什么？';

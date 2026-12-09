@@ -48,7 +48,6 @@ export class ActionCoordinator {
         validateRiceMeal(draft,itemId);
         const available=availableRice(draft), selected=available.find(bowl=>bowl.id===itemId);
         if(!selected)throw Error('这碗饭正在使用，请刷新库存');
-        if(selected.source==='fridge'&&available[0]?.source==='cooker')throw Error('锅里还有熟饭，请先吃锅里的饭');
       }
       if(action.actionType!=='labor.step')checkSpirit(draft.life,action.actionType,this.now().valueOf());
       validateActionParameters(action.actionType,action.parameters);

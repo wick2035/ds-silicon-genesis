@@ -53,6 +53,26 @@ test('counts planting day, enforces four hours across midnight, and skips a dry 
   assert.throws(()=>validateRiceMeal(s,'cut'),/饭的编号不存在/);
 });
 
+test('sunny care can use either operation, then rechecks the shared cooldown and weather',()=>{
+  const now=date(16,10),s=fixture();
+  advanceFarm(s,now,drySeed);
+  tend(s,'plant','sow',now);
+  const due=date(16,14);
+  assert.deepEqual(farmFacts(s,due).operations,['water','fertilize']);
+  for(const operation of ['water','fertilize']){
+    const field=structuredClone(s);
+    tend(field,operation,'care',due);
+    assert.equal(farmFacts(field,due).careCompleted,1);
+    assert.equal(farmFacts(field,due).watered,operation==='water'?1:0);
+    assert.throws(()=>tend(field,operation==='water'?'fertilize':'water','concurrent',due),/下次农活时间/);
+  }
+  changeFarmWeather(s,'light-rain',due);
+  assert.deepEqual(farmFacts(s,due).operations,['fertilize']);
+  assert.throws(()=>tend(s,'water','stale',due),/稻田状态已变化/);
+  changeFarmWeather(s,'heavy-hail',due);
+  assert.deepEqual(farmFacts(s,due).operations,[]);
+});
+
 test('rain credits and the worst damage survive a same-day weather replacement, while ripe yield stays locked',()=>{
   const s=fixture();
   advanceFarm(s,date(16,7),drySeed);

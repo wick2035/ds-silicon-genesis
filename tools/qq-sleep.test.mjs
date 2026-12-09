@@ -28,7 +28,10 @@ function fixture(){
   const budget=new DurableCognitiveBudget(reader,uow,gate),calls=[],counts={reserve:0,search:0,service:0};
   const reserve=budget.reserveInteractive.bind(budget);budget.reserveInteractive=(...args)=>{counts.reserve++;return reserve(...args);};
   const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream(options){
-    const release=await budget.reserve('test','test',options.signal);calls.push(options);yield {type:'text',text:'本鱼来接话啦'};await release();
+    const release=await budget.reserve('test','test',options.signal);calls.push(options);
+    const text=options.system.includes('这一步决定要不要接群聊的话')?
+      JSON.stringify({replyTo:JSON.parse(options.messages[0].content).messages.length}):'本鱼来接话啦';
+    yield {type:'text',text};await release();
   }}};
   const chat=new CanonicalChat(reader,gate,uow,budget,model,async()=>{counts.search++;return [];},undefined,async()=>{counts.service++;return {message:'ok'};});
   const authority={},qq=new CanonicalQQ(reader,uow,gate,()=>({body:{},emotions:{}}),authority);
@@ -88,7 +91,7 @@ test('the reservation transaction catches a queued message falling asleep, and r
     messages.push(await f.receive());
     f.uow.beforeApply=()=>{f.state().humanity.sleeping=true;};
     const answer=await f.turn(messages);
-    if(mixed){assert.equal(answer.replies[1].text,GROUP_SLEEP_REPLY);assert.equal(f.calls.length,1);}
+    if(mixed){assert.equal(answer.replies[1].text,GROUP_SLEEP_REPLY);assert.equal(f.calls.length,2);}
     else {assert.equal(answer,GROUP_SLEEP_REPLY);assert.equal(f.calls.length,0);assert.equal(f.counts.reserve,0);}
   }
 });
@@ -109,7 +112,7 @@ test('buffered sleep-time messages do not swallow fresh awake messages in the sa
   assert.deepEqual(f.state().life.events.find(e=>e.eventId.startsWith('chat-user:')).payload.sourceIds,[fresh.eventId]);
 });
 
-test('wake claims only the latest three members once and pays for one merged reply after the local notice',async()=>{
+test('wake claims only the latest three members once and routes one reply after the local notice',async()=>{
   const f=fixture();f.state().humanity.sleeping=true;const received=[];
   for(let i=0;i<5;i++)received.push(await f.receive('friend','睡着时第'+i+'条'));
   await f.receive('group-owner','爸爸无需补回');
@@ -123,12 +126,12 @@ test('wake claims only the latest three members once and pays for one merged rep
   assert.equal(await restarted.claimSleepInbox('main',f.authority),null);
   let anchor;
   assert.equal(await f.turn(claim.messages,{sleepCatchupId:claim.id,selectReplyTo:id=>{anchor=id;}}),'本鱼来接话啦');
-  assert.equal(f.calls.length,1);assert.equal(f.counts.reserve,1);assert.equal(f.state().life.spirit.value,before-.05);
+  assert.equal(f.calls.length,2);assert.equal(f.counts.reserve,1);assert.ok(Math.abs(f.state().life.spirit.value-(before-.1))<1e-8);
   const request=f.state().life.events.find(e=>e.eventId.startsWith('chat-user:'));
   assert.deepEqual(request.payload.sourceIds,recent.map(m=>m.eventId));assert.equal(anchor,last.eventId);
   await f.qq.enqueue('main',claim.id+':'+last.messageId,'group','本鱼来接话啦',last.eventId,last.messageId,f.authority);
   assert.equal(f.state().life.actions.at(-1).parameters.replySeq,2);
-  await f.turn(claim.messages,{sleepCatchupId:claim.id});assert.equal(f.calls.length,1);
+  await f.turn(claim.messages,{sleepCatchupId:claim.id});assert.equal(f.calls.length,2);
 });
 
 test('wake claim rejects untrusted callers, removed sources, and sources retired by a group ban',async()=>{
@@ -154,7 +157,7 @@ test('expired sleep messages wait without paying until a fresh same-group reply 
   const claim=await f.qq.claimSleepInbox('main',f.authority);
   assert.deepEqual(claim.anchor,{eventId:fresh.eventId,messageId:fresh.messageId});
   assert.deepEqual(claim.messages.map(m=>m.eventId),messages.map(m=>m.eventId));
-  assert.equal(await f.turn(claim.messages,{sleepCatchupId:claim.id}),'本鱼来接话啦');assert.equal(f.calls.length,1);
+  assert.equal(await f.turn(claim.messages,{sleepCatchupId:claim.id}),'本鱼来接话啦');assert.equal(f.calls.length,2);
 });
 
 test('an anchor expiring while queued restores the inbox before reserving model budget',async()=>{

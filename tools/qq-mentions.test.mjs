@@ -17,7 +17,10 @@ function fixture(t,{reply='在这儿',tools=false}={}){
  const gate={signal:new AbortController().signal,run:async(_id,fn)=>fn()},reader={loadEnvelope:async()=>structuredClone(state),load:async()=>structuredClone(state.life)},intents=[];
  const uow={apply:async(_id,version,edit)=>{assert.equal(version,state.version);const draft=structuredClone(state),result=edit(draft);draft.version++;state=draft;intents.push(...(result?.intents??[]));}};
  const authority={},qq=new CanonicalQQ(reader,uow,gate,()=>({body:{},emotions:{}}),authority);
- const calls=[],model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{embodiedTools:tools,async *stream(options){calls.push(options);yield {type:'text',text:typeof reply==='function'?reply(calls.length):reply};}}};
+ const calls=[],model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{embodiedTools:tools,async *stream(options){if(options.system.includes('这一步决定要不要接群聊的话')){
+   yield {type:'text',text:JSON.stringify({replyTo:JSON.parse(options.messages[0].content).messages.length})};
+   return;
+ }calls.push(options);yield {type:'text',text:typeof reply==='function'?reply(calls.length):reply};}}};
  const chat=new CanonicalChat(reader,gate,uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
  const manage=createLifeManagement(reader,gate,uow,()=>({}));
  const receive=async(id,actor='friend',nickname='小鲸',text='你好')=>{
@@ -112,7 +115,7 @@ test('nickname ambiguity disables both candidates until a stable identity is exp
  assert.equal(groupMentionCandidates(f.state(),room,[],one.actorId).find(p=>p.actorId===one.actorId).available,true);
  await f.manage('main',{kind:'group-remark',actorId:one.actorId,remark:'小林',expectedRemark:'',reason:'备注',version:f.state().version});
  const message=await f.receive('address','other','同名','小林，你觉得呢');
- const route=groupAddressing(f.state(),[message]);assert.equal(route.lines[0].addressedTo,'others');assert.match(route.lines[0].recipients[0],/小林/);
+ const route=groupAddressing(f.state(),[message]);assert.equal(route.lines[0].addressedTo,'unspecified');assert.match(route.lines[0].textAddressHint.possibleRecipients[0],/小林/);
  assert.equal(resolveGroupMember(f.state(),two.actorId).memberOpenid,'other');
 });
 

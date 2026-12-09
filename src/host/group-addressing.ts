@@ -12,6 +12,8 @@ const nameKey=(name:string)=>name.normalize('NFKC').trim().toLowerCase();
 const petNames=new Set(['大肥鱼','肥鱼']);
 const label=(actor:string)=>actor==='pet'?'大肥鱼':groupSpeaker(actor);
 
+export class GroupRoutingError extends Error {}
+
 export function groupAddressing(state:CanonicalEnvelope,batch:LifeEvent[]) {
   const groupId=payload(batch[0])?.groupId;
   const live=(id:string)=>!Object.hasOwn(state.life.invalidSources,id);
@@ -45,41 +47,33 @@ export function groupAddressing(state:CanonicalEnvelope,batch:LifeEvent[]) {
     const quoteId=address?.replyToMessageId;
     const quoted=quoteId?byMessageId.get(quoteId):undefined;
     const quoteActor=quoted?.actorId??(quoteId&&sentByPet(quoteId)?'pet':undefined);
-    const direct=new Set((address?.mentionedActors??[]).filter(actor=>actor==='dad'||actor.startsWith('qq-member:')));
-    if(address?.mentionsPet===true)direct.add('pet');
-    if(!direct.size){
-      // Only a leading address such as “小鲸，……” or “@小鲸 ……” singles
-      // someone out. A name in the body may just be the topic.
-      const unpunctuated=/^@?([^@\s，,:：、。！？!?]{1,40}?)(?=你)/u.exec(text)?.[1];
-      const name=nameKey(/^@?([^@\s，,:：、。！？!?]{1,40})(?:[\s，,:：、]|$)/u.exec(text)?.[1]??'');
-      const addressName=names.has(name)||petNames.has(name)?name:nameKey(unpunctuated??'');
-      const matches=names.get(addressName);
-      if(petNames.has(addressName)&&!matches?.size)direct.add('pet');
-      else if(!petNames.has(addressName)&&matches?.size===1&&!matches.has(event.actorId??''))direct.add([...matches][0]);
-      else if(quoteActor&&quoteActor!==event.actorId)direct.add(quoteActor);
-    }
-    const addressedTo:Audience=direct.has('pet')?'pet':direct.size?'others':quoteId&&!quoteActor?'unresolved-quote':'unspecified';
+    const mentions=new Set((address?.mentionedActors??[]).filter(actor=>actor==='dad'||actor.startsWith('qq-member:')));
+    if(address?.mentionsPet===true)mentions.add('pet');
+    const recipients=new Set(mentions);
+    if(quoteActor&&quoteActor!==event.actorId)recipients.add(quoteActor);
+    const addressedTo:Audience=recipients.has('pet')?'pet':recipients.size?'others':quoteId&&!quoteActor?'unresolved-quote':'unspecified';
+    const namesInText=/^@?([^@\s，,:：、。！？!?]{1,40})(?:[\s，,:：、]|$)/u.exec(text)?.[1];
+    const unpunctuated=/^@?([^@\s，,:：、。！？!?]{1,40}?)(?=你)/u.exec(text)?.[1];
+    const textName=nameKey(namesInText??'');
+    const addressName=names.has(textName)||petNames.has(textName)?textName:nameKey(unpunctuated??'');
+    const possibleRecipients=[...(names.get(addressName)??[]),...(petNames.has(addressName)?['pet']:[])];
     return {eventId:event.eventId,speaker:groupSpeaker(event.actorId,event.roleplayActor),actorId:event.actorId,text,addressedTo,
       ...(address?.referencedActors?.length?{referencedActors:address.referencedActors}:{}),
-      ...(direct.size?{recipients:[...direct].map(describe)}:{}),
+      ...(mentions.size?{platformMentions:[...mentions].map(describe)}:{}),
+      ...(recipients.size?{recipients:[...recipients].map(describe)}:{}),
+      ...(possibleRecipients.length?{textAddressHint:{name:addressName,possibleRecipients:possibleRecipients.map(describe)}}:{}),
+      ...(quoted?{quotedText:String(payload(quoted)?.text??'').slice(0,160)}:{}),
       ...(quoteId?{quotedSpeaker:quoted&&groupSpeaker(quoted.actorId,quoted.roleplayActor)==='GPT'?'GPT':quoteActor?describe(quoteActor):'引用对象未确认'}:{})};
   }
   const firstTime=Date.parse(batch[0].occurredAt);
-  const recent=publicMessages.filter(event=>!inboundIds.has(event.eventId)&&Date.parse(event.occurredAt)<=firstTime&&firstTime-Date.parse(event.occurredAt)<=600000).slice(-6);
+  const recent=publicMessages.filter(event=>!inboundIds.has(event.eventId)&&Date.parse(event.occurredAt)<=firstTime&&firstTime-Date.parse(event.occurredAt)<=600000)
+    .sort((a,b)=>Date.parse(a.occurredAt)-Date.parse(b.occurredAt)).slice(-6);
   const previous=recent.map(classify),lines=batch.map(classify);
-  for(let index=0;index<lines.length;index++){
-    const line=lines[index],prior=index>0?lines[index-1]:previous.at(-1),priorEvent=index>0?batch[index-1]:recent.at(-1);
-    if(line.addressedTo!=='unspecified'||line.quotedSpeaker||prior?.addressedTo!=='others'||prior.actorId!==line.actorId||prior.speaker!==line.speaker||
-      !priorEvent||!/^你(?!们)/u.test(line.text))continue;
-    const gap=Date.parse(batch[index].occurredAt)-Date.parse(priorEvent.occurredAt);
-    if(gap<0||gap>15000)continue;
-    line.addressedTo='others';line.recipients=prior.recipients;
-  }
   const quotedSources=batch.flatMap(event=>{
     const id=payload(event)?.addressing?.replyToMessageId;
     const quoted=id?byMessageId.get(id):undefined;
     return quoted?[quoted.eventId]:[];
   });
-  return {lines,context:previous.map(({speaker,addressedTo,recipients,text})=>({speaker,addressedTo,recipients,text:text.slice(0,160)})),
+  return {lines,context:previous.map(({eventId,...line})=>({...line,text:line.text.slice(0,160)})),
     contextSources:[...new Set(recent.map(event=>event.eventId).concat(quotedSources))]};
 }

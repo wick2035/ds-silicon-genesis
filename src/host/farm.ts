@@ -203,17 +203,20 @@ export function farmFacts(draft:Pick<CanonicalEnvelope,'legacy'>&{life:Pick<Cano
   const nextCareAt = growing && progress < DAILY_CARE_TARGET && !weatherBlocked
     ? Math.max(dayStart(day.date),(crop.lastCareAt ?? crop.lastWaterAt ?? 0) + FARM_CARE_GAP) : null;
   const seeds = farmSeedShop(draft.legacy);
-  let operation:FarmOperation|null = null;
+  const operations:FarmOperation[] = [];
   if (!weatherBlocked && day.date === farmDay(at) && !Object.hasOwn(draft.life.invalidSources,day.eventId)) {
-    if (stage === 'empty' && seeds.maxPurchase >= seeds.missing) operation = 'plant';
-    if (stage === 'ripe') operation = 'harvest';
-    if (nextCareAt !== null && nextCareAt <= at) operation = day.weather === 'sunny' && watered < 2 ? 'water' : 'fertilize';
+    if (stage === 'empty' && seeds.maxPurchase >= seeds.missing) operations.push('plant');
+    if (stage === 'ripe') operations.push('harvest');
+    if (nextCareAt !== null && nextCareAt <= at) {
+      if (day.weather === 'sunny' && watered < 2) operations.push('water');
+      operations.push('fertilize');
+    }
   }
-  const seedPurchase = operation === 'plant' && seeds.missing > 0 ? {count:seeds.missing,unitCharge:seeds.charge} : null;
+  const seedPurchase = operations.includes('plant') && seeds.missing > 0 ? {count:seeds.missing,unitCharge:seeds.charge} : null;
   return {date:day.date,weather:day.weather,weatherLabel:farmWeather[day.weather].label, weatherEventId:day.eventId,stage,growth,
     weatherBlocked,careCompleted:completed,careProgress:progress,careTarget:DAILY_CARE_TARGET,nextCareAt,
     watered,waterNeeded:growing?2-watered:0,rain:growing ? crop.rain : 0,rawBowls,lastHarvest,seeds,seedPurchase,
-    expectedBowls:crop ? Math.max(0,6 - crop.loss - crop.dayLoss) : null,operation};
+    expectedBowls:crop ? Math.max(0,6 - crop.loss - crop.dayLoss) : null,operations,operation:operations[0]??null};
 }
 
 export function farmActionTarget(draft:Parameters<typeof farmFacts>[0], {operation,seedPurchase}:FarmAction, at:number) {
@@ -224,7 +227,7 @@ export function farmActionTarget(draft:Parameters<typeof farmFacts>[0], {operati
     if (seeds.missing > 0 && (seeds.maxPurchase < seeds.missing || seedPurchase?.count !== seeds.missing || seedPurchase.unitCharge !== seeds.charge)) throw Error('种子或饭钱不足，或购买报价已变化');
     if (seeds.missing === 0 && seedPurchase !== undefined) throw Error('已有足够种子，可直接播种');
   }
-  if (!facts?.operation || facts.operation !== operation) throw Error('稻田状态已变化或还没到下次农活时间');
+  if (!facts?.operations.includes(operation)) throw Error('稻田状态已变化或还没到下次农活时间');
   return {date:facts.date,cropId:storage(draft).farm?.crop?.id ?? null,weatherEventId:facts.weatherEventId};
 }
 

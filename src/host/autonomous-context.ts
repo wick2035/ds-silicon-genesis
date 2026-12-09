@@ -38,6 +38,7 @@ export function repeatedAutonomousAction(state:CanonicalEnvelope,type:string,par
 export function autonomousContext(state:CanonicalEnvelope,now=Date.now()) {
   const pet=state.legacy as any,enabled=(name:string)=>state.life.constraints.capabilities.some(c=>c.name===name&&c.enabled&&(!c.requiresPermission||state.life.constraints.permissions.includes(c.requiresPermission)));
   const usage=pet.usage?.[day(now)]??{},food=riceMotivation(state.humanity as any,pet.config??{},now),field=farmFacts(state,now);
+  const operations=enabled('farm.tend')&&!pet.worksite?.inside&&!pet.worksite?.requested?field?.operations??[]:[];
   const attempts=Object.values(pet.qq?.outbound??{}).filter((e:any)=>e.proactive===true&&Number.isFinite(e.at)) as any[];
   const lastContact=Math.max(0,...attempts.map(e=>e.at));
   const work=autonomousWorkTypes.map(actionType=>{try{validateAutonomousWork(state,actionType,now);return {actionType,available:true};}catch(error){return {actionType,available:false,reason:(error as Error).message};}});
@@ -52,7 +53,7 @@ export function autonomousContext(state:CanonicalEnvelope,now=Date.now()) {
   return {cookerReminderId:cookerFacts(state).reminderId??undefined,activities:{
     learning:{available:canRead||canSearch,canRead,canSearch,searchesRemaining,readingsRemaining},
     expression:{available:enabled('self.express'),qqReady:!!pet.qq?.identity&&now-lastContact>=7200000&&Number(pet.wallet?.balance)>=.2,nextQQAt:lastContact?new Date(lastContact+7200000).toISOString():null},
-    farm:{available:enabled('farm.tend')&&!!field?.operation,operation:field?.operation??null},work,
+    farm:{available:operations.length>0,operations,operation:operations[0]??null},work,
     food:{mealDue:food.mealDue,canConsiderCooking:canConsiderCooking(state),options:foodDecisionOptions(state)},
     diary:{enabled:pet.config?.diaryEnabled!==false,automaticAfter:'20:00 Asia/Hong_Kong'}},
     recentAttempts:attemptsForReview.map(a=>({

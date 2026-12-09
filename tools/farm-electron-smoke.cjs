@@ -109,6 +109,10 @@ app.whenReady().then(async()=>{
   assert.equal(await render('document.getElementById("care-progress").textContent'),'1 / 2 次');
   assert.equal(await render('document.getElementById("care-detail").textContent'),'现在可以施肥');
   assert.equal(await render('document.getElementById("rain-detail").textContent'),'人工 0 次 · 雨水 1 次');
+  await farm.weather('main','sunny');
+  await until(()=>render('document.getElementById("care-detail").textContent === "现在可以浇水或施肥"'));
+  await farm.weather('main','light-rain');
+  await until(()=>render('document.getElementById("care-detail").textContent === "现在可以施肥"'));
   assert.match(await render('document.querySelector(".care-status").textContent'),/截至23:59 · 零点结算/);
   await until(()=>desktop.isVisible());
   if(process.env.SILICON_FARM_SMOKE_IMAGE) {

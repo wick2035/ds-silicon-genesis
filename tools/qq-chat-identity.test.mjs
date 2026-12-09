@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {CompanionStore} from '../vendor/pet-plugins/behavior/core.mjs';
 import {CanonicalQQ} from '../dist/host/qq-canonical.js';
 import {RecallDocumentIndex,recallDocuments,recalledMemory,lexicalRecall} from '../dist/host/memory-associations.js';
-import {appendDialogueCorrections,relevantCorrections,groundedDialogue} from '../dist/host/dialogue-evidence.js';
+import {appendDialogueCorrections,relevantCorrections} from '../dist/host/dialogue-evidence.js';
 import {sceneParticipants} from '../dist/kernel/speech-provenance.js';
 import {redactDadNames} from '../vendor/pet-plugins/behavior/memory-privacy.mjs';
 import {CanonicalChat} from '../dist/host/chat-service.js';
@@ -17,10 +17,20 @@ function fixture(events,reply='好呀',extra={},search=async()=>[]) {
   const gate={signal:new AbortController().signal,run:async(_id,fn)=>fn()};
   const store={loadEnvelope:async()=>structuredClone(envelope),load:async()=>structuredClone(envelope.life)};
   const uow={apply:async(_id,version,change)=>{assert.equal(version,envelope.version);const draft=structuredClone(envelope);change(draft);draft.version++;envelope=draft;}};
-  const calls=[];
-  const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream(options){calls.push(options);yield {type:'text',text:Array.isArray(reply)?reply[Math.min(calls.length-1,reply.length-1)]:reply};}}};
+  const calls=[],routes=[];
+  const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},llm:{async *stream(options){
+    if(options.system.includes('这一步决定要不要接群聊的话')){
+      routes.push(options);
+      const batch=JSON.parse(options.messages[0].content);
+      const replyTo=typeof reply==='function'?reply(options):batch.messages.length;
+      yield {type:'text',text:JSON.stringify({replyTo})};
+      return;
+    }
+    calls.push(options);
+    yield {type:'text',text:typeof reply==='function'?reply(options):Array.isArray(reply)?reply[Math.min(calls.length-1,reply.length-1)]:reply};
+  }}};
   const chat=new CanonicalChat(store,gate,uow,{runAs:async(_id,_kind,fn)=>fn()},model,search,undefined,async()=>({message:'ok'}));
-  return {chat,calls,model,gate,store,uow,state:()=>envelope};
+  return {chat,calls,routes,model,gate,store,uow,state:()=>envelope};
 }
 function event(id,type,source,text,actorId,extra={}) {
   const now=new Date().toISOString();return {eventId:id,petId:'main',type,source,actorId,occurredAt:now,receivedAt:now,evidenceLevel:'observed',payload:{text,...extra}};
@@ -74,32 +84,38 @@ test('group turns identify each speaker from trusted source events',async()=>{
   assert.deepEqual(JSON.parse(content).map(item=>item.actorId),['dad','qq-member:abcdef123456','qq-member:999999999999']);
 });
 
-test('messages explicitly aimed at someone else stay silent, including a nearby follow-up',async()=>{
+test('the model can join a reply directed at someone else or stay quiet for a pronoun follow-up',async()=>{
   const friend='qq-member:abcdef123456',room={scene:'group',groupId:'g1'};
   const events=[event('prior','social.message','qq','我在',friend,{...room,nickname:'小鲸',messageId:'quoted'}),
     event('quote','social.message','qq','帮我看看','dad',{...room,addressing:{replyToMessageId:'quoted'}}),
     event('name','social.message','qq','小鲸，帮我看看','dad',room),
     event('follow','social.message','qq','你觉得怎么样？','dad',room)];
-  const f=fixture(events),signal=new AbortController().signal;
+  const f=fixture(events,options=>options.system.includes('这一步决定要不要接群聊的话')?null:'这话题本鱼也有点好奇。');
   const input=ids=>({petId:'main',scene:'group',messages:ids.map(eventId=>({eventId,text:'无关',isOwner:true}))});
-  assert.equal(await f.chat.qqTurn(input(['quote']),signal),null);
-  assert.equal(await f.chat.qqTurn(input(['name','follow']),signal),null);
-  assert.equal(f.calls.length,0);
-  assert.equal(f.state().life.events.length,events.length);
+  assert.equal(await f.chat.qqTurn(input(['quote']),f.gate.signal),'这话题本鱼也有点好奇。');
+  assert.match(f.calls[0].system,/"addressedTo":"others"/);
+  assert.equal(await f.chat.qqTurn(input(['name','follow']),f.gate.signal),null);
+  assert.equal(f.calls.length,1);
+  const {messages}=JSON.parse(f.routes[0].messages[0].content);
+  assert.equal(messages[0].textAddressHint.name,'小鲸');
+  assert.equal(messages[1].addressedTo,'unspecified');
 });
 
-test('a direct address to the pet wins over the last speaker in a mixed batch',async()=>{
+test('a model can choose an earlier message as the shared anchor for recall, storage, and reply',async()=>{
   const room={scene:'group',groupId:'g1'},friend='qq-member:abcdef123456';
   const events=[event('fish','social.message','qq','你吃饭了吗','dad',{...room,addressing:{mentionsPet:true}}),
     event('other','social.message','qq','你去拿吧','dad',{...room,addressing:{mentionedActors:[friend]}})];
-  const f=fixture(events),anchors=[];
+  const f=fixture(events,options=>options.system.includes('这一步决定要不要接群聊的话')?1:'好呀'),anchors=[];
   const reply=await f.chat.qqTurn({petId:'main',scene:'group',messages:events.map(({eventId})=>({eventId,text:'无关',isOwner:true})),
-    selectReplyTo:id=>anchors.push(id)},new AbortController().signal);
+    selectReplyTo:(id,preserve)=>anchors.push([id,preserve])},new AbortController().signal);
   assert.equal(reply,'好呀');
-  assert.deepEqual(anchors,['fish']);
+  assert.deepEqual(anchors,[['fish',true]]);
   const lines=JSON.parse(f.calls[0].messages.at(-1).content);
   assert.deepEqual(lines.map(line=>[line.addressedTo,line.replyTarget]),[['pet',true],['others',false]]);
   assert.match(f.calls[0].system,/收话人依据/);
+  assert.equal(f.state().life.events.find(event=>event.type==='conversation.user').payload.focusEventId,'fish');
+  assert.match(f.routes[0].messages[0].content,/platformMentions/);
+  assert.equal(f.routes[0].tools,undefined);
 });
 
 test('ambiguous aliases and references from another group do not invent a recipient',async()=>{
@@ -114,7 +130,8 @@ test('ambiguous aliases and references from another group do not invent a recipi
   assert.match(f.calls[0].system,/"addressedTo":"unspecified"/);
   assert.doesNotMatch(f.calls[0].system,/不应看见/);
   assert.equal(await f.chat.qqTurn({petId:'main',scene:'group',messages:[{eventId:'quote',isOwner:true,text:''}]},new AbortController().signal),null);
-  assert.equal(f.calls.length,1);
+  assert.equal(f.calls.length,2);
+  assert.match(f.calls[1].system,/unresolved-quote/);
 });
 
 test('quoting the pet uses a confirmed delivery to the same QQ group',async()=>{
@@ -282,14 +299,72 @@ test('a denial and a delivered amendment survive restart, and deleting evidence 
   const reopened=JSON.parse(JSON.stringify(life));
   assert.equal(appendDialogueCorrections(reopened),0);
   const question=e('again','social.message','qq','上次为什么怪我',actor,86400,g);
-  assert.doesNotMatch(groundedDialogue('尾巴怎么了？','就是你弄伤的',[]),/就是你/);
-  assert.equal(groundedDialogue('你说过什么？','我说过“你干的”。',[]),'我说过“你干的”。');
   const matches=relevantCorrections(reopened,question,question.payload.text);
-  assert.equal(matches.length,1);assert.doesNotMatch(groundedDialogue(question.payload.text,'本鱼没认错',matches),/没认错/);
+  assert.equal(matches.length,1);assert.match(matches[0].dialogueCorrection.amendment,/我记错了/);
   assert.equal(relevantCorrections(reopened,{...question,actorId:'qq-member:b'},'认了就行').length,0);
   assert.equal(relevantCorrections(reopened,question,'这次考试认了就行').length,0);
   reopened.invalidSources.delivery8='deleted';
   assert.deepEqual(relevantCorrections(reopened,question,question.payload.text),[]);
+});
+
+test('an invalid group choice fails without a reply, memory lookup, or tool call',async()=>{
+  const room={scene:'group',groupId:'g1'};
+  const events=[event('old','social.message','qq','你好','dad',room),event('new','social.message','qq','想聊吗','qq-member:friend',room)];
+  const f=fixture(events,()=>3);
+  let selected=false;
+  await assert.rejects(f.chat.qqTurn({petId:'main',scene:'group',messages:events.map(({eventId})=>({eventId})),
+    selectReplyTo:()=>{selected=true;}},f.gate.signal),/群聊回复目标选择失败/);
+  assert.equal(selected,false);
+  assert.equal(f.calls.length,0);
+  assert.equal(f.state().life.events.length,2);
+});
+
+function attributionReview(options, verdict){
+  const {segments,facts}=JSON.parse(options.messages[0].content);
+  return JSON.stringify({workIntent:false,segments:segments.map(text=>({text,kind:'other',scope:'none',
+    supported:true,time:'none',evidence:[],...verdict(text,facts)}))});
+}
+
+test('an observed action preserves the model’s evidence-backed reply and other topics',async()=>{
+  const observed=event('knock','body.observed','helper','', 'dad',{event:'knock'});
+  const answer='刚才是你敲的，我有点被吓到了。咱们继续聊鱼吧。';
+  const f=fixture([observed],options=>options.system.includes('独立事实审核器')?
+    attributionReview(options,(text,facts)=> text.includes('你敲')?{kind:'fact',scope:'attribution',
+      time:'recent',evidence:[facts.actions.find(item=>item.actorId==='dad').id]}:{}):answer);
+  assert.equal(await f.chat.turn({requestId:'knock',petId:'main',channel:'desktop',actorId:'dad',text:'刚才谁敲我了？'},f.gate.signal),answer);
+  assert.match(f.calls[0].system,/"event":"knock"/);
+  assert.equal(f.calls.length,2);
+  assert.ok(f.state().life.events.at(-1).payload.sourceIds.includes('knock'));
+});
+
+test('an unattributed collision and a historical correction are passed to a read-only revision',async()=>{
+  const impact=event('collision','body.observed','helper','',undefined,{event:'collision'});
+  const correction={id:'amendment',valid:true,sourceIds:['older-answer'],createdAt:impact.occurredAt,
+    dialogueCorrection:{personId:'dad',channel:'desktop',subject:'就是你撞的',denial:'我没撞',amendment:'那次是本鱼记错了。'}};
+  const older=event('older-answer','conversation.assistant','desktop',correction.dialogueCorrection.amendment);
+  const answer='那次是本鱼记错了。我还想和你聊海里的鱼。';
+  let revisions=0;
+  const f=fixture([older,impact],options=>{
+    if(options.system.includes('独立事实审核器'))return attributionReview(options,(text,facts)=>{
+      assert.equal(facts.actions.find(item=>item.type==='body.observed').actorId,null);
+      if(text.includes('你撞'))return {kind:'fact',scope:'attribution',supported:false};
+      if(text.includes('我没认错'))return {kind:'fact',scope:'correction',supported:false};
+      return text.includes('记错')?{kind:'fact',scope:'correction',evidence:[facts.corrections[0].id]}:{};
+    });
+    if(options.system.includes('只改写待核实')){
+      revisions++;
+      assert.equal(options.embodied,undefined);
+      assert.equal(options.tools,undefined);
+      return answer;
+    }
+    return '本鱼没认错，就是你撞的。我还想和你聊海里的鱼。';
+  },{memories:[correction]});
+  const partials=[];
+  assert.equal(await f.chat.turn({requestId:'corrected',petId:'main',channel:'desktop',actorId:'dad',
+    text:'上次为什么怪我？我没撞。',onPartial:value=>partials.push(value)},f.gate.signal),answer);
+  assert.equal(revisions,1);
+  assert.deepEqual(partials,[]);
+  assert.ok(f.state().life.events.find(event=>event.type==='conversation.assistant'&&event.payload.text===answer).payload.sourceIds.includes('amendment'));
 });
 
 test('a shared private name, an unheard draft and a raw group message retain their distinct sources',async()=>{

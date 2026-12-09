@@ -14,9 +14,8 @@ export function foodDecisionOptions(state:CanonicalEnvelope) {
   const cookingPending=state.life.actions.some(a=>a.actionType==='service.cook-rice'&&['PENDING','DISPATCHED','UNKNOWN'].includes(a.status));
   const cookBlock=cookingPending?'上一次开锅还在等确认':cooker.batch?'锅里正在煮饭':
     cooker.remaining?'锅里还有熟饭':cooker.raw===0?'米缸里没有生米':foodResult(()=>validateStartCooking(state,1));
-  const priority=inventory.find(item=>item.status==='available')?.source;
-  const edible=inventory.filter(item=>item.status==='available'&&item.source===priority).map(item=>item.id);
-  return {purchase,cooking:{maxBowls:cookBlock?0:cooker.maxBowls,reason:cookBlock},eating:{itemIds:edible,
+  const bowls=inventory.filter(item=>item.status==='available');
+  return {purchase,cooking:{maxBowls:cookBlock?0:cooker.maxBowls,reason:cookBlock},eating:{itemIds:availableItemIds,bowls,
     reason:availableItemIds.length?null:'目前没有可吃的熟饭'}};
 }
 
@@ -43,7 +42,7 @@ export function foodDecisionBlock(state:CanonicalEnvelope,type:string,parameters
   if(options.eating.reason||!parameters)return options.eating.reason;
   const invalid=foodResult(()=>validateRiceMeal(state,parameters.itemId));
   if(invalid)return invalid;
-  return options.eating.itemIds.includes(parameters.itemId as string)?null:'请先吃锅里可用的熟饭，或选择另一碗仍可用的饭';
+  return options.eating.itemIds.includes(parameters.itemId as string)?null:'这碗饭正在使用，请刷新库存';
 }
 
 /** Keep the relevant condition stable through chat, routine hunger and small

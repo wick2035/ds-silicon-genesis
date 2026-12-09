@@ -5,7 +5,7 @@ type Archive=Pick<LifeState,'events'|'invalidSources'|'actions'|'receipts'|'memo
 const fields=(e?:LifeEvent)=>(e?.payload??{}) as Record<string,any>;
 const words=(e?:LifeEvent)=>String(fields(e).text??'');
 const person=(e?:LifeEvent)=>e?.roleplayActor==='gpt'?'gpt':e?.actorId;
-const live=(s:Archive,id:string)=>!Object.hasOwn(s.invalidSources,id);
+const live=(s:Pick<Archive,'invalidSources'>,id:string)=>!Object.hasOwn(s.invalidSources,id);
 export const admitted=/(?:我|本鱼)(?:刚才|之前|刚刚)?(?:冤枉|误会|怪错|认错|记错|说错|弄错)|(?:是我|是本鱼)(?:的错|错了)|错怪你|不该怪你/u;
 export const denial=/(?:不是我(?:做|干|弄|碰|说|的)|我(?:可|真的|根本|连.{0,12}都)?没(?:有)?(?:碰|摸|打|拿|说|做|干|动|弄|答应)|我.{0,8}都没(?:碰|摸|拿|动)|说了没碰|你认错人|你记错了|哪只眼睛看见是我)/u;
 const blame=/(?:都是你(?:的错|害的)|就是你(?:干|害|弄|碰|打|偷|骗)|你干的|是你(?:干的|害|弄|碰|打|偷|骗)|你把.{1,16}(?:弄伤|弄坏|打伤|烧|砍|偷)|赖你)/u;
@@ -103,9 +103,15 @@ export function relevantCorrections(s:Archive,current:LifeEvent|undefined,text:s
     .sort((a,b)=>Date.parse(b.createdAt)-Date.parse(a.createdAt)).slice(0,3);
 }
 
-export function groundedDialogue(text:string,output:string,corrections:Memory[],personId?:string){
-  corrections=corrections.filter(m=>!personId||m.dialogueCorrection?.personId===personId);
-  if(corrections.length&&correctionFollowup(text)&&(/(?:没|没有)(?:认错|记错|怪错)|(?:明明|本来)就是你/u.test(output)||accusesListener(output)))return '我记得，我当时说过“'+corrections[0].dialogueCorrection!.amendment+'”';
-  if(accusesListener(output))return '我没看清是谁，不该认定是你。';
-  return output;
+export const attributionConcern=(text:string)=>accusesListener(text)||
+  /(?:你|爸爸|GPT|群友|他|她|谁).{0,10}(?:害|弄伤|弄坏|打伤|打了|打我|敲|砸|推|甩|撞|扣.{0,3}钱|偷|骗|冤枉|碰.{0,4}(?:我|本鱼)|摸.{0,4}(?:我|本鱼))|(?:怪|归咎于|是).{0,5}(?:你|爸爸|GPT|他|她)的错/u.test(text);
+
+export function dialogueActions(state:Pick<Archive,'events'|'invalidSources'>,at:number){
+  return state.events.filter(event=>event.evidenceLevel==='observed'&&live(state,event.eventId)&&
+    Date.parse(event.occurredAt)<=at&&
+    (event.source==='helper'&&['body.observed','interaction.farm'].includes(event.type)||
+      event.source==='user'&&['interaction.operation','interaction.worksite','interaction.farm'].includes(event.type)))
+    .slice(-16).map(event=>({id:'attribution:'+event.eventId,at:event.occurredAt,
+      actorId:event.actorId??null,roleplayActor:event.roleplayActor??null,
+      type:event.type,detail:event.payload,sourceIds:[event.eventId]}));
 }

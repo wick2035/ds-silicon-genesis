@@ -76,7 +76,10 @@ test('desktop and bound QQ account use GPT provenance across a switch while a gr
   const qq=new CanonicalQQ(reader,uow,gate,()=>({}),authority);
   const calls=[];
   const model={agentDefaultModel:{currentSelection:()=>({provider:'test',model:'test'})},
-    llm:{async *stream(input){calls.push(input);yield {type:'text',text:'听见啦。'};}}};
+    llm:{async *stream(input){
+      if(input.system.includes('这一步决定要不要接群聊的话')){yield {type:'text',text:'{"replyTo":2}'};return;}
+      calls.push(input);yield {type:'text',text:'听见啦。'};
+    }}};
   const chat=new CanonicalChat(reader,gate,uow,{runAs:async(_id,_kind,fn)=>fn()},model,async()=>[]);
   await presence('main','gpt');
   await chat.turn({requestId:'gpt-desktop',petId:'main',channel:'desktop',actorId:'dad',text:'桌面消息'},gate.signal);

@@ -5,7 +5,7 @@ import {foodDecisionBlock,foodDecisionOptions,isFoodAction,recentFoodOutcomes} f
 import {experienceProvenance,EXPERIENCE_RULE} from '../kernel/experience-provenance.js';
 import {practiceGoalFor} from '../kernel/goal-lifecycle.js';
 import {autonomousDecisionKey,repeatedAutonomousAction} from './autonomous-context.js';
-import {FARM_WEATHER_AWARENESS,farmFacts,farmVisit} from './farm.js';
+import {FARM_WEATHER_AWARENESS,farmActionTarget,farmFacts,farmVisit,type FarmAction} from './farm.js';
 import {COMPANION_PERSONALITY,TIME_AWARENESS,riceMotivation} from './companion-personality.js';
 import {createHash} from 'node:crypto';
 import {selfModelContext,STABLE_PERSONALITY} from './self-model-context.js';
@@ -21,7 +21,7 @@ import type {PetGate,UnitOfWork,OutboxDispatcher} from '../storage/uow.js';
 import type {ActionCoordinator} from './action-coordinator.js';
 
 type Stream={stream(input:any):AsyncIterable<any>};
-type Speech={listener?:string;petId:string;requestId:string;sourceIds:string[];contextExcludeIds?:string[];allowActions:boolean;actionAllowlist?:readonly string[];privateTime?:boolean;finishOnFarmReceipt?:boolean};
+type Speech={listener?:string;petId:string;requestId:string;sourceIds:string[];contextExcludeIds?:string[];allowActions:boolean;actionAllowlist?:readonly string[];privateTime?:boolean};
 const empty={type:'object',properties:{},additionalProperties:false};
 const executable=new Set(Object.keys(actionCatalog));
 executable.add('care.water');
@@ -104,9 +104,8 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
         const practice=speech.actionAllowlist?practiceGoalFor(draft.life,type):undefined;
         const sourceIds=[...new Set([...speech.sourceIds,...(practice?.sourceIds??[])])];
         if(type==='farm.tend'){
-          const field=farmFacts(draft,Date.parse(now));
-          if(!field?.operation || field.operation!==parameters.operation)throw Error('请根据稻田实况选择当前可做的农活');
-          if(!sourceIds.includes(field.weatherEventId))sourceIds.push(field.weatherEventId);
+          const {weatherEventId}=farmActionTarget(draft,parameters as FarmAction,Date.parse(now));
+          if(!sourceIds.includes(weatherEventId))sourceIds.push(weatherEventId);
         }
         const interruptPolicy=type==='body.activity'||type==='farm.tend'?'interruptible':'safe-point';
         draft.life.actions.push({id,petId:speech.petId,actionType:type,parameters,...(speech.actionAllowlist?{autonomous:true,decisionKey:autonomousDecisionKey(draft,type,parameters)}:{}),...(practice?{goalId:practice.id}:{}),priority:60,interruptPolicy,requiredCapabilities:[type],expectedStateVersion:draft.version,sourceIds,status:'PROPOSED',createdAt:now,updatedAt:now});return {};
@@ -133,7 +132,7 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
   }
   return {wrap(model:Stream):Stream {return {async *stream(options:any){
     const speech=options.embodied as Speech|undefined;
-    if(!speech||options.speechOnly){yield* model.stream({...options,embodied:undefined});return;}
+    if(!speech){yield* model.stream({...options,embodied:undefined});return;}
     const signal=AbortSignal.any([options.signal??gate.signal,gate.signal,AbortSignal.timeout(90000)]);
     const lastUser=options.messages.findLast((m:any)=>m.role==='user')?.content;
     const query=typeof lastUser==='string'?lastUser:Array.isArray(lastUser)?lastUser.filter((b:any)=>b.type==='text').map((b:any)=>b.text).join(' '):'';
@@ -149,7 +148,7 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
     if(speech.actionAllowlist)for(let i=allowed.length-1;i>=0;i--)if(!speech.actionAllowlist.includes(allowed[i]))allowed.splice(i,1);
     const toolsFor=(allowed: string[])=>[{name:'sense_self',description:'感知此刻身体、需求、钱包、稻田天气、近期真实互动与行动结果。',inputSchema:empty},
       ...(canPublishMoment?[{name:'publish_moment',description:'把自己写的一两句说说真实发布到本机生命空间。正文160字以内，用自己的口吻分享具体经历与感受；sourceId 必须取自当前说说实况的 sources。根据实际经历决定分享什么。这不是发QQ消息。收到 COMPLETED 才算发布成功。',inputSchema:{type:'object',properties:{text:{type:'string',minLength:1,maxLength:160},sourceId:{type:'string'}},required:['text','sourceId'],additionalProperties:false}}]:[]),
-      ...(speech.allowActions&&allowed.length?[{name:'act',description:'按需要选择一次真实行动。吃饭优先选锅里的熟饭（source=cooker），再选冰箱库存；没饭才考虑买。自己煮饭用 service.cook-rice。'+JSON.stringify(speech.actionAllowlist?Object.fromEntries(Object.entries(actionCatalog).filter(([type])=>allowed.includes(type))):actionCatalog),inputSchema:{type:'object',properties:{actionType:{type:'string',enum:allowed},parameters:{type:'object'}},required:['actionType','parameters'],additionalProperties:false}},
+      ...(speech.allowActions&&allowed.length?[{name:'act',description:'按需要选择一次真实行动。吃饭可以在锅里和冰箱的可用熟饭中自己选一碗；没饭可以考虑买。自己煮饭用 service.cook-rice。'+JSON.stringify(speech.actionAllowlist?Object.fromEntries(Object.entries(actionCatalog).filter(([type])=>allowed.includes(type))):actionCatalog),inputSchema:{type:'object',properties:{actionType:{type:'string',enum:allowed},parameters:{type:'object'}},required:['actionType','parameters'],additionalProperties:false}},
       ...(enterFarm?[{name:'enter_farm',description:'自主进稻田看一看、等爸爸来教或待在田边。等窗口确认进场后才算到达。',inputSchema:empty}]:[]),
       ...(leaveFarm?[{name:'leave_farm',description:'离开稻田回桌面，等离场确认再说自己已回来。',inputSchema:empty}]:[]),
       {name:'enter_worksite',description:'自主决定进入工地，即使没有任务也可以去；收到窗口进场确认才算到达。',inputSchema:empty},
@@ -190,7 +189,7 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
         'seedling、heading 或 ripe 表示田里已有一季水稻；种子库存只算未使用的种子。careProgress / careTarget 是当天合计照料进度，careCompleted 是实际人工次数，rain 是雨水次数，nextCareAt 是最早可继续的时间。小雨抵一次照料，大雨抵两次；同日雨水取最高次数，与人工合计两次即达标，截至香港时间23:59，零点归档。weatherBlocked 为 true 时等天气好转再去。'+
         '解释已发生的农活时，以完成回执为准；已有水稻时，不能再次播种。对方只问状态时，就按实况回答。'+
         (enterFarm?'想先进稻田看看或等爸爸教时，调用 enter_farm。inside 为 true 就已经在田边。':'')+
-        '只想先买几束时用 farm.buy-seeds，传当前 seeds.stock、unitCharge=seeds.charge 和本次 count，最多买当前能负担的一季缺口。分次购买可一直存到播种。决定立刻播种、浇水、施肥或收割时才调用 act 的 farm.tend，operation 用实况给出的值；播种缺种子时须决定是否接受 seedPurchase 报价，接受时原样传入。根据进场确认和农活回执说实际结果。':'';
+        '只想先买几束时用 farm.buy-seeds，传当前 seeds.stock、unitCharge=seeds.charge 和本次 count，最多买当前能负担的一季缺口。分次购买可一直存到播种。决定立刻播种、浇水、施肥或收割时才调用 act 的 farm.tend，operation 从实况的 operations 中选一项；播种缺种子时须决定是否接受 seedPurchase 报价，接受时原样传入。根据进场确认和农活回执说实际结果。':'';
       const momentContext=canPublishMoment?'\n说说实况：'+promptData({...momentPublication(decision.envelope.life),emotions:decision.envelope.humanity.emotions??null},3800)+'\n'+MOMENT_WRITING_RULE+'\n爸爸让你现在写或发说说、且你决定分享时，在本轮调用 publish_moment，写入成功后再告诉他结果，不用口头承诺代替。只讨论说说时可以不发布。没有可分享的经历或发布间隔未满时如实说明。':'';
       const directPrefix='[直答]';
       const replyProtocol=options.desktopStream?'\n可以直接回答时，正文以 [直答] 开头，随后直接回应本轮发言者。这个前缀表示你的话可以立即显示。本轮还需要感知或行动时先调用工具，不要加前缀或提前声称结果。':'';
@@ -274,10 +273,6 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
             const physical=initial.envelope.life.constraints.capabilities.some(cap=>cap.name===p.actionType&&cap.physical)||p.actionType==='care.water'||p.actionType==='service.eat-rice';
             if(uncertainBody&&physical)throw Error('本轮身体动作的结果未确认，先等确认');
             result=await execute(speech,p.actionType,p.parameters,`${speech.requestId}:${round}:${index}`,signal,signature);
-            if(speech.finishOnFarmReceipt&&p.actionType==='farm.tend'&&(result as any)?.status==='COMPLETED'&&(result as any).receipt){
-              yield {type:'farm-result'};
-              return;
-            }
             if(physical&&(result as any)?.status==='UNKNOWN')uncertainBody=true;
           }
           else if(c.name==='enter_farm'){
@@ -292,7 +287,7 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
           else throw Error('工具不存在');
         }catch(error){isError=true;result={status:'failed',reason:error instanceof Error?error.message:'行动失败'};}
         const current=await reader.loadEnvelope(speech.petId);
-        messages.push({role:'tool',toolCallId:c.id,isError,content:promptData({result,身体:current?.humanity?.stats,...(['begin_work','enter_worksite','stop_work','leave_worksite'].includes(c.name)&&current?{工地现状:worksiteFacts(current)}:{}),...(c.name==='act'&&isFoodAction(actionType??'')?{food:current?riceMotivation(current.humanity as any,(current.legacy as any).config??{}):null,饭钱:(current?.legacy as any)?.wallet?.balance,库存:current?riceInventory(current):[],食物可用性:current?riceAvailability(current):null}:{})},5000)});index++;
+        messages.push({role:'tool',toolCallId:c.id,isError,content:promptData({result,身体:current?.humanity?.stats,...(['begin_work','enter_worksite','stop_work','leave_worksite'].includes(c.name)&&current?{工地现状:worksiteFacts(current)}:{}),...(c.name==='act'&&actionType==='farm.tend'&&current?{稻田:farmFacts(current)}:{}),...(c.name==='act'&&isFoodAction(actionType??'')?{food:current?riceMotivation(current.humanity as any,(current.legacy as any).config??{}):null,饭钱:(current?.legacy as any)?.wallet?.balance,库存:current?riceInventory(current):[],食物可用性:current?riceAvailability(current):null}:{})},5000)});index++;
       }
       // The next round senses again after the action and its receipt.
     }
