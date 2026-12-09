@@ -40,7 +40,8 @@ import type { DurableCognitiveBudget } from './cognitive-budget.js';
 interface Reader { loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>; load(petId:string):Promise<LifeState|null>; projectEnvelope?(envelope:CanonicalEnvelope):LifeState; projectChatEnvelope?(envelope:CanonicalEnvelope):LifeState }
 interface Model { agentDefaultModel:{currentSelection():{provider:string;model:string}}; llm:{embodiedTools?:boolean;stream(options:unknown):AsyncIterable<any>} }
 type GroupRouting={focus:ReturnType<typeof groupAddressing>['lines'][number];context:ReturnType<typeof groupAddressing>['context'];contextSources:string[]};
-interface Turn { requestId:string; petId:string; channel:'desktop'|'qq-c2c'|'qq-group'; text:string; actorId:string; sourceEventIds?:string[]; groupRouting?:GroupRouting; sleepCatchupId?:string; onGroupMention?:(actorId:string)=>void; onPartial?:(text:string)=>void; onMeme?:(name:string)=>void; onUsage?:(usage:{inputTokens:number;outputTokens:number;cachedTokens:number})=>void; attachments?:Array<{petId:string;id:string;sourceEventId:string}> }
+interface Turn { requestId:string; petId:string; channel:'desktop'|'qq-c2c'|'qq-group'; text:string; actorId:string; sourceEventIds?:string[]; groupRouting?:GroupRouting; sleepCatchupId?:string; onGroupMention?:(actorId:string)=>void; onPartial?:(text:string)=>void; onMeme?:(name:string)=>void; onReasoningId?:(id:string)=>void; onUsage?:(usage:{inputTokens:number;outputTokens:number;cachedTokens:number})=>void; attachments?:Array<{petId:string;id:string;sourceEventId:string}> }
+const CHAT_REASONING_LIMIT=16000;
 class GroupSleepRoutingChanged extends Error {}
 const unconsciousReply='【系统】大肥鱼昏迷了，请在照料页抢救。';
 const CHAT_SYSTEM_LIMIT=20_000;
@@ -136,7 +137,10 @@ export class CanonicalChat {
     const initialCommit=this.edit<{reply:string|null}>(input.petId,draft=>{
       const legacy=draft.legacy as Record<string,any>; legacy.chatTurns ||= {};
       const prior=legacy.chatTurns[id];
-      if(prior){if(prior.fingerprint!==fingerprint)throw new Error('对话标识冲突'); if(prior.status==='completed'){if(Array.isArray(prior.sources) && prior.sources.some((source:string)=>Object.hasOwn(draft.life.invalidSources,source)))throw new Error('对话来源已失效');if(typeof prior.meme==='string')input.onMeme?.(prior.meme);if(input.channel==='qq-group'&&typeof prior.mentionActorId==='string')input.onGroupMention?.(prior.mentionActorId);return {reply:String(prior.reply)};} throw new Error(prior.status==='running'?'对话正在处理':'对话未完成，请使用新请求标识');}
+      if(prior){if(prior.fingerprint!==fingerprint)throw new Error('对话标识冲突'); if(prior.status==='completed'){if(Array.isArray(prior.sources) && prior.sources.some((source:string)=>Object.hasOwn(draft.life.invalidSources,source)))throw new Error('对话来源已失效');if(typeof prior.meme==='string')input.onMeme?.(prior.meme);if(input.channel==='qq-group'&&typeof prior.mentionActorId==='string')input.onGroupMention?.(prior.mentionActorId);
+        const assistantId='chat-assistant:'+id;
+        if(input.onReasoningId&&!Object.hasOwn(draft.life.invalidSources,assistantId)&&draft.life.events.some(event=>event.eventId===assistantId&&event.modelReasoning))input.onReasoningId(assistantId);
+        return {reply:String(prior.reply)};} throw new Error(prior.status==='running'?'对话正在处理':'对话未完成，请使用新请求标识');}
       if(!asksIdentity&&!isUnconscious(draft.humanity)&&!sceneMove&&!/^\/(?:休息|打盹|醒来|甜食)$/u.test(text))checkSimulatedSpending(draft,'chat');
       for(const attachment of input.attachments??[]) {const event=draft.life.events.find(e=>e.eventId===attachment.sourceEventId);if(!event||event.type!=='attachment.shared'||(event.payload as any)?.attachmentId!==attachment.id||Object.hasOwn(draft.life.invalidSources,attachment.sourceEventId))throw Error('图片附件来源无效');}
       for(const source of input.sourceEventIds??[]) if(!draft.life.events.some(e=>e.eventId===source)||Object.hasOwn(draft.life.invalidSources,source))throw new Error('对话来源不可用');
@@ -390,6 +394,8 @@ export class CanonicalChat {
       const selection=spoofedDad?undefined:this.model.agentDefaultModel.currentSelection();
       if(!asksIdentity&&!spoofedDad&&(!selection?.provider||!selection.model))throw new Error('模型不可用');
       await worksiteReady;let output='',meme:string|undefined,farmFinished=false;
+      const captureReasoning=input.channel==='desktop';
+      let reasoningText='',reasoningTruncated=false;
       if(traceTiming)console.info('[chat-prompt]',state.legacyContext.personaDescription.length,COMPANION_PERSONALITY.length,system.length);timing('generate');let firstText=true;const tokenUsage={inputTokens:0,outputTokens:0,cachedTokens:0};
       system+='\n'+SPEAKER_MEMORY_RULE+'\n'+EXPERIENCE_RULE;
       const human=turnSnapshot?.humanity??envelope?.humanity;
@@ -428,8 +434,13 @@ export class CanonicalChat {
         !/帮|现在去|请你|给我|执行|发布|发表|写.{0,4}说说|进工地|搬砖|喝水|吃饭|煮饭|去.{0,4}田|收割|播种|浇水|施肥/u.test(focusText);
       if(ordinary&&toolAware)system+='\n'+COMPANION_PERSONALITY+'\n当前身体：'+promptData(state.body,750)+'。这轮自然接话，根据最新状态谈感受。';
       const generate=async()=>{
-        for await(const part of this.model.llm.stream({...selection,system,desktopStream:input.channel==='desktop'&&!!input.onPartial,streamText:!group,embodiedSnapshot:turnSnapshot??envelope,beforeActions:initialCommit,speechOnly:ordinary,embodied:{listener:identity?.speaker,petId:input.petId,requestId:'chat:'+id,sourceIds:[userEventId],contextExcludeIds:[userEventId,...(input.sourceEventIds??[])],allowActions:true,privateTime:!group,finishOnFarmReceipt:true},messages:[...history,{role:'user',content:input.attachments?.length?[{type:'text',text},...input.attachments.map(a=>({type:'image',attachment:{petId:a.petId,id:a.id}}))]:text}],signal:combined,maxTokens:group?280:500,reasoningEffort:'low'})) {
+        for await(const part of this.model.llm.stream({...selection,system,desktopStream:input.channel==='desktop'&&!!input.onPartial,streamText:!group,embodiedSnapshot:turnSnapshot??envelope,beforeActions:initialCommit,speechOnly:ordinary,embodied:{listener:identity?.speaker,petId:input.petId,requestId:'chat:'+id,sourceIds:[userEventId],contextExcludeIds:[userEventId,...(input.sourceEventIds??[])],allowActions:true,privateTime:!group,finishOnFarmReceipt:true},messages:[...history,{role:'user',content:input.attachments?.length?[{type:'text',text},...input.attachments.map(a=>({type:'image',attachment:{petId:a.petId,id:a.id}}))]:text}],signal:combined,maxTokens:group?280:500,reasoningEffort:'low',captureReasoning})) {
           if(part?.type==='usage'){tokenUsage.inputTokens+=part.inputTokens??0;tokenUsage.outputTokens+=part.outputTokens??0;tokenUsage.cachedTokens+=part.cachedTokens??0;}
+          if(captureReasoning&&part?.type==='reasoning-delta'&&typeof part.text==='string'&&!reasoningTruncated){
+            const available=CHAT_REASONING_LIMIT-reasoningText.length;
+            reasoningTruncated=part.text.length>available;
+            reasoningText+=part.text.slice(0,available);
+          }
           if(part?.type==='farm-result'){farmFinished=true;return;}
           if(part?.type==='meme')meme=part.name;
           if(part?.type==='text-reset'){meme=undefined;output='';input.onPartial?.('');}
@@ -444,6 +455,7 @@ export class CanonicalChat {
       phase='publish';
       const thought=extractThought(output);
       const draftText=removeHistoryPrefix(thought.reply);
+      const cleanReply=(text:string)=>redactDadNames(text.replace(/\[愿意去工地\]/gu,'').replace(/<(?:body|service)>[\s\S]*?<\/(?:body|service)>/gi,'').trim());
       // Actual attributed touch evidence may answer a matching touch question.
       // A collision, a quote or a model's earlier accusation cannot identify its cause.
       const touch=incoming?.actorId&&correctionFollowup(focusText)&&state.events.find(e=>{
@@ -480,9 +492,10 @@ export class CanonicalChat {
         if(!deferred && (/(?:这就|马上|现在|立刻).{0,10}(?:搬|进去|进工地|去工地|干活|开工|干|工作)|我(?:自己|愿意|决定|去|来|进).{0,10}(?:搬|进去|进工地|去工地)|我进去(?:了|啦)|(?:这趟|这一趟)我搬/u.test(output) || /^(?:愿意|好啊|行啊|可以|好[，,！!]).{0,40}(?:去试|去搬|搬一|搬块|进去|去工地|进工地)/u.test(output)))worksiteIntent=true;
 
       }
-      output=redactDadNames(output.replace(/\[愿意去工地\]/gu,'').replace(/<(?:body|service)>[\s\S]*?<\/(?:body|service)>/gi,'').trim());if(!farmFinished&&(!output || output.length>4000 || combined.aborted))throw new Error('模型没有给出完整回复');
+      output=cleanReply(output);if(!farmFinished&&(!output || output.length>4000 || combined.aborted))throw new Error('模型没有给出完整回复');
       if(!this.grounding && worksiteIntent && !(state.legacyContext.worksite as any)?.inside && /我进去了|我进去啦/u.test(output))throw Error('动作状态尚未核实');
-      let decidedToWork=false;
+      let decidedToWork=false,reasoningId:string|undefined;
+      const reasoning=redactDadNames(reasoningText.trim());
         await this.edit(input.petId,draft=>{
         if(isUnconscious(draft.humanity))throw Error(unconsciousReply);
         const legacy=draft.legacy as Record<string,any>, turn=legacy.chatTurns?.[id];
@@ -515,7 +528,9 @@ export class CanonicalChat {
         }
         if(!workBlocked && !this.grounding)output=groundActionReply(groundWorksiteReply(output,draft),draft);
         if(mentionActorId&&!mentionAvailable(draft,mentionActorId)){mentionActorId=undefined;output='暂时无法点名，请确认对象';}
-        draft.life.events.push({eventId:assistantId,petId:input.petId,type:'conversation.assistant',source:input.channel,occurredAt:now,receivedAt:now,evidenceLevel:'inferred',causationId:userId,payload:{text:output,...(mentionActorId?{mentionActorId}:{}),...(meme?{meme}:{}),tokenUsage,channel:input.channel,...(typeof groupId==='string'?{groupId}:{}),sourceIds:sources}});
+        const modelReasoning=reasoning&&selection?{text:reasoning,model:selection.model,truncated:reasoningTruncated,replyAdjusted:output!==cleanReply(draftText)}:undefined;
+        if(modelReasoning)reasoningId=assistantId;
+        draft.life.events.push({eventId:assistantId,petId:input.petId,type:'conversation.assistant',source:input.channel,occurredAt:now,receivedAt:now,evidenceLevel:'inferred',causationId:userId,...(modelReasoning?{modelReasoning}:{}),payload:{text:output,...(mentionActorId?{mentionActorId}:{}),...(meme?{meme}:{}),tokenUsage,channel:input.channel,...(typeof groupId==='string'?{groupId}:{}),sourceIds:sources}});
         if(input.channel==='desktop'&&admitted.test(output))appendDialogueCorrections(draft.life,assistantId);
         if(workDecision)draft.life.events.push({eventId:String(workDecision.eventId),petId:input.petId,type:'labor.decision',source:'model',occurredAt:now,receivedAt:now,evidenceLevel:'inferred',causationId:assistantId,payload:{contractId:workDecision.contractId,choice:'work',reason:'conversation',sourceIds:[userId,assistantId]}});
         turn.status='completed';turn.reply=output;turn.mentionActorId=mentionActorId;turn.meme=meme;turn.sources=sources;turn.completedAt=Date.now();turn.tokenUsage=tokenUsage;return undefined;
@@ -523,6 +538,7 @@ export class CanonicalChat {
       if(tokenUsage.inputTokens||tokenUsage.outputTokens)input.onUsage?.(tokenUsage);
       if(decidedToWork)try{this.wakeWorksite?.(input.petId);}catch{/* The regular scheduler can retry. */}
       if(mentionActorId)input.onGroupMention?.(mentionActorId);
+      if(reasoningId)input.onReasoningId?.(reasoningId);
       if(meme)input.onMeme?.(meme);return output;
     } catch(error) {
       await initialCommit.catch(()=>{});
@@ -630,14 +646,14 @@ export function createChatHttp(chat:CanonicalChat,authorize:(request:Request)=>P
     try {const raw=await request.text();if(raw.length>10000)return response(413,{ok:false,error:'请求过大'});const body=JSON.parse(raw);
       const turn={requestId:body.requestId,petId:await petId(),channel:'desktop' as const,actorId:'dad',text:body.text,attachments:body.attachments};
       if(request.headers.get('accept')?.includes('text/event-stream')){
-        const encoder=new TextEncoder(),cancel=new AbortController();let usage:unknown,meme:string|undefined,closed=false;
+        const encoder=new TextEncoder(),cancel=new AbortController();let usage:unknown,meme:string|undefined,reasoningId:string|undefined,closed=false;
         const stream=new ReadableStream<Uint8Array>({start(controller){
           const send=(event:string,data:unknown)=>{if(!closed)controller.enqueue(encoder.encode('event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n'));};
-          void chat.turn({...turn,onPartial:text=>send('partial',{text}),onUsage:value=>{usage=value;},onMeme:value=>{meme=value;}},AbortSignal.any([request.signal,cancel.signal])).then(reply=>send('done',{ok:true,reply,usage,...(meme?{meme}:{})}),error=>send('error',{error:error instanceof Error?error.message:'对话未完成'})).finally(()=>{if(!closed){closed=true;controller.close();}});
+          void chat.turn({...turn,onPartial:text=>send('partial',{text}),onUsage:value=>{usage=value;},onMeme:value=>{meme=value;},onReasoningId:value=>{reasoningId=value;}},AbortSignal.any([request.signal,cancel.signal])).then(reply=>send('done',{ok:true,reply,usage,meme,reasoningId}),error=>send('error',{error:error instanceof Error?error.message:'对话未完成'})).finally(()=>{if(!closed){closed=true;controller.close();}});
         },cancel(){closed=true;cancel.abort();}});
         return new Response(stream,{headers:{'content-type':'text/event-stream; charset=utf-8','cache-control':'no-store','x-accel-buffering':'no'}});
       }
-      let meme:string|undefined;const reply=await chat.turn({...turn,onMeme:value=>{meme=value;}},request.signal);return response(200,{ok:true,reply,...(meme?{meme}:{})});}
+      let meme:string|undefined,reasoningId:string|undefined;const reply=await chat.turn({...turn,onMeme:value=>{meme=value;},onReasoningId:value=>{reasoningId=value;}},request.signal);return response(200,{ok:true,reply,meme,reasoningId});}
     catch(error){const message=error instanceof Error&&error.message?error.message:'对话未完成，请检查状态后重试';return response(409,{ok:false,error:message});}
   };
 }

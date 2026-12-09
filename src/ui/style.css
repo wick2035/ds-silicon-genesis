@@ -483,6 +483,57 @@ main { flex: 1 1 auto; }
 .chat-heading h1 { margin: 0; font-size: 16px; letter-spacing: -.02em; }
 
 .chat-messages { min-block-size: 0; }
+.chat-reasoning {
+  align-self: stretch;
+  margin-block: -3px 6px;
+  max-inline-size: min(100%, 34rem);
+}
+.chat-reasoning summary {
+  display: inline-flex;
+  min-block-size: 30px;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  color: #315e75;
+  font-size: .8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.chat-reasoning summary::-webkit-details-marker { display: none; }
+.chat-reasoning summary::after {
+  content: "";
+  inline-size: 6px;
+  block-size: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.chat-reasoning[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.chat-reasoning summary:hover, .chat-reasoning[open] summary { background: #eaf3f8; }
+.chat-reasoning summary:active { background: #dfeef6; }
+.chat-reasoning summary:focus-visible { outline: 2px solid #167eaf; outline-offset: 2px; }
+@media (pointer: coarse) {
+  .chat-reasoning summary { min-block-size: 44px; padding-inline: 10px; }
+}
+.chat-reasoning-panel {
+  margin-block: 6px 4px;
+  padding: 12px 14px;
+  border: 1px solid #dbe8ef;
+  border-radius: 10px;
+  background: #eff6fa;
+  color: #28485c;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.chat-reasoning-panel p { margin: 0; }
+.chat-reasoning-status, .chat-reasoning-model { color: #47677a; font-size: .75rem; }
+.chat-reasoning-panel .chat-reasoning-text {
+  margin-block-start: 8px;
+  font-size: .875rem;
+  white-space: pre-wrap;
+}
 .chat-composer { flex: none; padding: 12px 20px; }
 .chat-composer textarea { min-block-size: 58px; }
 .chat-moment p { max-block-size: 4.7em; overflow: auto; }

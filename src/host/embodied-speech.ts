@@ -202,12 +202,17 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
         updatesFor(decision.envelope),momentContext,time.timeline,
         '\n近期真实经历：'+promptData(recentExperiences,800),
       ],MODEL_INPUT_CHAR_LIMIT-liveBody.length-replyProtocol.length)+liveBody+replyProtocol;
-      let text='',streamed=false;
+      let text='',streamed=false,reasoning='',replayReasoning=false;
+      const reasoningParts: Array<{type:'reasoning-delta';text:string}>= [];
       const calls=new Map<number,{id:string;name:string;arguments:string}>();
       const tools=ordinaryTools??toolsFor(allowed.filter(type=>!foodDecisionBlock(decision.envelope,type)))
         .filter(tool=>tool.name==='act'||tool.name==='sense_self');
       for await(const part of model.stream({...options,embodied:undefined,embodiedSnapshot:undefined,signal,system:liveSystem,messages,tools:round<4?tools:undefined})){
         if(part.type==='usage')yield part;
+        if(part.type==='reasoning-delta'){
+          if(part.replay){replayReasoning=true;reasoning+=part.text;}
+          if(options.captureReasoning)reasoningParts.push({type:'reasoning-delta',text:part.text});
+        }
         if(part.type==='text'){
           const delta=part.text??'';
           text+=delta;
@@ -232,11 +237,16 @@ export function createEmbodiedSpeech(reader:{loadEnvelope(id:string,known?:Canon
           if(++staleRetries>2)throw Error('状态持续变化，请重试');
           round--;continue;
         }
+        yield* reasoningParts;
         if(!streamed)yield {type:'text',text};
         return;
       }
       if(round===4)throw Error('工具调用超过本轮限制');
-      messages.push({role:'assistant',content:[...(text?[{type:'text',text}]:[]),...Array.from(calls.values(),c=>({type:'tool-call',...c}))]});
+      messages.push({role:'assistant',content:[...(text?[{type:'text',text}]:[]),...Array.from(calls.values(),c=>({type:'tool-call',...c}))],...(replayReasoning?{reasoning}:{})});
+      if(reasoningParts.length){
+        yield* reasoningParts;
+        yield {type:'reasoning-delta',text:'\n\n'};
+      }
       let index=0;
       for(const c of calls.values()){
         let result:unknown,isError=false,actionType:string|undefined;

@@ -166,7 +166,8 @@ function chatHistory(state:PageState) {
   return state.events.filter(e=>isOwnerPrivateConversation(e)&&(e.type!=='conversation.assistant'||e.source!=='qq-c2c'||!!ledger.evidence(e))&&!Object.hasOwn(state.invalidSources,e.eventId)&&typeof eventPayload(e).text==='string')
     .slice(-100).map(e=>{
       const {text,tokenUsage:usage,meme}=eventPayload(e);
-      return {id:e.eventId,role:e.type==='conversation.user'?'user':'assistant',text,at:e.occurredAt,usage,meme};
+      return {id:e.eventId,role:e.type==='conversation.user'?'user':'assistant',text,at:e.occurredAt,usage,meme,
+        reasoningId:e.type==='conversation.assistant'&&e.source==='desktop'&&e.modelReasoning?e.eventId:undefined};
     });
 }
 
@@ -316,12 +317,21 @@ export function createLifeApi(host:LifeApiHost) {
         case 'manage':
           value={version:state.version};
           break;
-        case 'chat-history':
-          value=chatHistory(state);
+        case 'chat-history': {
+          const reasoningId=url.searchParams.get('reasoning');
+          if(reasoningId===null){value=chatHistory(state);break;}
+          const event=state.events.find(e=>e.eventId===reasoningId&&e.type==='conversation.assistant'&&e.source==='desktop');
+          const reasoning=event&&!Object.hasOwn(state.invalidSources,reasoningId)?event.modelReasoning:undefined;
+          if(!reasoning)return response(404,{ok:false,error:'这条回复的思考记录已不可用。'});
+          value=reasoning;
           break;
+        }
         case 'timeline': {
           const events=state.events.filter(e=>e.type!==momentEventType);
-          value=view==='page'?timelinePage(events,state):events;
+          value=view==='page'?timelinePage(events,state):events.map(event=>{
+            const {modelReasoning,...publicEvent}=event;
+            return modelReasoning?publicEvent:event;
+          });
           break;
         }
         case 'relationships':

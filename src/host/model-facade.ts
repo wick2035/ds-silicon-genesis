@@ -12,7 +12,7 @@ export interface ImportedModelConfig {
 }
 type Provider = ImportedModelConfig['providers'][string];
 type Message = {role:'user'|'assistant'; content:string};
-type StreamOptions = {provider:string; model:string; system?:string; messages:unknown[]; signal?:AbortSignal; maxTokens?:number; temperature?:number; reasoningEffort?:'low'; tools?:unknown[]};
+type StreamOptions = {provider:string; model:string; system?:string; messages:unknown[]; signal?:AbortSignal; maxTokens?:number; temperature?:number; reasoningEffort?:'low'; captureReasoning?:boolean; tools?:unknown[]};
 export interface ModelBudget { reserve(provider:string, model:string, signal:AbortSignal): Promise<(outcome?:'completed'|'failed'|'not-sent') => void | Promise<void>> }
 export interface ModelFacadeOptions { leaseSignal:AbortSignal; budget:ModelBudget; resolveImage?:ImageResolver; timeoutMs?:number; persist?:(config:ImportedModelConfig)=>Promise<void> }
 const quiet = {debug() {}, info() {}, warn() {}, error() {}};
@@ -85,19 +85,19 @@ export function createModelFacade(config: ImportedModelConfig, options: ModelFac
       };
       let chars=0,events=0,toolEvents=0; const toolIds=new Map<number,string>();
       try {
-        const messages=await convertMessages(o.messages,p.api,controller.signal,resolveImage);
+        const hostname=new URL(base).hostname;
+        const replayReasoning=p.api==='openai-completions'&&hostname==='api.deepseek.com';
+        const messages=await convertMessages(o.messages,p.api,controller.signal,resolveImage,replayReasoning);
         const tools = o.tools?.map((t:any)=>{if(!t || typeof t.name!=='string' || !t.name || !t.inputSchema || typeof t.inputSchema!=='object') throw new Error('tools'); return p.api==='openai-completions'?{type:'function',function:{name:t.name,description:t.description,parameters:t.inputSchema}}:{name:t.name,description:t.description,input_schema:t.inputSchema};});
         const shared={apiKey:p.apiKey,baseURL:base,maxRetries:0,timeout:timeoutMs,fetch:transport,logger:quiet,logLevel:'off' as const};
         if (p.api==='openai-completions') {
           const client=new OpenAI({...shared,organization:null,project:null,webhookSecret:null});
-          // Aliyun Bailian hosts deepseek-v4.1-flash with an always-on thinking
-          // mode by default. `enable_thinking:false` actually disables it there
-          // (first token ~0.4s vs ~1.4s), unlike DeepSeek's own API. Apply both
-          // the lowest effort and the disable flag so chat replies are fast.
-          const isBailianDS41=/(?:^|\.)aliyuncs\.com$/i.test(new URL(base).hostname) && /^deepseek-v4\.1-flash(?:-\d+)?$/i.test(o.model);
+          // Use low effort for desktop chat diagnostics and retain fast mode elsewhere.
+          const isBailianDS41=/(?:^|\.)aliyuncs\.com$/i.test(hostname) && /^deepseek-v4\.1-flash(?:-\d+)?$/i.test(o.model);
           const lowEffort=o.reasoningEffort==='low' && isBailianDS41;
+          const thinkingTokens=o.captureReasoning&&(lowEffort||replayReasoning)?settings.maxTokens:maxTokens;
           if(process.env.SILICON_CHAT_TIMING==='1')console.info('[model-start]',Date.now(),system.length,messages.length,Boolean(tools?.length));
-          const stream=await client.chat.completions.create({model:o.model,messages:[...(system?[{role:'system' as const,content:system}]:[]),...messages] as any,stream:true,stream_options:{include_usage:true},n:1,...(tools?.length?{tools:tools as any}:{}),max_tokens:maxTokens,...(o.temperature!==undefined?{temperature:o.temperature}:{}),...(lowEffort?{reasoning_effort:'low' as const,enable_thinking:false}:{})},{signal:controller.signal});
+          const stream=await client.chat.completions.create({model:o.model,messages:[...(system?[{role:'system' as const,content:system}]:[]),...messages] as any,stream:true,stream_options:{include_usage:true},n:1,...(tools?.length?{tools:tools as any}:{}),max_tokens:thinkingTokens,...(o.temperature!==undefined?{temperature:o.temperature}:{}),...(lowEffort?{reasoning_effort:'low' as const,enable_thinking:o.captureReasoning===true}:{})},{signal:controller.signal});
           for await(const chunk of stream) {
             onActivity();
             if(controller.signal.aborted) throw new Error('cancelled');
@@ -106,6 +106,10 @@ export function createModelFacade(config: ImportedModelConfig, options: ModelFac
             const choice=chunk.choices.find(c=>c.index===0);
             if(choice?.finish_reason==='length') throw new ModelResultError('模型输出被截断，请提高输出 token 上限后重试');
             if(choice?.delta?.refusal || choice?.finish_reason==='content_filter') throw new ModelResultError('模型拒绝了本次请求');
+            const delta=choice?.delta as {reasoning_content?:unknown}|undefined;
+            if((o.captureReasoning||replayReasoning&&tools?.length)&&typeof delta?.reasoning_content==='string'&&delta.reasoning_content){
+              yield {type:'reasoning-delta',text:delta.reasoning_content,replay:replayReasoning};
+            }
             const text=choice?.delta?.content;
             if(text){chars+=text.length;if(chars>16384) throw new Error('limit');yield {type:'text-delta',index:0,text}; yield {type:'text',text};}
             for(const call of choice?.delta?.tool_calls ?? []) { if(call.id) toolIds.set(call.index,call.id); const id=toolIds.get(call.index) || ''; const name=call.function?.name; toolEvents++; const argumentsDelta=call.function?.arguments || ''; yield {type:'tool-call-delta',index:call.index+1,id,...(name?{name}:{}),argumentsDelta}; }
@@ -122,6 +126,7 @@ export function createModelFacade(config: ImportedModelConfig, options: ModelFac
             if(chunk.type==='message_start')yield {type:'usage',inputTokens:chunk.message.usage.input_tokens,outputTokens:0,cachedTokens:chunk.message.usage.cache_read_input_tokens??0};
             if(chunk.type==='message_delta')yield {type:'usage',inputTokens:0,outputTokens:chunk.usage.output_tokens,cachedTokens:0};
             if(chunk.type==='content_block_delta' && chunk.delta.type==='text_delta'){const text=chunk.delta.text;chars+=text.length;if(chars>16384) throw new Error('limit');yield {type:'text-delta',index:chunk.index,text}; yield {type:'text',text};}
+            if(o.captureReasoning && chunk.type==='content_block_delta' && chunk.delta.type==='thinking_delta')yield {type:'reasoning-delta',text:chunk.delta.thinking};
             if(chunk.type==='content_block_start' && chunk.content_block.type==='tool_use') {toolIds.set(chunk.index,chunk.content_block.id); toolEvents++; yield {type:'tool-call-delta',index:chunk.index,id:chunk.content_block.id,name:chunk.content_block.name,argumentsDelta:''};}
             if(chunk.type==='content_block_delta' && chunk.delta.type==='input_json_delta') yield {type:'tool-call-delta',index:chunk.index,id:toolIds.get(chunk.index) || '',argumentsDelta:chunk.delta.partial_json};
           }

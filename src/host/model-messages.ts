@@ -3,7 +3,7 @@ import {MODEL_INPUT_CHAR_LIMIT} from './prompt-data.js';
 export type ImageResolver = (attachment: unknown, signal: AbortSignal) => Promise<{mediaType:string; data:Uint8Array}>;
 const media = new Set(['image/png','image/jpeg','image/webp','image/gif']);
 /** Resolve only through the host's authenticated attachment service. */
-export async function convertMessages(input: unknown[], provider: 'openai-completions'|'anthropic-messages', signal: AbortSignal, resolveImage?: ImageResolver): Promise<any[]> {
+export async function convertMessages(input: unknown[], provider: 'openai-completions'|'anthropic-messages', signal: AbortSignal, resolveImage?: ImageResolver, replayReasoning=false): Promise<any[]> {
   if (!Array.isArray(input) || !input.length || input.length > 64) throw new Error('模型输入无效');
   const result:any[]=[]; let total=0;
   for (const raw of input) {
@@ -31,7 +31,11 @@ export async function convertMessages(input: unknown[], provider: 'openai-comple
       if(typeof id!=='string'||!id || content.some(x=>x.type!=='text'))throw new Error('工具结果无效');
       if(provider==='openai-completions')result.push({role:'tool',tool_call_id:id,content:content.map(x=>x.text).join('')});
       else result.push({role:'user',content:[{type:'tool_result',tool_use_id:id,content:content.map(x=>x.text).join(''),is_error:!!m.isError}]});
-    } else if(provider==='openai-completions') result.push({role:m.role,content:content.length?content:null,...(calls.length?{tool_calls:calls}:{})});
+    } else if(provider==='openai-completions') {
+      const reasoning=replayReasoning&&calls.length&&typeof m.reasoning==='string'?{reasoning_content:m.reasoning}:{};
+      // Same-turn DeepSeek tool continuation requires the unmodified server output.
+      result.push({role:m.role,content:content.length?content:null,...(calls.length?{tool_calls:calls}:{}),...reasoning});
+    }
     else result.push({role:m.role,content});
   }
   return result;

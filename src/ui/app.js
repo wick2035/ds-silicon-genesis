@@ -334,7 +334,45 @@ function settings(d){
   </div>`;
 }
 let chatDraft='',chatFile=null,chatSending=false,chatFeedback='',pendingChat=null,chatSyncedSignature='',chatSyncing=false;
-function chatMessageMarkup(items){return items.map(m=>`<article class="chat-message ${m.role==='user'?'is-user':'is-assistant'}"><div class="chat-meta">${m.role==='user'?'我':'大肥鱼'}${m.at?' · '+esc(date(m.at)):''}${m.usage?.inputTokens?' · 输入 '+esc(m.usage.inputTokens)+' / 输出 '+esc(m.usage.outputTokens)+' tokens':''}</div><div class="chat-bubble">${esc(m.text)}${m.role==='assistant'&&typeof m.meme==='string'&&m.meme.length<=120&&!/[\/\\:\x00-\x1f]/u.test(m.meme)?`<img class="chat-meme" src="/dsh-pet-7340/pic/memes/${encodeURIComponent(m.meme)}.png" alt="${esc(m.meme)}" loading="lazy" onerror="this.hidden=true">`:''}</div></article>`).join('');}
+function chatMessageMarkup(items){return items.map(m=>`<article class="chat-message ${m.role==='user'?'is-user':'is-assistant'}"><div class="chat-meta">${m.role==='user'?'我':'大肥鱼'}${m.at?' · '+esc(date(m.at)):''}${m.usage?.inputTokens?' · 输入 '+esc(m.usage.inputTokens)+' / 输出 '+esc(m.usage.outputTokens)+' tokens':''}</div>${m.role==='assistant'?chatReasoningMarkup(m.reasoningId):''}<div class="chat-bubble">${esc(m.text)}${m.role==='assistant'&&typeof m.meme==='string'&&m.meme.length<=120&&!/[\/\\:\x00-\x1f]/u.test(m.meme)?`<img class="chat-meme" src="/dsh-pet-7340/pic/memes/${encodeURIComponent(m.meme)}.png" alt="${esc(m.meme)}" loading="lazy" onerror="this.hidden=true">`:''}</div></article>`).join('');}
+function chatReasoningMarkup(id){
+  return `<details class="chat-reasoning"${id?` data-reasoning-id="${esc(id)}"`:''}>
+    <summary>思考链</summary>
+    <div class="chat-reasoning-panel"><p class="chat-reasoning-status" role="status">${id?'正在读取思考链…':'这条回复没有保存思考链。'}</p></div>
+  </details>`;
+}
+async function openChatReasoning(event){
+  const details=event.target;
+  if(!details.matches?.('.chat-reasoning')||!details.open)return;
+  if(!details.dataset.reasoningId||details.dataset.loaded==='ready'){revealChatReasoning(details);return;}
+  if(details.dataset.loaded==='pending')return;
+  const status=details.querySelector('.chat-reasoning-status');
+  details.dataset.loaded='pending';
+  status.textContent='正在读取思考链…';
+  try{
+    const record=await window.lifeApi.getChatReasoning(details.dataset.reasoningId);
+    const panel=details.querySelector('.chat-reasoning-panel');
+    const model=document.createElement('p'),trace=document.createElement('p');
+    model.className='chat-reasoning-model';
+    model.textContent=[record.model,record.replyAdjusted?'最终回复经过应用调整':'',record.truncated?'记录已截断':''].filter(Boolean).join(' · ');
+    trace.className='chat-reasoning-text';
+    trace.textContent=record.text;
+    panel.replaceChildren(model,trace);
+    details.dataset.loaded='ready';
+    revealChatReasoning(details);
+  }catch(error){
+    status.textContent=(error.message||'思考链读取失败。')+' 收起后可重新打开。';
+    delete details.dataset.loaded;
+  }
+}
+function revealChatReasoning(details){
+  const log=details.closest('.chat-messages');
+  if(!details.open||!log)return;
+  const bounds=log.getBoundingClientRect(),row=details.getBoundingClientRect();
+  if(row.top>=bounds.top&&row.top<bounds.bottom){
+    log.scrollTop+=Math.max(0,Math.min(row.bottom-bounds.bottom,row.top-bounds.top));
+  }
+}
 function chatPanel(data){
   const messages=Array.isArray(data)?data:[];chatSyncedSignature=JSON.stringify(messages);
   const items=messages;
@@ -354,6 +392,7 @@ function updateChatQuote(form){
   form.querySelector('#chat-text').maxLength=6000-momentReplyPrefix(chatMoment).length;
 }
 function setupChat(){const input=view.querySelector('#chat-text'),file=view.querySelector('#chat-image'),messages=view.querySelector('#chat-messages');if(messages)messages.scrollTop=messages.scrollHeight;input?.addEventListener('input',()=>{chatDraft=input.value});input?.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();input.form.requestSubmit()}});file?.addEventListener('change',()=>{chatFile=file.files[0]||null;view.querySelector('#chat-file-name').textContent=chatFile?.name||'图片最大 5 MB'});}
+view.addEventListener('toggle',openChatReasoning,true);
 function appendChatMessage(container,role,text,meta,meme){const article=document.createElement('article');article.className='chat-message '+(role==='user'?'is-user':'is-assistant');const label=document.createElement('div');label.className='chat-meta';label.textContent=meta;const bubble=document.createElement('div');bubble.className='chat-bubble';bubble.textContent=text;if(role==='assistant'&&typeof meme==='string'&&meme.length<=120&&!/[\/\\:\x00-\x1f]/u.test(meme)){const image=document.createElement('img');image.className='chat-meme';image.src='/dsh-pet-7340/pic/memes/'+encodeURIComponent(meme)+'.png';image.alt=meme;image.addEventListener('error',()=>{image.hidden=true;});bubble.append(image);}article.append(label,bubble);container.append(article);return article;}
 async function sendChat(form){
   const input=form.querySelector('#chat-text'),message=input.value.trim(),quoted=chatMoment;
@@ -367,12 +406,12 @@ async function sendChat(form){
   if(chatFile&&chatFile.size>5000000){chatFeedback='图片不能超过 5 MB，请重新选择。';form.querySelector('#chat-result').textContent=chatFeedback;return}
   const file=chatFile;pendingChat={text,startedAt:Date.now()};chatDraft='';chatMoment='';chatFile=null;chatSending=true;chatFeedback='';input.value='';updateChatQuote(form);form.querySelector('#chat-image').value='';form.querySelector('#chat-file-name').textContent='图片最大 5 MB';form.querySelector('#chat-result').textContent='';const button=form.querySelector('button[type="submit"]');button.disabled=true;button.textContent='等待回复…';
   const messages=view.querySelector('#chat-messages');messages.querySelector('.chat-empty')?.remove();appendChatMessage(messages,'user',text,'我 · 发送中').dataset.pendingUser='';const pending=document.createElement('p');pending.className='chat-pending';pending.setAttribute('role','status');pending.textContent='正在等待大肥鱼回复…';messages.append(pending);messages.scrollTop=messages.scrollHeight;input.focus();
-  try{let usage,meme;const attachment=file?await window.lifeApi.uploadImage(file):null;const reply=await window.lifeApi.chat(text,crypto.randomUUID(),attachment?[attachment]:[],partial=>{
+  try{let usage,meme,reasoningId;const attachment=file?await window.lifeApi.uploadImage(file):null;const reply=await window.lifeApi.chat(text,crypto.randomUUID(),attachment?[attachment]:[],partial=>{
     if(page!=='chat')return;if(!partial){view.querySelector('[data-streaming]')?.remove();return;}const current=view.querySelector('#chat-messages');if(!current)return;
     current.querySelector('.chat-pending')?.remove();let bubble=current.querySelector('[data-streaming]');
     if(!bubble){bubble=appendChatMessage(current,'assistant',partial,'大肥鱼');bubble.dataset.streaming='';}else bubble.querySelector('.chat-bubble').textContent=partial;
     current.scrollTop=current.scrollHeight;
-  },value=>{usage=value;},value=>{meme=value;});pendingChat=null;chatSending=false;if(page==='chat'){const current=view.querySelector('#chat-messages');current?.querySelector('[data-pending-user] .chat-meta')?.replaceChildren('我');current?.querySelector('.chat-pending')?.remove();if(current){current.querySelector('[data-streaming]')?.remove();appendChatMessage(current,'assistant',reply,usage?`大肥鱼 · 输入 ${usage.inputTokens} / 输出 ${usage.outputTokens} tokens`:'大肥鱼',meme);current.scrollTop=current.scrollHeight}const b=view.querySelector('#chat-form button[type="submit"]');if(b){b.disabled=false;b.textContent='发送消息'}}}
+  },value=>{usage=value;},value=>{meme=value;},value=>{reasoningId=value;});pendingChat=null;chatSending=false;if(page==='chat'){const current=view.querySelector('#chat-messages');current?.querySelector('[data-pending-user] .chat-meta')?.replaceChildren('我');current?.querySelector('.chat-pending')?.remove();if(current){current.querySelector('[data-streaming]')?.remove();const assistant=appendChatMessage(current,'assistant',reply,usage?`大肥鱼 · 输入 ${usage.inputTokens} / 输出 ${usage.outputTokens} tokens`:'大肥鱼',meme);assistant.querySelector('.chat-bubble').insertAdjacentHTML('beforebegin',chatReasoningMarkup(reasoningId));current.scrollTop=current.scrollHeight}const b=view.querySelector('#chat-form button[type="submit"]');if(b){b.disabled=false;b.textContent='发送消息'}}}
   catch(error){pendingChat=null;chatSending=false;chatFeedback=error.message||'发送失败，请检查连接后重试。';if(!chatDraft){chatDraft=message;if(!chatMoment)chatMoment=quoted;if(page==='chat'&&view.querySelector('#chat-text')){view.querySelector('#chat-text').value=message;updateChatQuote(view.querySelector('#chat-form'))}}if(!chatFile&&file){chatFile=file;if(page==='chat'&&view.querySelector('#chat-file-name'))view.querySelector('#chat-file-name').textContent=file.name}if(page==='chat'){const current=view.querySelector('#chat-messages');const failed=current?.querySelector('[data-pending-user]');failed?.removeAttribute('data-pending-user');failed?.querySelector('.chat-meta')?.replaceChildren('我 · 未完成');current?.querySelector('.chat-pending')?.remove();current?.querySelector('[data-streaming]')?.remove();const result=view.querySelector('#chat-result'),b=view.querySelector('#chat-form button[type="submit"]');if(result)result.textContent=chatFeedback;if(b){b.disabled=false;b.textContent='发送消息'}}}
 }
 function render(data){
@@ -612,7 +651,13 @@ async function syncOpenChat(){
     pageCache.set('chat',items);
     if(!messages||signature===chatSyncedSignature)return;
     const atBottom=messages.scrollHeight-messages.scrollTop-messages.clientHeight<80;
+    const previous=new Map(Array.from(messages.querySelectorAll('[data-reasoning-id]'),details=>[details.dataset.reasoningId,details]));
+    const active=document.activeElement;
     messages.innerHTML=items.length?chatMessageMarkup(items):'<p class="chat-empty">还没有聊天记录。</p>';
+    for(const details of messages.querySelectorAll('[data-reasoning-id]')){
+      const old=previous.get(details.dataset.reasoningId);
+      if(old){details.replaceWith(old);if(old.contains(active))active.focus({preventScroll:true});}
+    }
     chatSyncedSignature=signature;if(atBottom)messages.scrollTop=messages.scrollHeight;
   }catch{}finally{chatSyncing=false;}
 }

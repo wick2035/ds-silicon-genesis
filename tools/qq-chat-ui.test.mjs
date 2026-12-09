@@ -8,7 +8,7 @@ test('open chat refreshes from the dedicated history and leaves pending replies 
   const helpers=source.slice(source.indexOf('function chatMessageMarkup('),source.indexOf('function chatPanel('));
   const sync=source.slice(source.indexOf('async function syncOpenChat()'),source.indexOf('setInterval(()=>{void syncOpenChat()},5000);'));
   const history=[{id:'a',role:'user',text:'desktop'},{id:'b',role:'assistant',text:'qq-private'}];
-  const messages={innerHTML:'',scrollHeight:100,scrollTop:30,clientHeight:70};
+  const messages={innerHTML:'',scrollHeight:100,scrollTop:30,clientHeight:70,querySelectorAll:()=>[]};
   const context={document:{hidden:false},page:'chat',chatSending:false,chatSyncing:false,requestId:1,chatSyncedSignature:'',
     refresh:{disabled:false},pageCache:new Map(),view:{querySelector:()=>messages},window:{lifeApi:{getChatHistory:async()=>history}},esc:String,date:String};
   await runInNewContext(helpers+'\n'+sync+'\nsyncOpenChat()',context);
