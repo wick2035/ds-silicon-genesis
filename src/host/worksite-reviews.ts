@@ -2,11 +2,13 @@ import type {CanonicalEnvelope} from '../storage/postgres.js';
 import type {PetGate,UnitOfWork} from '../storage/uow.js';
 import {rankWorkChoices,recordWorkChoice,workContext,type WorkContext,type WorkChoice} from './work-experience.js';
 import {hasForcedWork} from './forced-labor.js';
+import type {DurableCognitiveBudget} from './cognitive-budget.js';
+import {linkAutonomousActivity,type AutonomousCallRef} from './autonomous-usage.js';
 
 type Reader={loadEnvelope(id:string):Promise<CanonicalEnvelope|null>};
 type Model={agentDefaultModel:{currentSelection():{provider:string;model:string}};llm:{stream(options:any):AsyncIterable<any>}};
-type Expected={sessionId:string;contractId:string;learning?:{context:WorkContext;recommended:WorkChoice;sourceIds:string[]};recovered?:boolean};
-type Budget={runAs<T>(id:string,kind:'autonomous',fn:()=>Promise<T>,label?:string):Promise<T>};
+type Expected={sessionId:string;contractId:string;learning?:{context:WorkContext;recommended:WorkChoice;sourceIds:string[]};recovered?:boolean;calls?:readonly AutonomousCallRef[]};
+type Budget=Pick<DurableCognitiveBudget,'runAs'> & Partial<Pick<DurableCognitiveBudget,'trackAutonomous'>>;
 
 /** A review never holds the pet gate while the model is thinking. The durable
  * watermark prevents duplicate requests, and the session and contract are
@@ -50,9 +52,14 @@ export function createWorksiteReviews(reader:Reader,gate:PetGate,uow:UnitOfWork,
       });
       if(!claim||gate.signal.aborted)return;claimed=true;
       let output='';
-      await budget.runAs(id,'autonomous',async()=>{
-        for await(const part of model.llm.stream({...model.agentDefaultModel.currentSelection(),system:'你是大肥鱼。参考按真实经验排序的 choices，结合当前身体、心情和任务，自主决定继续工作还是停工恢复。停工会留在工地。若 recovered 为真，表示停工后身体已恢复，可以自行决定是否接着搬。只输出 JSON：{"decision":"continue"} 或 {"decision":"stop"}。',messages:[{role:'user',content:JSON.stringify(claim.facts)}],signal:gate.signal,maxTokens:100,reasoningEffort:'low'}))if(part.type==='text')output+=part.text??'';
-      },'搬砖休息决定');
+      const generate=async(calls:readonly AutonomousCallRef[])=>{
+        await budget.runAs(id,'autonomous',async()=>{
+          for await(const part of model.llm.stream({...model.agentDefaultModel.currentSelection(),system:'你是大肥鱼。参考按真实经验排序的 choices，结合当前身体、心情和任务，自主决定继续工作还是停工恢复。停工会留在工地。若 recovered 为真，表示停工后身体已恢复，可以自行决定是否接着搬。只输出 JSON：{"decision":"continue"} 或 {"decision":"stop"}。',messages:[{role:'user',content:JSON.stringify(claim.facts)}],signal:gate.signal,maxTokens:100,reasoningEffort:'low'}))if(part.type==='text')output+=part.text??'';
+        },'搬砖休息决定');
+        claim.expected.calls=calls;
+      };
+      if(budget.trackAutonomous)await budget.trackAutonomous(id,generate);else await generate([]);
+      const calls=claim.expected.calls??[];
       const match=output.match(/\{[^{}]*"decision"\s*:\s*"(stop|continue)"[^{}]*\}/);
       if(gate.signal.aborted)return;
       if(claim.expected.recovered){
@@ -62,7 +69,8 @@ export function createWorksiteReviews(reader:Reader,gate:PetGate,uow:UnitOfWork,
           if(!current||current.life.constraints.paused||hasForcedWork(current)||s?.sessionId!==claim.expected.sessionId||
             s.workState!=='stopped'||s.learningRest?.contractId!==claim.expected.contractId)return;
           await uow.apply(id,current.version,draft=>{
-            recordWorkChoice(draft,{...claim.expected.learning!,choice:'rest',recovered:true},new Date().toISOString());
+            const id=recordWorkChoice(draft,{...claim.expected.learning!,choice:'rest',recovered:true},new Date().toISOString());
+            linkAutonomousActivity(draft,calls,{kind:'work-state',id});
             return {};
           });
         });
@@ -77,7 +85,9 @@ export function createWorksiteReviews(reader:Reader,gate:PetGate,uow:UnitOfWork,
           if(s?.sessionId!==claim.expected.sessionId||s.workState!=='running'||active?.id!==claim.expected.contractId||active.status==='paused')return;
           await uow.apply(id,state.version,draft=>{
             const learning=claim.expected.learning!;
-            (draft.legacy as any).worksite.strategyDecisionId=recordWorkChoice(draft,{...learning,choice:'continue'},new Date().toISOString());
+            const id=recordWorkChoice(draft,{...learning,choice:'continue'},new Date().toISOString());
+            (draft.legacy as any).worksite.strategyDecisionId=id;
+            linkAutonomousActivity(draft,calls,{kind:'work-trip',id});
             return {};
           });
         });

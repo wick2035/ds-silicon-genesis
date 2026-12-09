@@ -6,7 +6,7 @@ export interface DesktopReceipt {
   petId:string; actionId:string; kind:DesktopActionKind; status:'completed'|'failed'|'interrupted';
   played?:boolean; itemId?:string; commandId?:string; index?:number; surface?:string; x?:number; y?:number; coinId?:string;
   effortSeconds?:number; intensity?:number; travelDistance?:number; actionFraction?:number; forcedLabor?:boolean;
-  reason?:string; distance?:number; activity?:string;
+  reason?:string; distance?:number; activity?:string; dazeVisible?:boolean;
 }
 interface Pending { petId:string; kind:DesktopReceipt['kind']; resolve:(receipt:DesktopReceipt)=>void; reject:(error:Error)=>void }
 /** A host must bind accept() exclusively to an authenticated helper process IPC
@@ -58,7 +58,7 @@ export class TrustedDesktopBridge {
       }:undefined;
       if (result.status !== 'completed') return {status:result.status === 'failed' ? 'failed' : 'cancelled',evidence:{actionId:intent.id,kind,reason:result.reason||result.status,...(laborEffort?{confirmed:true,...laborEffort}:{})}};
       const evidence: Record<string,unknown> = {actionId:intent.id,kind,confirmed:true,played:true};
-      if(kind==='body.activity')Object.assign(evidence,{distance:result.distance,surface:result.surface,activity:result.activity});
+      if(kind==='body.activity')Object.assign(evidence,{distance:result.distance,surface:result.surface,activity:result.activity,dazeVisible:result.dazeVisible});
       else if (kind === 'service.eat-rice'||kind.startsWith('care.')) evidence.itemId = result.itemId;
       else if(kind==='body.sleep'||kind==='body.wake')Object.assign(evidence,{restKind:kind==='body.sleep'?'sleep':'wake'});
       else if(kind==='token.pickup')Object.assign(evidence,{coinId:result.coinId,x:result.x,y:result.y,surface:result.surface});

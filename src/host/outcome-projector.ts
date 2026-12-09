@@ -96,7 +96,14 @@ export function projectOutcome(draft: CanonicalEnvelope, intent: OutboxIntent, r
     if(charge>0){(pet.events||=[]).push({id:'finance:'+intent.id,kind:'wallet-spend',text:`甜食消耗 ${charge} token，余额 ${pet.wallet.balance} token`,ts:at});draft.life.events.push({eventId:'finance:'+intent.id,petId:draft.petId,type:'wallet.spend',source:'canonical',occurredAt,receivedAt:occurredAt,evidenceLevel:'observed',payload:{kind:'sweet',amount:charge,balance:pet.wallet.balance}});}
     draft.life.events.push({eventId:'sweet:'+intent.id,petId:draft.petId,type:'body.sweet',source:'executor',occurredAt,receivedAt:occurredAt,evidenceLevel:'observed',payload:{spiritGain:s.config.sweetGain,hungerIncrease:8,paid:charge}});return;
   }
-  if(intent.type==='body.activity'){assert(e.played===true && e.surface==='desktop' && e.activity===params.activity && (!['walk','run'].includes(params.activity) || finite(e.distance) && e.distance>=8 && e.distance<=10000),'桌面活动未完成');return;}
+  if(intent.type==='body.activity'){
+    const moving=['walk','run'].includes(params.activity);
+    assert(e.played===true && e.surface==='desktop' && e.activity===params.activity &&
+      (!moving || finite(e.distance) && e.distance>=8 && e.distance<=10000) &&
+      (params.activity!=='daze' || e.dazeVisible===true && e.distance===0),'桌面活动未完成');
+    if(moving)recordWorkHeat(draft,at,params.activity==='run'?2:.5);
+    return;
+  }
   if (intent.type === 'service.cook-rice') {
     startCooking(draft,intent.id,params.bowls,at);
     return;

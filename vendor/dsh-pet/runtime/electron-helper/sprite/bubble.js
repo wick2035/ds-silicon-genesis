@@ -54,13 +54,14 @@ Object.assign(PetSprite.prototype, {
     // 面板是外部塞进来的 DOM，重建 innerHTML 会把它自己抹掉，所以这一段只补显隐与让位。
     this.bubble.classList.toggle('dsh-pet-todo-bubble', this.todoOpen);
     if (this.todoOpen) {
+      this.bubbleSlot = 'todo';
       this.bubble.classList.remove('is-whisper', 'is-clickable', 'is-expanded', S.MEME_BUBBLE_CLASS);
       this.bubble.classList.add('is-on');
       window.__dshPetDebug.lastBubbleTitle = '待办事项';
       this.syncInputBusy();
       return;
     }
-    // 气泡单槽：同一时刻只显示一个（优先级：终态任务 > 碎碎念/对话 > 余额 > 非终态任务）。
+    // 照料回应和终态任务优先，发呆状态在动作期间替换普通碎碎念、余额和进行中的任务提示。
     // 终态任务不让位：完成/失败气泡只活 10s，被顶掉就彻底看不到；非终态气泡常驻，让位零损失。
     // 工作气泡与碎碎念同款样式（宽度自适应 + 自动换行）；配图标记交给 CSS（带图时取消 min-width）。
     // 图片 URL 与视频同规则：传 BASE 前缀（桌面是 file:// 页面，必须绝对地址），素材根同理。
@@ -69,7 +70,8 @@ Object.assign(PetSprite.prototype, {
     const balanceOn = !!(this.bubbleOn && this.balanceView);
     const workTerminal = this.workState === 'success' || this.workState === 'error';
     const slot =
-      whisperOn && Date.now() < (this.careBubbleUntil || 0) ? 'whisper' : workTerminal && workOn ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
+      whisperOn && Date.now() < (this.careBubbleUntil || 0) ? 'whisper' : workTerminal && workOn ? 'work' :
+      this.dazeBubble ? 'daze' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
     // 记住当前槽位：点击处理在 init.js，必须知道「现在显示的是哪一种气泡」才能分清翻页与跳会话。
     this.bubbleSlot = slot;
     // 配图两种形态二选一：url 用完整地址，image 按素材根拼表情包路径；样式/class 共用。
@@ -82,14 +84,14 @@ Object.assign(PetSprite.prototype, {
     this.bubble.classList.toggle(
       'is-whisper',
       // 余额「文字说明」也套紧凑变体：字号更小、宽度下限更窄，多行说明更紧凑
-      slot === 'whisper' || slot === 'work' || (slot === 'balance' && this.balanceWrap),
+      slot === 'whisper' || slot === 'work' || slot === 'daze' || (slot === 'balance' && this.balanceWrap),
     );
     this.bubble.classList.toggle(S.MEME_BUBBLE_CLASS, !!whisperImg);
     // 可点/展开两个状态类：可点 → 气泡参与命中区（见 syncInputRegions）；index>0 → 更宽的盒与紧凑字号。
     // 展开态仅内置 windows 的窗口明细与用量页使用；custom 各页是对等页面，翻页不切紧凑字号。
     const isCustom = !!(this.balanceState && S.customViews(this.balanceState));
     const workClickable = this.workClickable();
-    const clickable = (slot === 'balance' && this.balanceClickable()) || workClickable;
+    const clickable = (slot === 'balance' && this.balanceClickable()) || (slot === 'work' && workClickable);
     const expanded = slot === 'balance' && clickable && !isCustom && this.balanceViewIndex > 0;
     this.bubble.classList.toggle('is-clickable', clickable);
     this.bubble.classList.toggle('is-expanded', expanded);
@@ -101,7 +103,12 @@ Object.assign(PetSprite.prototype, {
       return;
     }
     this.bubble.innerHTML = '';
-    if (slot === 'work') {
+    if (slot === 'daze') {
+      const label = document.createElement('span');
+      label.setAttribute('role', 'status');
+      label.textContent = '发呆中';
+      this.bubble.appendChild(label);
+    } else if (slot === 'work') {
       const line = document.createElement('div');
       line.className = 'pet-bub-row';
       line.textContent = this.workText;

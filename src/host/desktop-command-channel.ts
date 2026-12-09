@@ -88,8 +88,12 @@ export function createDesktopCommandChannel(store:Reader,sourceCapability:object
       if(c?.kind==='body.activity') {
         if(value.id!==c.actionId || value.actionId!==c.actionId || value.index!==0 || value.surface!=='desktop' || !['playing','completed','interrupted'].includes(value.status))throw Error('走动回执不匹配');
         if(value.status==='playing'){item!.startedAt ??= Date.now();return {ok:true};}
-        if(value.status==='completed' && (value.played!==true || value.activity!==c.parameters.activity || (['walk','run'].includes(String(c.parameters.activity)) && (!Number.isFinite(value.distance) || value.distance<8 || value.distance>10000))))throw Error('桌面活动未确认');
-        clearTimeout(item!.timer);pending.delete(c.petId);bridge.accept({petId:c.petId,actionId:c.actionId,kind:c.kind,status:value.status,played:value.played===true,surface:'desktop',distance:value.distance,activity:value.activity},sourceCapability);return {ok:true};
+        const activity=c.parameters.activity;
+        if(value.status==='completed' && (value.played!==true || value.activity!==activity ||
+          (['walk','run'].includes(String(activity)) && (!Number.isFinite(value.distance) || value.distance<8 || value.distance>10000)) ||
+          (activity==='daze' && (item!.startedAt===undefined || value.dazeVisible!==true || value.distance!==0))))throw Error('桌面活动未确认');
+        const reason=typeof value.reason==='string'?value.reason.slice(0,160):undefined;
+        clearTimeout(item!.timer);pending.delete(c.petId);bridge.accept({petId:c.petId,actionId:c.actionId,kind:c.kind,status:value.status,played:value.played===true,surface:'desktop',distance:value.distance,activity:value.activity,dazeVisible:value.dazeVisible===true,reason},sourceCapability);return {ok:true};
       }
       if(c?.kind==='body.sleep'||c?.kind==='body.wake') {
         if(value.id!==c.actionId || value.actionId!==c.actionId || value.restKind!==(c.kind==='body.sleep'?'sleep':'wake') || value.index!==0 || value.surface!=='desktop' || !['playing','completed','interrupted'].includes(value.status))throw Error('睡眠回执不匹配');

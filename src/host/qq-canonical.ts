@@ -9,6 +9,7 @@ import { redactDadNames } from '../../vendor/pet-plugins/behavior/memory-privacy
 import { recordSocialMessage, validateProposal } from '../kernel/index.js';
 import type { ActionProposal, LifeState } from '../kernel/types.js';
 import type { BodyProjection, CanonicalEnvelope } from '../storage/postgres.js';
+import {linkAutonomousActivity,type AutonomousCallRef} from './autonomous-usage.js';
 import {writeChatEnvelope} from '../storage/chat-write.js';
 import type { PetGate, UnitOfWork, OutboxIntent, ExecutionReceipt } from '../storage/uow.js';
 
@@ -275,7 +276,7 @@ export class CanonicalQQ {
       return {value:structuredClone(draft)};
     });
   }
-  async enqueueGroupOpener(petId:string,sourceId:string,text:string,authority:object):Promise<string|null> {
+  async enqueueGroupOpener(petId:string,sourceId:string,text:string,authority:object,calls:readonly AutonomousCallRef[]=[]):Promise<string|null> {
     if(authority!==this.#ingress)throw Error('QQ 通道凭据无效');
     const content=redactDadNames(text.trim());
     if(!content||content==='<qq-silent/>')return null;
@@ -298,6 +299,7 @@ export class CanonicalQQ {
       (legacy.events||=[]).push({id:financeId,kind:'wallet-spend',text:'主动群聊消耗 0.4 饭钱',ts:Date.now()});
       draft.life.events.push({eventId:financeId,petId,type:'wallet.spend',source:'canonical',occurredAt:at,receivedAt:at,evidenceLevel:'observed',payload:{kind:'group-proactive',amount:GROUP_OPENER_PRICE,balance:legacy.wallet.balance,actionId}});
       draft.life.actions.push({...proposal,status:'PENDING',createdAt:at,updatedAt:at});
+      linkAutonomousActivity(draft,calls,{kind:'action',id:actionId});
       return {value:actionId,intents:[{id:actionId,type:'qq.send',payload:{actionId,petId,actionType:'qq.send',parameters:proposal.parameters}}]};
     });
   }

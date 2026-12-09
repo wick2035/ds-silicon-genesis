@@ -24,7 +24,7 @@ export function createCompanionManagement(adapter:Adapter, domain:LegacyDomain, 
       signal.throwIfAborted();
       if(!envelope)throw Error('生命状态不存在');
       const body=describeHumanitySnapshot(envelope.humanity),p=envelope.legacy as Obj;
-      return {body:{stats:body.stats,adjustmentRevision:body.adjustmentRevision,adjustmentReasons:true,health:bodyHealthView(envelope.humanity)},config:p.config,...projectCompanionDetails(p),wishes:p.wishes,diaries:p.diaries,persona:p.growth?.persona,diaryRevisionGuard:true};
+      return {body:{stats:body.stats,adjustmentRevision:body.adjustmentRevision,adjustmentReasons:true,health:bodyHealthView(envelope.humanity)},config:p.config,...projectCompanionDetails(p,Date.now(),envelope.life),wishes:p.wishes,diaries:p.diaries,persona:p.growth?.persona,diaryRevisionGuard:true};
     },
     async write(id:string,input:Obj,signal:AbortSignal) {
       if(typeof input.requestId!=='string'||!/^[A-Za-z0-9-]{16,80}$/.test(input.requestId))throw Error('操作标识无效');

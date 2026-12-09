@@ -16,7 +16,7 @@ export function actionFeedback(state:CanonicalEnvelope,action:LifeAction,status:
     const purchase=entry?.payload as {description?:string}|undefined;
     if(purchase?.description)return purchase.description+'。';
   }
-  const activities:Record<string,string>={walk:'散步',run:'跑步',play:'玩玩具',cube:'玩魔方',juggle:'抛接球',dance:'跳舞',hum:'哼歌',stretch:'伸懒腰',bubble:'吹泡泡',look:'观察'};
+  const activities:Record<string,string>={walk:'散步',run:'跑步',play:'玩玩具',cube:'玩魔方',juggle:'抛接球',dance:'跳舞',hum:'哼歌',stretch:'伸懒腰',bubble:'吹泡泡',look:'观察',daze:'发呆'};
   const name=action.actionType==='body.activity'?activities[String(action.parameters?.activity)]??names[action.actionType]:names[action.actionType];if(!name)return;
   const outcome:Record<string,string>={COMPLETED:'已完成',FAILED:'未成功',CANCELLED:'已中断',UNKNOWN:'结果尚未确认'};
   let text=name+outcome[status];

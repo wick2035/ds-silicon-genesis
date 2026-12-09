@@ -9,12 +9,13 @@ import type { KernelStore } from '../kernel/types.js';
 import type { BodyObservationDraft, PetGate, UnitOfWork } from '../storage/uow.js';
 import type { ModelBudget } from './model-facade.js';
 import {canRunSurvivalSpeech} from './survival-speech.js';
+import type {ActivityRef,AutonomousCallRef} from './autonomous-usage.js';
 
 type InteractiveCategory='chat'|'interactive';
 type Category=InteractiveCategory|'autonomous'|'diary'|'reflection'|'food-request'|'survival';
-type Context={petId:string;category:Category;ticket?:object;consumed:boolean;purpose?:string};
+type Context={petId:string;category:Category;ticket?:object;consumed:boolean;purpose?:string;activity?:ActivityRef};
 type Ticket={petId:string;category:InteractiveCategory|'autonomous'};
-type Charge={id:string;day:string;spiritCost:number};
+type Charge=AutonomousCallRef & {spiritCost:number};
 type Outcome='completed'|'failed'|'not-sent';
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const exhausted=Symbol('budget exhausted');
@@ -25,19 +26,24 @@ const emptyDay=()=>({exploreRuns:0,modelCalls:0,diaryAttempts:0,diarySuccess:0,t
 export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
   private readonly context=new AsyncLocalStorage<Context>();
   private readonly tickets=new WeakMap<object,Ticket>();
+  private readonly autonomousCalls=new AsyncLocalStorage<{petId:string;calls:AutonomousCallRef[]}>();
+  trackAutonomous<T>(petId:string,fn:(calls:readonly AutonomousCallRef[])=>Promise<T>):Promise<T>{
+    const calls:AutonomousCallRef[]=[];
+    return this.autonomousCalls.run({petId,calls},()=>fn(calls));
+  }
   constructor(private readonly store:KernelStore & {loadEnvelope(petId:string):Promise<CanonicalEnvelope|null>},private readonly unitOfWork:UnitOfWork,private readonly gate:PetGate) {}
-  private async charge(petId:string,category:Category,purpose:string,provider:string,model:string,signal:AbortSignal):Promise<Charge|null>{
+  private async charge(petId:string,category:Category,purpose:string,provider:string,model:string,signal:AbortSignal,activity?:ActivityRef):Promise<Charge|null>{
     return this.gate.run(petId,async()=>{
       const state=await this.store.load(petId);if(!state)throw new Error('生命状态不存在');
       let record:Charge|undefined;
       try {await this.unitOfWork.apply(petId,state.version,draft=>{
         if(signal.aborted)throw new Error('模型请求已取消');
-        record=this.chargeDraft(draft,category,purpose,provider,model);
+        record=this.chargeDraft(draft,category,purpose,provider,model,activity);
         return {};
       });return record!;}catch(error){if(error===exhausted)return null;throw error;}
     });
   }
-  private chargeDraft(draft:BodyObservationDraft,category:Category,purpose='',provider='',model=''):Charge {
+  private chargeDraft(draft:BodyObservationDraft,category:Category,purpose='',provider='',model='',activity?:ActivityRef):Charge {
     const interactive=isInteractive(category),now=Date.now();
     if(category==='survival'){
       if(!canRunSurvivalSpeech(draft,now))throw exhausted;
@@ -78,7 +84,7 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
       const cap=category==='autonomous'?Math.max(0,limit-2):limit;
       if(usage.totalCalls>=cap)throw exhausted;
       usage.totalCalls++;usage.modelCalls++;
-      (usage.callDetails??=[]).push({id,at:new Date().toISOString(),category,purpose,provider,model,status:'started'});
+      (usage.callDetails??=[]).push({id,at:new Date().toISOString(),category,purpose,provider,model,status:'started',...(category==='autonomous'?{activityRefs:activity?[activity]:[]}:{})});
     }
     Object.assign(constraints,budgetView(pet,new Date()));
     return {id,day,spiritCost};
@@ -143,11 +149,19 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
       if(isInteractive(context.category))return ()=>{};
     }
     const purpose=context.purpose??({autonomous:'自主行为',diary:'日记整理',reflection:'成长反思',interactive:'互动',chat:'聊天','food-request':'独立食物决策（不占自主额度）',survival:'濒危自主发言'}[context.category]);
-    const charged=await this.charge(context.petId,context.category,purpose,first,_model??'',signal);
+    const charged=await this.charge(context.petId,context.category,purpose,first,_model??'',signal,context.activity);
     if(!charged)throw new CognitiveError('budget_exhausted','模型调用额度不足');
     if(signal.aborted){await this.finish(context.petId,context.category,charged,'not-sent');throw new Error('模型请求已取消');}
+    const tracking=context.category==='autonomous'?this.autonomousCalls.getStore():undefined;
+    const ref={day:charged.day,id:charged.id};
+    if(tracking?.petId===context.petId)tracking.calls.push(ref);
     let finished=false;
-    return async (outcome:Outcome='completed')=>{if(finished)return;finished=true;await this.finish(context.petId,context.category,charged,outcome);};
+    return async (outcome:Outcome='completed')=>{
+      if(finished)return;
+      finished=true;
+      if(outcome==='not-sent'&&tracking?.calls.includes(ref))tracking.calls.splice(tracking.calls.indexOf(ref),1);
+      await this.finish(context.petId,context.category,charged,outcome);
+    };
   }
   withReserved<T>(petId:string,ticket:object,fn:()=>Promise<T>):Promise<T>{
     const reservation=this.tickets.get(ticket);
@@ -156,8 +170,8 @@ export class DurableCognitiveBudget implements CognitiveBudget, ModelBudget {
   }
   /** Host wraps each non-cognitive entry point with the correct trusted pet
    * and category; callers must not supply this context from model output. */
-  runAs<T>(petId:string,category:Category,fn:()=>Promise<T>,purpose?:string):Promise<T>{
+  runAs<T>(petId:string,category:Category,fn:()=>Promise<T>,purpose?:string,activity?:ActivityRef):Promise<T>{
     if(!petId || !['autonomous','diary','reflection','interactive','chat','food-request','survival'].includes(category))throw new Error('模型预算类别无效');
-    return this.context.run({petId,category,consumed:false,purpose},fn);
+    return this.context.run({petId,category,consumed:false,purpose,activity},fn);
   }
 }

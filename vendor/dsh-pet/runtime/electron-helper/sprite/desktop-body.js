@@ -10,7 +10,7 @@
   // Spoken words live in the serialized chat. The overhead bubble is thought only.
   proto.showWhisper=function(...args){if(this.renderingInnerThought)return old.whisper.apply(this,args);};
   proto.showInnerThought=function(text){if(Date.now()<(this.careBubbleUntil||0))return;this.renderingInnerThought=true;try{return this.showWhisper(text,undefined,undefined,6500,false);}finally{this.renderingInnerThought=false;}};
-  proto.showCareReaction=function(text,duration=12000,anim=false){this.careBubbleUntil=Date.now()+duration;this.renderingInnerThought=true;const play=anim===true&&!this.sleeping&&!this.bodyExecuting&&!this.bodyProtected&&!this.phoneUsing&&!this.dragState?.active&&!this.playback&&this.animations?.events?.whisper?.length>0;try{return this.showWhisper(text,undefined,undefined,duration,play);}finally{this.renderingInnerThought=false;}};
+  proto.showCareReaction=function(text,duration=12000,anim=false){if(this.dazeBubble)this.cancelBody?.();this.careBubbleUntil=Date.now()+duration;this.renderingInnerThought=true;const play=anim===true&&!this.sleeping&&!this.bodyExecuting&&!this.bodyProtected&&!this.phoneUsing&&!this.dragState?.active&&!this.playback&&this.animations?.events?.whisper?.length>0;try{return this.showWhisper(text,undefined,undefined,duration,play);}finally{this.renderingInnerThought=false;}};
   proto.playIdle=function(...args){if(this.unconscious || this.bodyProtected || this.bodyExecuting || this.phoneUsing || this.lifeScene)return;if(this.playAngerPose()||this.playAffectIdle?.())return;for(const video of [this.videoA,this.videoB])if(video)video.playbackRate=1;return old.idle.apply(this,args);};
   proto.switchTo=function(name,...args){
     if(this.unconscious||this.priorityCare)return;
@@ -182,6 +182,13 @@
   };
   proto.executeBody=async function(c,actions){
     const step=c.steps[c.index];
+    const daze=step.action==='daze';
+    const idleMotion=c.source==='silicon-walk'&&!daze;
+    const setDazeBubble=visible=>{
+      if(!daze||!!this.dazeBubble===visible)return;
+      this.dazeBubble=visible;
+      this.renderBubble();
+    };
     // Parent feeding uses the white-rice pose; inventory meals keep their own animation.
     const asset=c.source==='silicon-eat'&&c.itemId==='parent'&&step.action==='eat'?'吃白饭':actions[step.action]?.[0];if(!asset){if(c.source==='silicon-walk')await window.petBridge.reportActionReceipt({id:c.id,actionId:c.actionId,motion:'walk',activity:step.action,index:c.index,surface:'desktop',status:'interrupted'}).catch(()=>{});if(c.source==='silicon-eat')await window.petBridge.reportActionReceipt({id:c.id,actionId:c.actionId,itemId:c.itemId,index:c.index,surface:'desktop',status:'interrupted',reason:'照料动画素材不可用'}).catch(()=>{});return;}
     const post=(status,extra={})=>c.source==='silicon-walk'
@@ -189,7 +196,9 @@
       : c.source==='silicon-eat'
       ? window.petBridge.reportActionReceipt({id:c.id,actionId:c.actionId,itemId:c.itemId,index:c.index,surface:'desktop',status:status==='failed'?'interrupted':status,...extra})
       : fetch(BASE+'/humanity/companion/world?pet='+encodeURIComponent(this.pet.id),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'receipt',id:c.id,index:c.index,surface:'desktop',status,...extra}),signal:AbortSignal.any([this.ac.signal,AbortSignal.timeout(5000)])}).catch(()=>{});
-    if(c.source==='silicon-walk' && !await window.petBridge.canStartIdleMotion().catch(()=>false)){await post('interrupted');return;}
+    if(idleMotion && !await window.petBridge.canStartIdleMotion().catch(()=>false)){await post('interrupted');return;}
+    if(daze && (this.todoOpen || this.lifeScene || this.throwRef!=null || Date.now()<(this.careBubbleUntil||0) ||
+      this.workOn && ['success','error'].includes(this.workState))){await post('interrupted');return;}
     const priorityCare=c.priorityCare===true;
     const gentleCare=priorityCare||c.source==='silicon-eat'&&['eat','drink','pet','soothe','accompany'].includes(step.action);
     if(!priorityCare&&(this.sleeping||this.frozen||(this.bodyProtected&&!gentleCare)||this.phoneUsing||this.dragState.active)){await post('interrupted',{reason:'睡眠、恢复、学习或爸爸正在互动'});return;}
@@ -209,9 +218,10 @@
     this.stopMove();
     if(step.action==='beg')this.showRiceProp?.('bowl');
     const from={...this.pos};let cancelled=false,played=false,videoEnded=false,terminal,video,frame,timer,inputTimer,inputCheck=false,inputActive=true;
+    let dazeStarted;
     const markEnded=()=>{videoEnded=true;};
     const deliver=async(status,extra={})=>{terminal={status,extra};for(let attempt=0;attempt<3;attempt++){try{await post(status,extra);return;}catch(error){if(attempt===2){console.warn('[进食回执]',error.message);return;}await new Promise(resolve=>setTimeout(resolve,250*(attempt+1)));}}};
-    const abortPlayback=()=>{cancelled=true;this.stopMove();failPlayback?.(Error('爸爸的互动或新动作打断了这次尝试'));};
+    const abortPlayback=()=>{cancelled=true;setDazeBubble(false);this.stopMove();failPlayback?.(Error('爸爸的互动或新动作打断了这次尝试'));};
     let failPlayback;
     try{
       const done=new Promise((resolve,reject)=>{
@@ -220,7 +230,7 @@
         this.ac.signal.addEventListener('abort',abortPlayback,{once:true});
         // System input anywhere on the computer ends autonomous play, including
         // typing in another window. Check throughout the action, not just before it.
-        if(c.source==='silicon-walk')inputTimer=setInterval(async()=>{
+        if(idleMotion)inputTimer=setInterval(async()=>{
           if(inputCheck||cancelled)return;inputCheck=true;
           try{if(!await window.petBridge.canStartIdleMotion().catch(()=>false)&&inputActive)this.cancelBody?.();}
           finally{inputCheck=false;}
@@ -233,7 +243,11 @@
           if(this.ac.signal.aborted||!priorityCare&&(this.sleeping||this.bodyProtected||this.dragState.active||this.frozen)){abortPlayback();return;}
           const front=this.front===0?this.videoA:this.videoB;
           if(this.anim===asset && !this.pending && (!priorityCare||front===careVideo) && front.readyState>=2 && (!front.paused||priorityCare&&front.ended)){
-            if(!played){played=true;video=front;front.playbackRate=priorityCare?1:Math.max(.55,Math.min(1.12,c.affect?.pace||1));void post('playing').catch(()=>{});
+            if(!played){
+              setDazeBubble(true);
+              if(daze&&this.bubbleSlot!=='daze'){abortPlayback();return;}
+              played=true;video=front;front.playbackRate=priorityCare?1:Math.max(.55,Math.min(1.12,c.affect?.pace||1));const started=post('playing');
+              if(daze)dazeStarted=started;else void started.catch(()=>{});
               if(['walk','run','approach'].includes(step.action)){
                 const screen=S.screenOfBox(this.throwSpaceOf(),this.pos.x,this.pos.y),area=AREAS[screen]||AREAS[0];
                 let x=step.target==='left'?area.x+area.width*.22:step.target==='right'||step.target==='edge'?area.x+area.width*.78:area.x+area.width*.5;
@@ -245,15 +259,19 @@
               else front.addEventListener('ended',markEnded,{once:true});
             }
           }
+          if(daze&&played&&this.bubbleSlot!=='daze'){abortPlayback();return;}
           if(videoEnded && (!['walk','run','approach'].includes(step.action) || this.posFollow===null)){resolve();return;}
           if(played && (front!==video || this.anim!==asset)){reject(Error('动作被其他互动打断'));return;}
           frame=requestAnimationFrame(watch);
         };frame=requestAnimationFrame(watch);
       });
       await done;
-      await deliver('completed',{played,distance:Math.hypot(this.pos.x-from.x,this.pos.y-from.y)});
-    }catch(e){if(!terminal)await deliver(cancelled?'interrupted':'failed',{reason:e.message});}
+      setDazeBubble(false);
+      if(dazeStarted)await dazeStarted;
+      await deliver('completed',{played,distance:Math.hypot(this.pos.x-from.x,this.pos.y-from.y),...(daze?{dazeVisible:true}:{})});
+    }catch(e){setDazeBubble(false);if(!terminal)await deliver(cancelled?'interrupted':'failed',{reason:e.message});}
     finally{
+      setDazeBubble(false);
       inputActive=false;clearTimeout(timer);clearInterval(inputTimer);cancelAnimationFrame(frame);
       this.ac.signal.removeEventListener('abort',abortPlayback);
       if(video){video.playbackRate=1;video.removeEventListener?.('ended',markEnded);}

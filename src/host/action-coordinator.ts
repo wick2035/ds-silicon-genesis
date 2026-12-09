@@ -17,6 +17,7 @@ import type { OutboxIntent, UnitOfWork } from '../storage/uow.js';
 import { validateActionParameters } from './action-parameters.js';
 import {projectActionBody} from './body-projection.js';
 import {healthActionBlock} from './body-health.js';
+import {checkDesktopActivity} from './desktop-activity.js';
 
 /** Converts an already-persisted proposal into an atomic pending intent. */
 export class ActionCoordinator {
@@ -37,7 +38,7 @@ export class ActionCoordinator {
       if(isAutonomousWork(action.actionType))validateAutonomousWork(draft,action.actionType,this.now().valueOf());
       if((draft.legacy as Record<string,any>).worksite?.inside && (action.actionType.startsWith('care.') || ['service.eat-rice','body.sleep','body.wake','token.pickup','body.activity'].includes(action.actionType)))throw Error('她在网页工地里，请先接她回桌面');
       if(farmVisit(draft) && (action.actionType.startsWith('care.') || ['service.eat-rice','body.sleep','body.wake','token.pickup','body.activity'].includes(action.actionType)))throw Error('她在稻田里，请先接她回桌面');
-      if(action.actionType==='body.activity' && ((draft.legacy as Record<string,any>).space?.mode!=='outside' || (draft.legacy as Record<string,any>).labor?.contracts?.some((c:any)=>c.status==='working')))throw Error('当前桌面空间或工作状态不允许走动');
+      if(action.actionType==='body.activity')checkDesktopActivity(draft,action,this.now().valueOf());
       if(action.actionType==='body.sleep'&&hasActiveConversation(draft)&&!(draft.legacy as any).manualServiceRequests?.[action.id]&&!action.sourceIds.some(id=>id.startsWith('chat-user:')||id.startsWith('needs:')))throw Error('还有正在进行的决定，先完成这轮');
       if(action.actionType==='service.sweet')sweetPrice(draft);
       if(action.actionType==='service.buy-rice')validateRicePurchase(draft);

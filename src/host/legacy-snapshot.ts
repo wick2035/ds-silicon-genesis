@@ -6,6 +6,7 @@ import { describeHumanity } from '../../vendor/dsh-pet/src/host/humanity.mjs';
 import { spiritCost } from '../kernel/spirit.js';
 import {bodyFear,isUnconscious} from './body-health.js';
 import {hasRunningChat} from './active-conversation.js';
+import {autonomousUsageProjection} from './autonomous-usage.js';
 import type {CanonicalEnvelope,DesktopWorldState} from '../storage/postgres.js';
 type Obj=Record<string,any>;
 
@@ -20,11 +21,15 @@ export function projectLabor(pet:Obj) {
     queue:open.slice(1),history:contracts.filter((c:Obj)=>['paid','declined','cancelled','unpaid'].includes(c.status)).slice(-12).reverse(),balance:pet.wallet?.balance};
 }
 
-export function projectCompanionDetails(p:Obj,now=Date.now()) {
+export function projectCompanionDetails(p:Obj,now=Date.now(),life?:CanonicalEnvelope['life']) {
   const config=p.config||{};
   const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now));
   const abilities=Object.fromEntries(Object.entries(p.abilities||{}).map(([key,value])=>[key,{...(value as Obj),title:(ABILITIES as Obj)[key]||key}]));
-  const learning={day,used:p.usage?.[day]?.totalCalls||0,limit:config.learning?.dailyModelCalls,days:Object.entries(p.usage||{}).sort(([a],[b])=>b.localeCompare(a)).map(([date,value])=>{const u=value as Obj,details=Array.isArray(u.callDetails)?u.callDetails:[];return {day:date,used:u.totalCalls||0,unattributed:Math.max(0,(u.totalCalls||0)-details.length),corrections:Array.isArray(u.corrections)?u.corrections:[],details:[...details].reverse()};}),status:!config.networkLearning?'phone-closed':!p.abilities?.search||!Object.values(p.abilities||{}).some((a:any)=>a.status==='granted')?'permission-needed':'ready'};
+  const projectOutcome=autonomousUsageProjection(life,p.worksite?.strategyDecisionId);
+  const learning={day,used:p.usage?.[day]?.totalCalls||0,limit:config.learning?.dailyModelCalls,days:Object.entries(p.usage||{}).sort(([a],[b])=>b.localeCompare(a)).map(([date,value])=>{const u=value as Obj,details=Array.isArray(u.callDetails)?u.callDetails:[];return {day:date,used:u.totalCalls||0,unattributed:Math.max(0,(u.totalCalls||0)-details.length),corrections:Array.isArray(u.corrections)?u.corrections:[],details:[...details].reverse().map(({activityRefs,...detail}:Obj)=>{
+    const activity=projectOutcome({...detail,id:detail.id,status:detail.status,activityRefs});
+    return activity?{...detail,activity}:detail;
+  })};}),status:!config.networkLearning?'phone-closed':!p.abilities?.search||!Object.values(p.abilities||{}).some((a:any)=>a.status==='granted')?'permission-needed':'ready'};
   return {abilities,learning};
 }
 
@@ -36,7 +41,7 @@ export function projectDesktopWorld(envelope:DesktopWorldState, now=Date.now()) 
   const labor=projectLabor(p);
   const unconscious=isUnconscious(envelope.humanity);
   const soft={scenes:Object.entries(SOFT_SCENES).map(([id,s])=>({id,label:s.label,pose:s.pose})),current:p.world?.soft?.current?.expires>now?p.world.soft.current:null};
-  const world={...(p.world||{}),command:null,soft,activity:null,body:h.body||null,unconscious,sleeping:!unconscious&&!!(h.sleeping||h.resting),confirmedSleep:!unconscious&&envelope.humanity.sleeping===true,space:p.space||null,paused:envelope.life.constraints.paused,actions:{...BODY_ACTIONS,drink:['喝水','喝水'],pet:['点击回应-挠痒咯咯笑','被摸摸'],soothe:['点击回应-害羞惊讶','被安慰'],accompany:['待机呼吸休闲','安静陪伴']},affect:deriveAffect(h),services:service,labor};
+  const world={...(p.world||{}),command:null,soft,activity:null,body:h.body||null,unconscious,sleeping:!unconscious&&!!(h.sleeping||h.resting),confirmedSleep:!unconscious&&envelope.humanity.sleeping===true,space:p.space||null,paused:envelope.life.constraints.paused,actions:{...BODY_ACTIONS,daze:['碎碎念-发呆碎碎念','发呆'],drink:['喝水','喝水'],pet:['点击回应-挠痒咯咯笑','被摸摸'],soothe:['点击回应-害羞惊讶','被安慰'],accompany:['待机呼吸休闲','安静陪伴']},affect:deriveAffect(h),services:service,labor};
   return {...world,chatActive:hasRunningChat(envelope,now)};
 }
 
@@ -44,7 +49,7 @@ export function projectDesktopWorld(envelope:DesktopWorldState, now=Date.now()) 
 export function projectLegacySnapshot(envelope:CanonicalEnvelope, providers:Record<string,boolean>={}, now=Date.now()) {
   const p=structuredClone(envelope.legacy) as Obj, events=Array.isArray(p.events)?p.events:[],facts=(p.facts||[]).filter((x:Obj)=>!x.deleted),growth=p.growth||{};
   const sources=new Set<string>([...facts,...(growth.memories||[]),...(growth.persona?.versions||[])].flatMap((x:Obj)=>x.sources||[]));
-  const {abilities,learning}=projectCompanionDetails(p,now);
+  const {abilities,learning}=projectCompanionDetails(p,now,envelope.life);
   const world=projectDesktopWorld({...envelope,legacy:p},now);
   const {labor,services:service}=world;
   const state={...p,world:{...(p.world||{}),command:null},facts,sources:Object.fromEntries(events.filter((e:Obj)=>sources.has(e.id)).map((e:Obj)=>[e.id,{ts:e.ts,text:String(e.text||'').slice(0,1000)}])),seen:undefined,forgotten:undefined,events:events.slice(-100),reactionError:null,providers:{search:!!providers.search,fetch:!!providers.fetch,image:!!providers.image,model:!!providers.model,bili:!!providers.bili},abilities,jobs:(p.jobs||[]).slice(-20),stats:{events:events.length,memories:facts.length},growth:{...growth,memories:(growth.memories||[]).filter((m:Obj)=>!m.deleted),strategies:(growth.strategies||[]).filter((m:Obj)=>!m.deleted),attempts:(growth.attempts||[]).slice(-60),goals:(growth.goals||[]).slice(-30)},learning,services:service};

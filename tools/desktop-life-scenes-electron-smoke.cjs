@@ -18,7 +18,7 @@ config.pets = [{ ...config.pets[0], id: 'main', size: 280, display: 'desktop', f
 config.animationWeights = { idle: 100, turn: 0, move: 0 };
 const body = { phase: 'well', mobility: 1 };
 const calm = { key: 'calm', needs: {}, pace: 1, emotions: {} };
-const world = { body, affect: calm, actions: { rest: ['待机疲惫'], drink: ['喝水'], pickup: ['原地重力下蹲压缩'] },
+const world = { body, affect: calm, actions: { rest: ['待机疲惫'], drink: ['喝水'], daze: ['碎碎念-发呆碎碎念'], run: ['开心小跑'], pickup: ['原地重力下蹲压缩'] },
   confirmedSleep: false, sleeping: false, questions: [] };
 const coin = { id: 'fixture-coin', x: .4, y: .7, ts: 0, surface: 'desktop' };
 const receipts = [];
@@ -158,6 +158,7 @@ app.whenReady().then(async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   ipcMain.on('pet:input-regions', (_event, input) => { inputRegions = input; });
   ipcMain.handle('pet:drop-worksite', () => { worksiteDrops++; return {entered: false}; });
+  ipcMain.handle('pet:motion-ready', () => Date.now() - idleSince >= 120000);
   ipcMain.handle('pet:desktop-idle', () => {
     const sampledAt = Date.now();
     return {seconds: Math.floor((sampledAt - idleSince) / 1000), sampledAt};
@@ -282,6 +283,44 @@ app.whenReady().then(async () => {
   assert.ok(receipts.some(receipt => receipt.id === 'pickup' && receipt.status === 'completed' && receipt.played));
   await finish();
   await playing('待机呼吸休闲');
+
+  const issueActivity = (id, action, target) => {
+    world.command = { id, actionId:id, index:0, surface:'desktop', source:'silicon-walk', status:'queued',
+      expires:Date.now()+30000, steps:[{action,...(target?{target}:{})}] };
+  };
+  const isDazing = () => run(`sprites[0].bubbleSlot === 'daze' && sprites[0].bubble.textContent === '发呆中' &&
+    sprites[0].bubble.classList.contains('is-on') && !sprites[0].bubble.classList.contains('is-clickable')`);
+  issueActivity('daze-complete','daze');
+  await playing('碎碎念-发呆碎碎念');
+  await waitFor(isDazing,'已显示发呆气泡');
+  await finish();
+  await waitFor(() => receipts.some(receipt => receipt.id === 'daze-complete' &&
+    receipt.status === 'completed' && receipt.dazeVisible && receipt.distance === 0), '发呆完整播放后回执');
+  assert.equal(await isDazing(),false);
+
+  issueActivity('daze-interrupt','daze');
+  await playing('碎碎念-发呆碎碎念');
+  await waitFor(isDazing,'打断前显示发呆气泡');
+  await tap();
+  await waitFor(() => receipts.some(receipt => receipt.id === 'daze-interrupt' && receipt.status === 'interrupted'), '摸头打断发呆');
+  assert.equal(await isDazing(),false);
+
+  idleSince=Date.now()-121000;
+  issueActivity('warmup','run','left');
+  await playing('开心小跑');
+  await waitFor(() => receipts.some(receipt => receipt.id === 'warmup' && receipt.status === 'playing'), '小跑开始回执');
+  await finish();
+  await waitFor(() => receipts.some(receipt => receipt.id === 'warmup' &&
+    receipt.status === 'completed' && receipt.activity === 'run' && receipt.distance >= 8), '小跑播放和实际位移');
+
+  issueActivity('warmup-interrupt','run','right');
+  await waitFor(() => receipts.some(receipt => receipt.id === 'warmup-interrupt' &&
+    receipt.status === 'playing'), '等待第二次小跑开始');
+  idleSince=Date.now();
+  await waitFor(() => receipts.some(receipt => receipt.id === 'warmup-interrupt' &&
+    receipt.status === 'interrupted'), '恢复操作打断小跑');
+  await waitFor(() => run('!sprites[0].lifeSceneBlocked()'), '桌面处理完最后一次运动回执');
+  console.log('Daze bubble, touch interruption, run distance and resumed input verified.');
 
   const balanceStages = config.animations.events.balance;
   for (const [index, percent] of [0, 20, 40, 60, 80, 100].entries()) {

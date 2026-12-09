@@ -3,6 +3,8 @@ import type {CanonicalQQ} from './qq-canonical.js';
 import {COMPANION_PERSONALITY,GROUP_PERSONALITY} from './companion-personality.js';
 import {SPEAKER_MEMORY_RULE,speechIdentity} from '../kernel/speech-provenance.js';
 import {promptData} from './prompt-data.js';
+import type {DurableCognitiveBudget} from './cognitive-budget.js';
+import type {AutonomousCallRef} from './autonomous-usage.js';
 import {projectBody} from './body-projection.js';
 import {groupPrivateContinuity,recentPrivateActivity,SHARED_EXPERIENCE_RULE} from './conversation-history.js';
 
@@ -28,16 +30,19 @@ export async function generateGroupOpener(snapshot:CanonicalEnvelope,model:Strea
 
 /** Called by the existing minute wake, not an accumulating timer. A durable
  * claim coalesces restarts and duplicate wakeups before paying for generation. */
-export function createGroupProactive(options:{canonical:CanonicalQQ;authority:object;generate(snapshot:CanonicalEnvelope,signal:AbortSignal):Promise<string|null>;dispatch(id:string):Promise<unknown>}) {
+export function createGroupProactive(options:{canonical:CanonicalQQ;authority:object;generate(snapshot:CanonicalEnvelope,signal:AbortSignal):Promise<string|null>;dispatch(id:string):Promise<unknown>;budget?:Pick<DurableCognitiveBudget,'trackAutonomous'>}) {
   let running=false;
   return {async run(petId:string,signal:AbortSignal):Promise<void>{
     if(running||signal.aborted)return;running=true;
     try{
       const snapshot=await options.canonical.claimGroupOpportunity(petId,options.authority);if(!snapshot||signal.aborted)return;
       const sourceId=(snapshot.legacy as any).qq.groupProactive.lastAttemptId;
-      const text=await options.generate(snapshot,signal);if(!text||signal.aborted)return;
-      const action=await options.canonical.enqueueGroupOpener(petId,sourceId,text,options.authority);
-      if(action&&!signal.aborted)await options.dispatch(action);
+      const open=async(calls:readonly AutonomousCallRef[])=>{
+        const text=await options.generate(snapshot,signal);if(!text||signal.aborted)return;
+        const action=await options.canonical.enqueueGroupOpener(petId,sourceId,text,options.authority,calls);
+        if(action&&!signal.aborted)await options.dispatch(action);
+      };
+      if(options.budget)await options.budget.trackAutonomous(petId,open);else await open([]);
     }finally{running=false;}
   }};
 }

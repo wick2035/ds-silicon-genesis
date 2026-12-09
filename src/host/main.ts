@@ -347,7 +347,7 @@ export async function main():Promise<void> {
       groupConversation:{run:async(id,signal)=>{await groupConversation?.run(id,signal);}},
       reminders:{run:(id,signal)=>todos.remind(id,signal,t=>{if(!publishWhisper)throw Error('桌宠显示尚未就绪');publishWhisper('提醒：'+t.text);})},
       whisper:{settings:()=>model!.getSettings(),run:async(id,signal)=>{if(!publishWhisper)throw Error('桌宠显示尚未就绪');const text=await responses(id,'whisper',signal,undefined,{autonomous:true});if(!signal.aborted)publishWhisper(text);}},
-      wakeCoordinator:wakes,deterministic,resultCoordinator:coordinator,farm,cooker,foodRequests,survivalSpeech,dailyInitiative:createDailyInitiative(store,budget,model),
+      wakeCoordinator:wakes,deterministic,resultCoordinator:coordinator,autonomousBudget:budget,farm,cooker,foodRequests,survivalSpeech,dailyInitiative:createDailyInitiative(store,budget,model),
       idleDesktopActivity:createIdleDesktopActivity(store,budget,model),
       onResult:result=>{void cognitionDiagnostics.record(result);},
       assertExclusive:async()=>lease.assertHeld()});
@@ -463,7 +463,7 @@ export async function main():Promise<void> {
         };
         observeCommits(resumeSleepInbox);
         const sleepInboxState=await store.loadEnvelope(petId);if(sleepInboxState)resumeSleepInbox(sleepInboxState);
-        groupConversation=createGroupProactive({canonical,authority:ingressAuthority,dispatch:id=>dispatcher.dispatch(id),generate:(snapshot,signal)=>budget.runAs(petId,'autonomous',()=>generateGroupOpener(snapshot,model!.llm,model!.agentDefaultModel.currentSelection(),signal,persona),'QQ群主动表达')});
+        groupConversation=createGroupProactive({canonical,authority:ingressAuthority,budget,dispatch:id=>dispatcher.dispatch(id),generate:(snapshot,signal)=>budget.runAs(petId,'autonomous',()=>generateGroupOpener(snapshot,model!.llm,model!.agentDefaultModel.currentSelection(),signal,persona),'QQ群主动表达')});
         await canonical.enableRelay(petId);
         let signature='',running=false,dirty=false,timer:ReturnType<typeof setTimeout>|undefined;
         const run=async()=>{timer=undefined;if(running){dirty=true;return;}running=true;

@@ -163,6 +163,20 @@ function sensation(health:BodyHealth) {
   return {temperature, humidity, warmth, moisture, thermal, symptoms};
 }
 
+/** A brief run can ease mild desktop chill while the body is still stable. */
+export function coldPreventsDesktopActivity(human:Record<string,unknown>):boolean {
+  const health=getHealth(human);
+  return !!health&&(coldNeedsRelief(human)||sensation(health).thermal?.kind==='cold');
+}
+
+export function canWarmByRunning(human:Record<string,unknown>):boolean {
+  const health=getHealth(human);
+  if(!health || health.status!=='stable' || health.shelter ||
+    health.exposure.scene!=='desktop' || coldNeedsRelief(human))return false;
+  const {temperature}=sensation(health);
+  return temperature>10 && temperature<coldSensationThreshold;
+}
+
 export function pendingColdAppraisal(human:Record<string,unknown>):string|undefined {
   const health=getHealth(human);
   const cold=health?.coldExposure;

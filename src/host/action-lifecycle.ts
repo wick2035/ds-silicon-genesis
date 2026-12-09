@@ -13,6 +13,7 @@ import {findRiceBowl,validateRiceMeal} from './rice-inventory.js';
 import {forcedLaborState} from './forced-labor.js';
 import {sweetPrice} from './spirit-activity.js';
 import {needsSelfWater,selfActionState} from './self-action-state.js';
+import {checkDesktopActivity} from './desktop-activity.js';
 import {checkSpirit,spendSpirit} from '../kernel/spirit.js';
 import {completeReceiptGoals,growResearchInterest} from '../kernel/goal-lifecycle.js';
 import {rebuildOutcomeDevelopment} from '../kernel/outcome-development.js';
@@ -164,7 +165,7 @@ export class CanonicalActionLifecycle implements ActionLifecycle {
         farmActionTarget(draft,action.parameters as FarmAction,now);
         if(!action.sourceIds.includes(farmFacts(draft,now)!.weatherEventId))throw Error('请根据稻田当前天气重新决定');
       }
-      if(action.actionType==='body.activity' && ((draft.legacy as Record<string,any>).space?.mode!=='outside' || (draft.legacy as Record<string,any>).labor?.contracts?.some((c:any)=>c.status==='working')))throw Error('当前桌面空间或工作状态不允许走动');
+      if(action.actionType==='body.activity')checkDesktopActivity(draft,action,this.clock().valueOf());
       if(action.actionType==='labor.step'){
         const pet=draft.legacy as Record<string,any>,command=pet.world?.command,contract=pet.labor?.contracts?.find((c:any)=>c.id===action.parameters.contractId);
         if(pet.worksite?.workState==='stopped'&&!hasForcedWork(draft))throw Error('她已停工');

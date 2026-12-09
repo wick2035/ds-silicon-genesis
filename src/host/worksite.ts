@@ -10,6 +10,7 @@ import {hasForcedWork} from './forced-labor.js';
 import {uncertainLabor} from './labor-pending.js';
 import {projectLabor} from './legacy-snapshot.js';
 import {checkSceneMovement} from './scene-travel.js';
+import {linkAutonomousActivity,type AutonomousCallRef} from './autonomous-usage.js';
 import {isUnconscious,workHealthBlock} from './body-health.js';
 
 type Reader={loadEnvelope(id:string):Promise<CanonicalEnvelope|null>;
@@ -26,7 +27,7 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
     const forcedWork=!!(pet.worksite?.inside && job?.forced && job.forcedSource && !Object.hasOwn(state.life.invalidSources,job.forcedSource));
     return {farmInside:!!farmVisit(state),location:pet.worksite||{inside:false,forced:false},forcedWork,waitingForReceipt:uncertainLabor(state).length>0,labor,world:{command:view(id)??null}};
   };
-  return {snapshot,async act(id:string,action:Action,expected?:{sessionId:string;contractId:string;learning?:{context:WorkContext;recommended:WorkChoice;sourceIds:string[]};recovered?:boolean},windowEntry?:()=>boolean,origin:'user'|'scheduler'='user'){
+  return {snapshot,async act(id:string,action:Action,expected?:{sessionId:string;contractId:string;learning?:{context:WorkContext;recommended:WorkChoice;sourceIds:string[]};recovered?:boolean;calls?:readonly AutonomousCallRef[]},windowEntry?:()=>boolean,origin:'user'|'scheduler'='user'){
     if(!['enter-forced','enter-voluntary','release','leave-voluntary','touch','drag','force-work','request-entry','cancel-entry','stop-work','resume-work','retry-unconfirmed'].includes(action))throw Error('工地操作无效');
 
     await gate.run(id,async()=>{
@@ -72,6 +73,7 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
             const learning=expected.learning;
             const at=new Date().toISOString();
             const decisionId=recordWorkChoice(draft,{...learning,choice:'rest'},at);
+            linkAutonomousActivity(draft,expected.calls??[],{kind:'work-state',id:decisionId});
             const human=advanceHumanity(draft.humanity,Date.parse(at));
             const restingUntil=Date.parse(at)+10*60000;
             draft.humanity={...human,restingUntil};
@@ -86,7 +88,10 @@ export function createWorksite(store:Reader,gate:PetGate,uow:UnitOfWork,view:(id
           if(site.workState!=='stopped')return {}; // Repeated resume must not reset the 15-trip counter.
           if(expected?.recovered&&site.learningRest){
             site.strategyDecisionId=site.learningRest.decisionId;
-            if(expected.learning)recordWorkChoice(draft,{...expected.learning,choice:'continue',recovered:true},new Date().toISOString());
+            if(expected.learning){
+              const decisionId=recordWorkChoice(draft,{...expected.learning,choice:'continue',recovered:true},new Date().toISOString());
+              linkAutonomousActivity(draft,expected.calls??[],{kind:'work-state',id:decisionId});
+            }
           }else delete site.strategyDecisionId;
           if(site.learningRest)endLearningRest();
           site.workState='running';site.sessionId=randomUUID();site.completedInSession=0;site.reviewedThrough=0;delete site.stopReason;

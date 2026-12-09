@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { Cognition, type CognitiveResult } from '../cognition/index.js';
 import type { LifeKernel } from '../kernel/index.js';
 import type { CognitiveResultCoordinator } from '../host/cognitive-result.js';
+import type {DurableCognitiveBudget} from '../host/cognitive-budget.js';
+import type {AutonomousCallRef} from '../host/autonomous-usage.js';
 import { DESKTOP_IDLE_SECONDS, type DesktopIdleSample } from '../host/desktop-idle.js';
 
 const queueFor = (petId: string) => 'life-wakeup-' + createHash('sha256').update(petId).digest('hex').slice(0, 24);
@@ -28,6 +30,7 @@ export interface SchedulerOptions {
   foodRequests?: {run(petId:string,signal:AbortSignal):Promise<void>};
   survivalSpeech?:(petId:string,signal:AbortSignal)=>Promise<void>;
   resultCoordinator: CognitiveResultCoordinator;
+  autonomousBudget?:Pick<DurableCognitiveBudget,'trackAutonomous'>;
   idleDesktopActivity?:(petId:string,signal:AbortSignal,idleSeconds:number)=>Promise<CognitiveResult|null>;
   dailyInitiative?:(petId:string,signal:AbortSignal)=>Promise<CognitiveResult|null>;
   development?: {run(petId:string,signal:AbortSignal):Promise<void>};
@@ -75,28 +78,42 @@ export class LifeScheduler {
   async requestIdleWake():Promise<void> {
     if(this.idleDue()) await this.requestWake(this.options.petId);
   }
-  private async acceptResult(result:CognitiveResult,idleBefore:DesktopIdleSample|undefined):Promise<void> {
-    const {petId,idle,resultCoordinator}=this.options,signal=this.controller.signal;
-    if(result.status!=='proposed'||signal.aborted)return;
-    const idleAfter=idle?.snapshot();
-    const plannedWalk=result.candidates.plan.some(step=>step.actionType==='body.activity');
-    const wantsWalk=result.proposal?.actionType==='body.activity';
-    const stillIdle=idleBefore && idleAfter && idleBefore.seconds>=DESKTOP_IDLE_SECONDS &&
-      idleAfter.seconds>=DESKTOP_IDLE_SECONDS && idleBefore.generation===idleAfter.generation;
-    if(!plannedWalk && (!wantsWalk || stillIdle))await resultCoordinator.accept(petId,result,signal);
-    else if(result.candidates.thought||result.candidates.moment||result.candidates.goals.length||result.candidates.goalUpdates.length||result.candidates.goalReviews?.length){
-      await resultCoordinator.accept(petId,{...result,proposal:null,candidates:{...result.candidates,plan:[]}},signal);
+  private async settleTurn(decide:()=>Promise<CognitiveResult|null>,idleBefore:DesktopIdleSample|undefined,idleTurn=false):Promise<boolean>{
+    const {petId,autonomousBudget}=this.options;
+    const run=async(calls:readonly AutonomousCallRef[])=>{
+      const result=await decide();
+      await this.acceptResult(result,idleBefore,calls,idleTurn);
+      if(result)this.report(result);
+      return !!result||calls.length>0;
+    };
+    return autonomousBudget?autonomousBudget.trackAutonomous(petId,run):run([]);
+  }
+  private async acceptResult(result:CognitiveResult|null,idleBefore:DesktopIdleSample|undefined,
+    calls:readonly AutonomousCallRef[],idleTurn:boolean):Promise<void> {
+    const {petId,idle,resultCoordinator,autonomousBudget}=this.options,signal=this.controller.signal;
+    if(signal.aborted)return;
+    const stillIdle=()=>{
+      const after=idle?.snapshot();
+      return !!(idleBefore&&after&&idleBefore.seconds>=DESKTOP_IDLE_SECONDS&&
+        after.seconds>=DESKTOP_IDLE_SECONDS&&idleBefore.generation===after.generation);
+    };
+    const desktopAvailable=()=>idleTurn?stillIdle():!!idle?.snapshot();
+    if(result?.status==='proposed'){
+      const plannedActivity=result.candidates.plan.some(step=>step.actionType==='body.activity');
+      const activity=result.proposal?.actionType==='body.activity'&&result.proposal.parameters?.activity;
+      if(plannedActivity || activity==='daze'&&!desktopAvailable() ||
+        result.proposal?.actionType==='body.activity'&&activity!=='daze'&&!stillIdle()){
+        result={...result,proposal:null,candidates:{...result.candidates,plan:[]}};
+      }
     }
+    if(autonomousBudget)await resultCoordinator.acceptTurn(petId,result,signal,{calls,desktopAvailable});
+    else if(result?.status==='proposed')await resultCoordinator.accept(petId,result,signal);
   }
   private async runIdleActivity():Promise<boolean> {
     const idle=this.idleDue();
     if(!idle||this.controller.signal.aborted)return false;
     this.lastIdleCheck={generation:idle.generation,retryAt:Date.now()+this.options.intervalSeconds*1000};
-    const result=await this.options.idleDesktopActivity?.(this.options.petId,this.controller.signal,idle.seconds);
-    if(!result)return false;
-    await this.acceptResult(result,idle);
-    this.report(result);
-    return true;
+    return this.settleTurn(()=>this.options.idleDesktopActivity!(this.options.petId,this.controller.signal,idle.seconds),idle,true);
   }
   async start(): Promise<void> {
     if (this.started || this.starting || this.stopped) throw new Error('Scheduler cannot be started');
@@ -151,24 +168,26 @@ export class LifeScheduler {
               continue;
             }
             const acuteCold=sensed.body.health?.cold?.interferesWithActivity===true;
-            if(!acuteCold&&!sensed.constraints.paused&&this.options.groupConversation){try{await this.options.groupConversation.run(this.options.petId,this.controller.signal);}catch{this.report({status:'degraded',reason:'group_conversation_unavailable'});}}
+            const mildCold=!acuteCold&&sensed.body.health?.status==='stable'&&sensed.body.health.warmth==='冷';
+            const ranWarmup=mildCold&&!sensed.constraints.paused&&await this.runIdleActivity();
+            if(!ranWarmup&&!acuteCold&&!sensed.constraints.paused&&this.options.groupConversation){try{await this.options.groupConversation.run(this.options.petId,this.controller.signal);}catch{this.report({status:'degraded',reason:'group_conversation_unavailable'});}}
             if (this.controller.signal.aborted) throw new Error('Scheduler stopped');
-            const resumed=await this.options.resultCoordinator.resume(this.options.petId,this.controller.signal);
+            const resumed=!ranWarmup&&await this.options.resultCoordinator.resume(this.options.petId,this.controller.signal);
             const state = await this.kernel.getState(this.options.petId);
-            if(!acuteCold&&!state.constraints.paused && this.options.development)await this.options.development.run(this.options.petId,this.controller.signal);
+            if(!ranWarmup&&!acuteCold&&!state.constraints.paused && this.options.development)await this.options.development.run(this.options.petId,this.controller.signal);
             // A due turn considers her whole life, including quiet days.
             // Hunger and desktop idleness are not prerequisites for initiative.
-            const ranIdle=!resumed && !state.constraints.paused && !state.body.health?.cold?.sourceId && await this.runIdleActivity();
-            if (!ranIdle && !resumed && !state.constraints.paused && await this.options.resultCoordinator.claimCognition(this.options.petId,this.options.cognitiveIntervalSeconds??1800,this.controller.signal)) {
-              const idleBefore=this.options.idle?.snapshot();
-              const fresh=await this.kernel.getState(this.options.petId);
-              const affectedByCold=!!fresh.body.health?.cold?.sourceId;
-              let result=affectedByCold ? null : await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
-              if(!result){
-                result=await this.cognition.propose(fresh,this.controller.signal,()=>this.kernel.getState(this.options.petId));
-              }
-              await this.acceptResult(result,idleBefore);
-              this.report(result);
+            const ranIdle=ranWarmup||(!resumed&&!state.constraints.paused&&!acuteCold&&!mildCold &&
+              !state.body.health?.cold?.sourceId&&await this.runIdleActivity());
+            const idleBefore=this.options.idle?.snapshot();
+            const desktopAvailable=this.options.autonomousBudget?!!idleBefore:undefined;
+            if (!ranIdle && !resumed && !state.constraints.paused && await this.options.resultCoordinator.claimCognition(this.options.petId,this.options.cognitiveIntervalSeconds??1800,this.controller.signal,desktopAvailable)) {
+              await this.settleTurn(async()=>{
+                const fresh=await this.kernel.getState(this.options.petId);
+                const affectedByCold=!!fresh.body.health?.cold?.sourceId;
+                const daily=affectedByCold ? null : await this.options.dailyInitiative?.(this.options.petId,this.controller.signal);
+                return daily??this.cognition.propose(fresh,this.controller.signal,()=>this.kernel.getState(this.options.petId));
+              },idleBefore);
             }
             // An independent, rate-limited appeal never takes priority over
             // comprehensive cognition or spends its daily allowance.

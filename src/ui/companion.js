@@ -158,10 +158,19 @@ function budgetCard(learning,fold){
   const days=Array.isArray(learning.days)?learning.days:[];
   const formatTime=value=>{const date=new Date(value);return Number.isFinite(date.valueOf())?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Hong_Kong',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(date):'时间未知';};
   const labels={started:'结果待确认',completed:'已完成',failed:'请求失败'};
-  const history=days.map((day,index)=>`<details class="quota-day" data-disclosure="quota-${esc(day.day)}" ${index===0?'open':''}><summary><span>${esc(day.day)}${day.day===learning.day?' · 今天':''}</span><span>${esc(day.used)} 次</span></summary>${(day.corrections||[]).map(c=>`<p class="quota-legacy">已按你的要求清除 ${esc(c.removed)} 次无法核实的旧版累计。</p>`).join('')}${day.unattributed?`<p class="quota-legacy">其中 ${esc(day.unattributed)} 次为旧版累计记录，缺少逐次明细。</p>`:''}${(day.details||[]).length?`<ol class="quota-list">${day.details.map(item=>`<li><time>${esc(formatTime(item.at))}</time><div><strong>${esc(item.purpose||'自主决策')}</strong><small>${esc(item.provider||'模型')} · ${esc(item.model||'未记录模型')}</small></div><span class="quota-status">${esc(labels[item.status]||'结果待确认')}</span></li>`).join('')}</ol>`:'<p class="quota-empty">这一天没有可查看的逐次记录。</p>'}</details>`).join('');
+  const activityLabels={completed:'完成',pending:'待确认',interrupted:'中断',failed:'失败',none:'未完成行动',unknown:'结果未确认'};
+  const resultLabel=item=>{
+    const outcome=item.activity;
+    if(!outcome)return labels[item.status]||'结果待确认';
+    if(outcome.status==='none'&&item.status==='failed')return '请求失败 · 未完成行动';
+    const label=activityLabels[outcome.status]||'结果待确认';
+    return outcome.label?outcome.label+label:label;
+  };
+  const confirmed=days.find(day=>day.day===learning.day)?.details?.filter(item=>item.activity?.status==='completed').length||0;
+  const history=days.map((day,index)=>`<details class="quota-day" data-disclosure="quota-${esc(day.day)}" ${index===0?'open':''}><summary><span>${esc(day.day)}${day.day===learning.day?' · 今天':''}</span><span>${esc(day.used)} 次</span></summary>${(day.corrections||[]).map(c=>`<p class="quota-legacy">已按你的要求清除 ${esc(c.removed)} 次无法核实的旧版累计。</p>`).join('')}${day.unattributed?`<p class="quota-legacy">其中 ${esc(day.unattributed)} 次为旧版累计记录，缺少逐次明细。</p>`:''}${(day.details||[]).length?`<ol class="quota-list">${day.details.map(item=>`<li><time>${esc(formatTime(item.at))}</time><div><strong>${esc(item.purpose||'自主决策')}</strong><small>${esc(item.provider||'模型')} · ${esc(item.model||'未记录模型')}</small></div><span class="quota-status">${esc(resultLabel(item))}</span></li>`).join('')}</ol>`:'<p class="quota-empty">这一天没有可查看的逐次记录。</p>'}</details>`).join('');
   return fold('自主额度','companion-quota',`<div class="quota-overview">
     <div><span>今天还可主动使用</span><strong>${esc(remaining)} <small>次</small></strong></div>
-    <p>已用 ${esc(used)} 次 · 每日总额 ${esc(learning.limit)} 次<br>2 次留给日记与反思 · 以香港时间统计</p>
+    <p>已请求 ${esc(used)} 次 · 已确认行动 ${esc(confirmed)} 次<br>每日总额 ${esc(learning.limit)} 次 · 2 次留给日记与反思 · 以香港时间统计</p>
   </div><div class="quota-history">${history||'<p class="quota-empty">还没有使用记录。</p>'}</div>`,`今日剩余 ${remaining} 次`);
 }
 let snapshot;

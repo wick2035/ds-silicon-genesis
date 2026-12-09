@@ -10,12 +10,16 @@ import {advanceBodyHealth,configureBodyEnvironment} from '../dist/host/body-heal
 import {legacyContext} from '../dist/host/legacy-context.js';
 import {Cognition} from '../dist/cognition/index.js';
 import {createCognitiveModel} from '../dist/host/cognitive-model.js';
+import {DurableCognitiveBudget} from '../dist/host/cognitive-budget.js';
+import {linkAutonomousActivity} from '../dist/host/autonomous-usage.js';
+import {projectCompanionDetails} from '../dist/host/legacy-snapshot.js';
 import {CognitiveResultCoordinator} from '../dist/host/cognitive-result.js';
 import {createDomainExecutors} from '../dist/host/domain-executors.js';
 import {ActionCoordinator} from '../dist/host/action-coordinator.js';
 import {CanonicalActionLifecycle} from '../dist/host/action-lifecycle.js';
 import {createDeterministicLife} from '../dist/host/deterministic-life.js';
 import {createWorksite} from '../dist/host/worksite.js';
+import {recordWorkChoice,recordWorkOutcome} from '../dist/host/work-experience.js';
 import {autonomousWorkTypes,createAutonomousWorkExecutors} from '../dist/host/autonomous-work.js';
 import {autonomousContext,autonomousDecisionKey,repeatedAutonomousAction} from '../dist/host/autonomous-context.js';
 import {validateActionParameters} from '../dist/host/action-parameters.js';
@@ -647,4 +651,121 @@ test('focused desktop movement checks space and health again after the model rep
  assert.equal(await activity('main',f.gate.signal,150),null);
  f.state.humanity.restrained=false;f.state.humanity.stats.energy=20;
  assert.equal(await activity('main',f.gate.signal,150),null);
+});
+
+test('一次实发的空决定保存念头，并按发呆的真实回执更新额度明细',async()=>{
+ const f=fixture(),signal=f.gate.signal;
+ f.state.life.constraints.capabilities.push({name:'body.activity',enabled:true,physical:true});
+ const budget=new DurableCognitiveBudget(f.reader,f.uow,f.gate);
+ const latest=()=>projectCompanionDetails(f.state.legacy,Date.now(),f.state.life).learning.days[0].details[0];
+ f.executors.set('body.activity',async(_id,intent)=>{
+  assert.deepEqual(intent.payload.parameters,{activity:'daze'});
+  assert.deepEqual(latest().activity,{status:'pending',label:'发呆'});
+  return {status:'completed',evidence:{actionId:intent.id,kind:intent.type,confirmed:true,played:true,
+   surface:'desktop',activity:'daze',distance:0,dazeVisible:true}};
+ });
+ await budget.trackAutonomous('main',async calls=>{
+  await budget.runAs('main','autonomous',async()=>{const finish=await budget.reserve('p','m',signal);await finish();});
+  assert.deepEqual(latest().activity,{status:'none'});
+  const result={status:'proposed',sourceVersion:f.state.version,proposal:null,candidates:{...empty,
+   thought:{text:'想起今天说的鲸鱼。',feeling:'安静',desire:'',sourceIds:['experience']}}};
+  await f.coordinator.acceptTurn('main',result,signal,{calls,desktopAvailable:()=>true});
+ });
+ assert.ok(f.state.life.events.some(event=>event.type==='self.thought'));
+ assert.deepEqual(latest().activity,{status:'completed',label:'发呆'});
+ await budget.trackAutonomous('main',async calls=>{
+  await budget.runAs('main','autonomous',async()=>{const finish=await budget.reserve('p','m',signal);await finish('failed');});
+  await f.coordinator.acceptTurn('main',{status:'degraded',reason:'model_timeout'},signal,{calls,desktopAvailable:()=>false});
+ });
+ assert.equal(latest().status,'failed');
+ assert.deepEqual(latest().activity,{status:'none'});
+ assert.deepEqual(f.dispatched,['body.activity']);
+ await budget.trackAutonomous('main',async calls=>{
+  await budget.runAs('main','autonomous',async()=>{const finish=await budget.reserve('p','m',signal);await finish('not-sent');});
+  assert.equal(calls.length,0);
+ });
+ assert.equal(f.state.legacy.usage[farmDay(Date.now())].totalCalls,2);
+});
+
+test('提交自主计划时立刻尝试首步，记下真实回执',async()=>{
+ const f=fixture(),signal=f.gate.signal;
+ const budget=new DurableCognitiveBudget(f.reader,f.uow,f.gate);
+ await budget.trackAutonomous('main',async calls=>{
+  await budget.runAs('main','autonomous',async()=>{const finish=await budget.reserve('p','m',signal);await finish();});
+  await f.coordinator.acceptTurn('main',{status:'proposed',sourceVersion:f.state.version,proposal:null,
+   candidates:{...empty,plan:[{actionType:'learning.observe',parameters:{kind:'search',query:'关于鲸鱼歌声的资料'},
+    description:'查阅鲸鱼歌声资料',requiredCapabilities:['learning.observe'],sourceIds:['experience']}]}},
+   signal,{calls,desktopAvailable:()=>false});
+ });
+ assert.deepEqual(f.dispatched,['learning.observe']);
+ assert.equal(f.state.life.cognitivePlans[0].steps[0].status,'completed');
+ const detail=projectCompanionDetails(f.state.legacy,Date.now(),f.state.life).learning.days[0].details[0];
+ assert.deepEqual(detail.activity,{status:'completed',label:'联网学习'});
+});
+
+test('工地复核继续搬砖要等送达回执，体力耗尽停工记为中断',async()=>{
+ const f=fixture(),signal=f.gate.signal,budget=new DurableCognitiveBudget(f.reader,f.uow,f.gate);
+ const latest=()=>projectCompanionDetails(f.state.legacy,Date.now(),f.state.life).learning.days[0].details[0].activity;
+ const context={contractId:'contract',stamina:'low',phase:'early'};
+ for(const [type,status,expected] of [['labor.exhausted',undefined,'interrupted'],['action.receipt','COMPLETED','completed']]){
+  await budget.trackAutonomous('main',async calls=>{
+   await budget.runAs('main','autonomous',async()=>{const finish=await budget.reserve('p','m',signal);await finish();});
+   const at=new Date().toISOString();
+   const id=recordWorkChoice(f.state,{choice:'continue',context,recommended:'rest',sourceIds:[]},at);
+   f.state.legacy.worksite.strategyDecisionId=id;
+   linkAutonomousActivity(f.state,calls,{kind:'work-trip',id});
+   assert.deepEqual(latest(),{status:'pending',label:'继续搬砖'});
+   const evidenceId=`evidence:${type}`;
+   f.state.life.events.push({eventId:evidenceId,petId:'main',type,source:'test',occurredAt:at,receivedAt:at,
+    evidenceLevel:'observed',payload:{status,actionType:'labor.step'}});
+   recordWorkOutcome(f.state,id,evidenceId,false,at);
+   delete f.state.legacy.worksite.strategyDecisionId;
+   assert.deepEqual(latest(),{status:expected,label:'继续搬砖'});
+  });
+ }
+});
+
+test('轻冷的本地小跑优先且耗尽额度也能完成，危险时重查并取消',async t=>{
+ const now=Date.now();t.mock.timers.enable({apis:['Date'],now});
+ const f=fixture(),signal=f.gate.signal;
+ f.state.legacy.space={mode:'outside'};
+ f.state.life.constraints.remainingBudget=0;
+ f.state.life.constraints.capabilities.push({name:'body.activity',enabled:true,physical:true});
+ configureBodyEnvironment(f.state,now,{temperature:14,humidity:50,expectedRevision:0});
+ t.mock.timers.tick(180_000);
+ advanceBodyHealth(f.state,Date.now());
+ assert.ok(projectBody(f.state).body.health.cold.sourceId,'已经有冷不适事件');
+ const idle=createIdleDesktopActivity(f.reader,{runAs:()=>assert.fail('轻冷小跑不需要模型')},{},Date.now);
+ assert.equal(await idle('main',signal,119),null);
+ const run=await idle('main',signal,120);
+ assert.equal(run.proposal.parameters.activity,'run');
+ assert.equal(f.state.humanity.health.workHeat,0);
+ f.executors.set('body.activity',async(_id,intent)=>({status:'completed',evidence:{actionId:intent.id,kind:intent.type,
+  confirmed:true,played:true,activity:'run',surface:'desktop',distance:94}}));
+ await f.coordinator.accept('main',run,signal);
+ assert.equal(f.state.life.actions.at(-1).status,'COMPLETED');
+ assert.ok(f.state.humanity.health.workHeat>0);
+ assert.equal(await idle('main',signal,180),null,'走跑共用冷却');
+ t.mock.timers.tick(16*60_000);
+ configureBodyEnvironment(f.state,Date.now(),{temperature:14,humidity:50,expectedRevision:1});
+ // Reset the cold cycle through a warm desktop before re-entering mild chill.
+ configureBodyEnvironment(f.state,Date.now(),{temperature:22,humidity:50,expectedRevision:2});
+ configureBodyEnvironment(f.state,Date.now(),{temperature:14,humidity:50,expectedRevision:3});
+ const stale=await idle('main',signal,180);
+ assert.equal(stale.proposal.parameters.activity,'run');
+ configureBodyEnvironment(f.state,Date.now(),{temperature:0,humidity:50,expectedRevision:4});
+ assert.equal(await idle('main',signal,180),null);
+ await f.coordinator.accept('main',stale,signal);
+ assert.equal(f.state.life.actions.at(-1).status,'CANCELLED');
+ assert.deepEqual(f.dispatched,['body.activity']);
+});
+
+test('没有可执行机会时不领取综合自主轮次',async()=>{
+ const f=fixture();
+ f.state.humanity.helperReady=false;
+ f.state.life.constraints.capabilities.length=0;
+ f.state.legacy.config.networkLearning=false;
+ assert.equal(await f.coordinator.claimCognition('main',300,f.gate.signal,false),false);
+ assert.equal(f.state.life.nextCognitionAt,undefined);
+ assert.deepEqual(f.state.legacy.usage,{});
 });
